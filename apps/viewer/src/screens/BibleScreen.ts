@@ -428,7 +428,15 @@ export class BibleScreen {
     }
     const modeEl = bar.querySelector<HTMLElement>('.badge-mode');
     if (modeEl) {
-      modeEl.textContent = t(s.lang, s.health.mode === 'local_server' ? 'mode_local' : 'mode_static');
+      if (s.health.mode === 'local_server') {
+        modeEl.textContent = t(s.lang, 'mode_local');
+      } else {
+        const ready3d = s.catalog.filter((e) => e.has_3d_pack).length;
+        modeEl.textContent =
+          s.lang === 'fr'
+            ? `Atlas Web · ${ready3d} maquettes 3D prêtes`
+            : `Web Atlas · ${ready3d} 3D dioramas ready`;
+      }
     }
     if (hadFocus) bar.querySelector<HTMLInputElement>('#bible-q')?.focus();
   }

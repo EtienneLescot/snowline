@@ -5,7 +5,9 @@
 # Node / Viewer
 node_modules/
 apps/viewer/dist/
+apps/viewer/dist-deploy/
 apps/viewer/.vite/
+apps/viewer/.wrangler/
 *.local
 
 # Data lake & generated artifacts (volumineux, reproductibles via pipeline)

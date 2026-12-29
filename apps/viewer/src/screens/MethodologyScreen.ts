@@ -22,7 +22,11 @@ export class MethodologyScreen {
 
   private async loadAudit(slug: string): Promise<void> {
     this.auditSlug = slug;
-    this.auditProfile = await loadDomainProfile(slug);
+    this.auditProfile = await loadDomainProfile(
+      slug,
+      store.state.health,
+      store.state.catalogBySlug.get(slug),
+    );
     this.render();
   }
 
@@ -102,7 +106,10 @@ export class MethodologyScreen {
         </div>
       `;
     } else if (this.activeTab === 'audit') {
-      const top20 = s.catalog.slice(0, 40);
+      const top20 =
+        s.health.mode === 'local_server'
+          ? s.catalog.slice(0, 40)
+          : s.catalog.filter((e) => e.has_3d_pack).slice(0, 60);
       const p = this.auditProfile;
       body.innerHTML = `
         <div class="vs-card">
@@ -183,7 +190,7 @@ export class MethodologyScreen {
           mcpServers: {
             snowline: {
               command: 'snowline',
-              args: ['mcp', '--transport', 'stdio', '--data-dir', 'C:/Users/etien/.gemini/antigravity/scratch/snowline/data'],
+              args: ['mcp', '--transport', 'stdio', '--data-dir', '/path/to/snowline/data'],
             },
           },
         },
