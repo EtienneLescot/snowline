@@ -1,6 +1,6 @@
 # 01 — Modèle de Données Canonique & Standards de Mesure
 
-**Statut** : Validé v1.1 (post-Clarify)  
+**Statut** : Validé v1.2.1  
 **Version du schéma** : `canonical-v1`  
 **Dépendances** : [00-constitution.md](00-constitution.md)
 
@@ -46,7 +46,7 @@ SkiDomain {
   centroid: GeoPoint,                 // { lon, lat, elev_m } WGS84
   bbox: GeoBBox,                      // [min_lon, min_lat, max_lon, max_lat]
   span_max_m: f64,                    // Plus grande dimension métrique horizontale max(width_x, depth_z)
-  is_single_block_3d_eligible: bool,  // true si kind != RegionalPass && span_max_m <= 35_000.0
+  is_single_block_3d_eligible: bool,  // true si span_max_m <= 40_000.0 (MAX_SINGLE_BLOCK_3D_SPAN_M, critère purement spatial)
   footprint_wkb: Option<Vec<u8>>,     // Polygone/MultiPolygone d'emprise
   viewport_hint: Option<ViewportHint>,// Orientation optimale (bearing, width_m, height_m)
   external_ids: ExternalIds,          // osm_ids[], skimap_ids[], wikidata_id, websites[]

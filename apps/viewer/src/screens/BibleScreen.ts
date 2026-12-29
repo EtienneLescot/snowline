@@ -9,15 +9,16 @@ import {
   type RankedDomain,
   type ScoringPreset,
 } from '../scoring';
-import { store, type HierarchyScope } from '../state';
+import { MAX_COMPARE_SLOTS, store, type HierarchyScope } from '../state';
 import {
   fmtAreaHa,
   fmtElevM,
   fmtLengthKm,
   fmtPct,
   fmtSlopeDeg,
-  SLOT_COLORS,
-  SLOT_LABELS,
+  slotColor,
+  slotLabel,
+  slotTextColor,
 } from '../units';
 
 type SortCol =
@@ -280,8 +281,8 @@ export class BibleScreen {
             }</option>
             <option value="regional_passes" ${s.scope === 'regional_passes' ? 'selected' : ''}>${
               s.lang === 'fr'
-                ? `Forfaits régionaux (> ${fmtLengthKm(35, s.units, s.lang)})`
-                : `Regional Passes (> ${fmtLengthKm(35, s.units, s.lang)})`
+                ? `Forfaits régionaux (> ${fmtLengthKm(40, s.units, s.lang, 0)})`
+                : `Regional Passes (> ${fmtLengthKm(40, s.units, s.lang, 0)})`
             }</option>
             <option value="all" ${s.scope === 'all' ? 'selected' : ''}>${
               s.lang === 'fr' ? 'Tous les niveaux' : 'All Levels'
@@ -617,8 +618,10 @@ export class BibleScreen {
     const hi = (std: string) => (s.sizeStandard === std ? 'col-highlight' : '');
 
     const isFr = s.lang === 'fr';
+    const light = s.theme === 'topo_light';
+    const txtCol = slotTextColor(light);
     const isStatic = s.health.mode === 'static' || !s.health.on_demand_3d;
-    const isFull = s.compareSlugs.length >= 4;
+    const isFull = s.compareSlugs.length >= MAX_COMPARE_SLOTS;
 
     const html: string[] = [];
     for (let i = startIdx; i < endIdx; i++) {
@@ -627,7 +630,7 @@ export class BibleScreen {
       const slotIdx = s.compareSlugs.indexOf(e.slug);
       const isPinned = slotIdx >= 0;
       const atCapacity = !isPinned && isFull;
-      const slotColor = isPinned ? SLOT_COLORS[slotIdx] : '';
+      const col = isPinned ? slotColor(slotIdx, light) : '';
       const flags = e.countries.map(countryFlag).join(' ');
       const kindKey = `kind_${e.kind}` as const;
       const has3D = e.has_3d_pack || !isStatic;
@@ -662,13 +665,13 @@ export class BibleScreen {
           : `Remove ${e.name} from comparison`
         : atCapacity
           ? isFr
-            ? 'Limite atteinte (4/4) — retirez un domaine pour en ajouter un autre'
-            : 'Comparison full (4/4) — remove a domain before adding another'
+            ? `Limite atteinte (${MAX_COMPARE_SLOTS}/${MAX_COMPARE_SLOTS}) — retirez un domaine pour en ajouter un autre`
+            : `Comparison full (${MAX_COMPARE_SLOTS}/${MAX_COMPARE_SLOTS}) — remove a domain before adding another`
           : isFr
             ? `Ajouter ${e.name} à la comparaison`
             : `Add ${e.name} to comparison`;
       const pinStyle = isPinned
-        ? `background:${slotColor};border-color:${slotColor};color:#07131e`
+        ? `background:${col};border-color:${col};color:${txtCol}`
         : atCapacity
           ? 'opacity:0.45;cursor:not-allowed'
           : '';
@@ -718,7 +721,7 @@ export class BibleScreen {
           <div class="bt-c-num tabular">${snowDisplay}</div>
           <div class="bt-c-act">
             <button type="button" class="act-btn act-pin ${isPinned ? 'pinned' : ''} ${atCapacity ? 'is-full' : ''}" style="${pinStyle}" data-pin="${e.slug}" aria-pressed="${isPinned}" aria-disabled="${atCapacity}" title="${escHtml(pinTitle)}">
-              ${isPinned ? `✓ ${SLOT_LABELS[slotIdx]}` : atCapacity ? '4/4' : '+'}
+              ${isPinned ? `✓ ${slotLabel(slotIdx)}` : atCapacity ? `${MAX_COMPARE_SLOTS}/${MAX_COMPARE_SLOTS}` : '+'}
             </button>
             <button type="button" class="act-btn act-3d ${has3D ? 'act-3d-ready' : 'act-3d-unavailable act-3d-dim no-3d'}" data-3d="${e.slug}" title="${escHtml(title3D)}">3D</button>
           </div>

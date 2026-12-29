@@ -1,6 +1,6 @@
 # 06 — Spécification Fonctionnelle Détaillée (Écrans, Parcours & UX)
 
-**Statut** : Validé v1.2  
+**Statut** : Validé v1.2.1  
 **Dépendances** : [00-constitution.md](00-constitution.md), [01-data-model-and-standards.md](01-data-model-and-standards.md), [02-sources-and-pipeline.md](02-sources-and-pipeline.md), [03-mcp-ai-interface.md](03-mcp-ai-interface.md), [04-threejs-viewer-and-3d-pack.md](04-threejs-viewer-and-3d-pack.md), [07-buildings-geocoding-moods-and-live-weather.md](07-buildings-geocoding-moods-and-live-weather.md)
 
 ---
@@ -13,7 +13,7 @@
 | :--- | :--- | :--- |
 | `/` | Redirection → `/bible` | Point d'entrée par défaut (conserve les query params éventuels si `mode=compare` hérité d'un lien). |
 | `/bible` | **Écran 1 — Bible Mondiale & Classement Pondéré** | Exploration exhaustive (~6 900 domaines alpins), filtrage, pondération temps réel, sélection pour comparaison. |
-| `/compare-3d` | **Écran 2 — Table Comparative 3D 1:1** | Comparaison spatiale côte à côte de 2 à 4 maquettes topographiques à échelle réelle stricte. |
+| `/compare-3d` | **Écran 2 — Table Comparative 3D 1:1** | Comparaison spatiale à échelle réelle stricte de 2 à 12 maquettes topographiques (rangée unique 1–4, grille multi-rangées 1:1 au-delà). |
 | `/explore/:slug` | **Écran 3 — Exploration Solo 3D & Inspecteur** | Immersion dans un massif unique, picking pistes/remontées, profil altimétrique 2D↔3D, hypsométrie & neige. |
 | `/versus` | **Écran 4 — Face-à-Face Analytique** | Duel multi-standards 2D (radar, `Snowline-Surf`, `Snowline-Lin`, hypsométrie superposée, pentes, VTMH, ERA5). |
 | `/methodology` | **Écran 5 — Standards, Méthodologie & Sources** | Explication transparente des formules, audit technique par domaine, état des connecteurs, attributions et config MCP. |
@@ -24,7 +24,7 @@ Tout état de comparaison est reflété dans les paramètres URL afin d'assurer 
 
 | Paramètre | Valeurs valides | Défaut | Écrans concernés |
 | :--- | :--- | :--- | :--- |
-| `domains` | Liste de slugs séparés par virgule (max 4, ex. `les-3-vallees-fr,zermatt-ch`) | `""` | Tous (synchronise le `ComparisonDock`) |
+| `domains` | Liste de slugs séparés par virgule (max 12, ex. `les-3-vallees-fr,zermatt-ch`) | `""` | Tous (synchronise le `ComparisonDock`) |
 | `std` | `surf_groomed` \| `surf_active` \| `lin_effective` \| `lin_raw` | `surf_groomed` | Bible, Versus, Table 3D |
 | `units` | `metric` \| `imperial` \| `dual` | `metric` | Tous |
 | `lang` | `fr` \| `en` | `fr` | Tous |
@@ -76,11 +76,9 @@ Au démarrage de l'application :
 ### 2.3. Conventions de rigueur visuelle
 - **Chiffres tabulaires** : `font-variant-numeric: tabular-nums` obligatoire sur tous les tableaux, scores, altitudes et HUD 3D.
 - **Valeurs manquantes (`NA`)** : toujours affichées comme `—` en opacité réduite avec tooltip explicatif (`"Donnée absente des sources actuelles — exclue du calcul de score"`). Jamais converties en `0`.
-- **Couleurs de slots de comparaison (constantes sur les 5 écrans)** :
-  - Slot A : **Cyan alpin** `#38bdf8`
-  - Slot B : **Corail vif** `#fb7185`
-  - Slot C : **Ambre solaire** `#fbbf24`
-  - Slot D : **Émeraude glacier** `#34d399`
+- **Couleurs de slots de comparaison (constantes sur les 5 écrans, 12 slots `A`–`L`)** :
+  - Slot A : **Cyan alpin** `#38bdf8` · Slot B : **Corail vif** `#fb7185` · Slot C : **Ambre solaire** `#fbbf24` · Slot D : **Émeraude glacier** `#34d399`
+  - Slots E–L : **Lavande** `#a78bfa`, **Mandarine** `#fb923c`, **Turquoise** `#2dd4bf`, **Rose alpin** `#f472b6`, **Citron vert** `#a3e635`, **Bleu azur** `#60a5fa`, **Fuchsia** `#e879f9`, **Or** `#facc15` (variantes saturées haute lisibilité en thème *Papier Topo*).
 - **Badges de certitude** :
   - `Mesuré` (pastille discrète `#10b981`) : géométrie mesurée / polygone OSM / MNT.
   - `Estimé` (pastille discrète `#f59e0b`) : largeur modélisée `width_model_v1`, terrain actif MNT, climatologie ajustée P50.
@@ -99,7 +97,7 @@ Au démarrage de l'application :
 └──────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-- **Onglets de navigation** : l'onglet actif est souligné ; `Table 3D` et `Face-à-Face` affichent un compteur pastille si le panier contient 1 à 4 domaines. `Explorer` ouvre le dernier domaine exploré (ou le Slot A du panier, sinon le premier domaine étalon).
+- **Onglets de navigation** : l'onglet actif est souligné ; `Table 3D` et `Face-à-Face` affichent un compteur pastille si le panier contient 1 à 12 domaines. `Explorer` ouvre le dernier domaine exploré (ou le Slot A du panier, sinon le premier domaine étalon).
 - **Bouton / Barre `Rechercher (Ctrl+K / /)`** : ouvre la **Command Palette**.
 - **Sélecteur `Standard actif`** : bascule la métrique vedette de taille mise en avant dans la Bible et les comparaisons :
   1. `Surface damée (Snowline-Surf)` *(défaut)*
@@ -123,19 +121,19 @@ Visible sur tous les écrans dès qu'au moins 1 domaine est épinglé (repliable
 
 ```text
 ┌──────────────────────────────────────────────────────────────────────────────────────────┐
-│ COMPARAISON (3/4)  [●A Les 3 Vallées ×] [●B Zermatt ×] [●C Vail ×] [+ Ajouter]           │
+│ COMPARAISON (3/12) [●A Les 3 Vallées ×] [●B Zermatt ×] [●C Vail ×] [+ Ajouter]           │
 │                                      [Vider]  [📊 Face-à-Face]  [🏔️ Comparer en 3D 1:1] │
 └──────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-- **Capacité maximale** : **4 domaines**. Si l'utilisateur tente d'en ajouter un 5e, toast non bloquant : `"Maximum 4 domaines simultanés — retirez-en un pour en ajouter un autre."`
+- **Capacité maximale** : **12 domaines** (défilement horizontal fluide dans le ruban des pilules au-delà de quelques stations). Si l'utilisateur tente d'en ajouter un 13e, toast non bloquant : `"Maximum 12 domaines simultanés — retirez-en un pour en ajouter un autre."`
 - **Réordonnancement** : glisser-déposer (ou flèches `←`/`→` sur la pilule) pour changer l'ordre gauche → droite des maquettes sur la Table 3D et des colonnes du Face-à-Face.
 - **Persistance** : sauvegardé dans `localStorage` (`snowline.comparison.v1`) et surchargé si un paramètre `?domains=...` est présent dans l'URL.
 
 ### 3.4. Modale de Sélection de Secteurs (`RegionalPassSectorPicker`)
-Déclenchée automatiquement si l'utilisateur tente d'ouvrir sur `/compare-3d` ou `/explore/:slug` un domaine dont `is_single_block_3d_eligible == false` (`kind == RegionalPass` ou `span_max_m > 35 000 m`, ex. *Chamonix Mont-Blanc Unlimited* ou *Dolomiti Superski*) :
-- Explique en une phrase : *"Ce forfait régional regroupe plusieurs secteurs non reliés skis aux pieds sur plus de 35 km. Sélectionnez jusqu'à N secteurs à afficher en maquettes 3D 1:1 côte à côte :"*
-- Liste triée par surface damée des sous-secteurs (`child_domain_ids`) avec case à cocher, surface, km utiles, altitude et étendue métrique.
+Déclenchée automatiquement si l'utilisateur tente d'ouvrir sur `/compare-3d` ou `/explore/:slug` un domaine dont `is_single_block_3d_eligible == false` (`span_max_m > 40 000 m`, ex. *Dolomiti Superski* ou *Ski Amadé*) :
+- Explique en une phrase : *"Ce forfait régional regroupe plusieurs secteurs non reliés skis aux pieds sur plus de 40 km. Sélectionnez jusqu'à 12 secteurs à afficher en maquettes 3D 1:1 côte à côte :"*
+- Liste triée par disponibilité 3D (en mode statique) puis surface damée des sous-secteurs (`child_domain_ids`) avec case à cocher, surface, km utiles, altitude et étendue métrique, accompagnée des raccourcis **"Tout sélectionner (max 12)"** et **"Tout désélectionner"**.
 - Bouton principal : **"Ouvrir les secteurs sélectionnés en 3D"**, bouton secondaire : **"Voir la fiche agrégée dans Face-à-Face / Bible"**.
 
 ---
@@ -211,7 +209,7 @@ Permettre d'explorer l'intégralité du corpus mondial, de filtrer finement, de 
 ### Écran 2 — `/compare-3d` : Table Comparative 3D 1:1 (`REQ-UX-05`)
 
 #### 4.5. Objectif
-Permettre de comparer visuellement et physiquement **2 à 4 domaines skiables côte à côte sur un plateau métrique unique à l'échelle 1:1**, sans aucune déformation d'échelle entre stations.
+Permettre de comparer visuellement et physiquement **2 à 12 domaines skiables sur un plateau métrique unique à l'échelle 1:1**, sans aucune déformation d'échelle entre stations.
 
 #### 4.6. Layout
 
@@ -242,7 +240,9 @@ Permettre de comparer visuellement et physiquement **2 à 4 domaines skiables c�
 
 #### 4.7. Règles géométriques & de rendu 3D (zéro ambiguïté)
 - **Échelle invariante** : `1 unité Three.js = 100 mètres réels` sur $X$, $Y$ et $Z$ pour **toutes** les maquettes.
-- **Placement horizontal** : les $k$ maquettes ($k \in [1..4]$) sont alignées sur l'axe $X$ dans l'ordre du `ComparisonDock`, centrées autour de $X = 0$, séparées par un espacement $\text{gap} = \max(1500\,\text{m},\; 0.12 \times \overline{\text{width}})$ (soit au moins 1,5 carreau de grille).
+- **Placement sur le plateau 1:1** :
+  - Pour $k \in [1..4]$ maquettes : alignement en **rangée horizontale unique** sur l'axe $X$ dans l'ordre du `ComparisonDock`, centrée autour de $X = 0$, espacée par $\text{gap}_X = \max(2400\,\text{m},\; 0.24 \times \overline{\text{width}})$.
+  - Pour $k \in [5..12]$ maquettes : bascule automatique en **grille architecturale multi-rangées 1:1** (`3` colonnes pour `5..6`, `4` colonnes pour `7..12`), chaque rangée étant centrée en $X$ et espacée en $Z$ par $\text{maxRowDepth} + \text{gap}_Z$ ($\text{gap}_Z = \max(2600\,\text{m},\; 0.28 \times \overline{\text{depth}})$), la grille métrique `1 km` et la caméra d'ensemble cadrant l'intégralité des axes $X$ et $Z$.
 - **Socles architecturaux** : chaque maquette possède des parois latérales fermées descendant jusqu'à une base commune propre :
   - En mode **Altitude Absolue** : la base de la table est fixée à `table_floor_m = floor((min_terrain_y - 200) / 500) * 500` (arrondi au multiple de 500 m inférieur, plancher 0 m). Une station haute comme Zermatt repose donc sur un socle visiblement plus haut qu'une station de moyenne montagne comme La Clusaz, et un **plan d'altitude 2000 m** coupe immédiatement les deux massifs à leur vraie altitude relative.
   - En mode **Base Alignée** : chaque maquette est translatée verticalement de sorte que son `skiable_min_y_m` soit aligné sur `Y = 0` (transition animée fluide `450 ms` ease-out).
@@ -274,7 +274,7 @@ Permettre de comparer visuellement et physiquement **2 à 4 domaines skiables c�
 #### 4.8. Raccourcis clavier (Table 3D)
 | Touche | Action |
 | :--- | :--- |
-| `1`, `2`, `3`, `4` | Transition caméra fluide (`600 ms`) centrée sur la maquette A, B, C ou D |
+| `1`–`9` | Transition caméra fluide (`550 ms`) centrée sur la maquette 1 à 9 (slots `A`–`I`) |
 | `0` ou `F` | Réinitialiser la caméra sur la vue d'ensemble de toute la table |
 | `A` | Basculer *Altitude Absolue* ↔ *Base Alignée* |
 | `S` | Activer / désactiver le plan *Limite Pluie-Neige* |
@@ -353,10 +353,10 @@ Offrir une exploration détaillée d'un seul massif en 3D, jusqu'au niveau indiv
 ### Écran 4 — `/versus` : Face-à-Face Analytique Multi-Standards (`REQ-UX-07`)
 
 #### 4.13. Objectif
-Fournir une comparaison quantitative exhaustive et impartiale de **2 à 4 domaines** côte à côte sur toutes les dimensions scientifiques, avec lien direct vers la Table 3D.
+Fournir une comparaison quantitative exhaustive et impartiale de **2 à 12 domaines** côte à côte sur toutes les dimensions scientifiques, avec lien direct vers la Table 3D.
 
 #### 4.14. Structure verticale (5 sections lisibles & imprimables)
-1. **En-tête Duel** : cartes des 2 à 4 domaines (couleurs A/B/C/D, pays, niveau hiérarchique, score global `/100`), bouton `+ Ajouter un domaine` (si `< 4`), et CTA principal **"Ouvrir ce duel sur la Table 3D 1:1"**.
+1. **En-tête Duel** : cartes des 2 à 12 domaines (couleurs A–L, pays, niveau hiérarchique, score global `/100`), bouton `+ Ajouter un domaine` (si `< 12`), et CTA principal **"Ouvrir ce duel sur la Table 3D 1:1"**.
 2. **Section 1 — Radar Multi-Critères & Pondération Live** :
    - Graphique radar à 8 axes normalisés (`Surface damée`, `Terrain actif`, `Km utiles`, `Dénivelé continu`, `Altitude P50`, `Raideur P90`, `Neige ERA5`, `Puissance VTMH`), courbes superposées aux couleurs A/B/C/D ;
    - À droite : sélecteur de preset + 8 curseurs de pondération live recalculant le vainqueur global et la table de contribution par critère.
@@ -418,9 +418,9 @@ Garantir une transparence totale sur les algorithmes Snowline, permettre l'inspe
 
 - [ ] **`REQ-UX-01`** : Recharger une URL `/compare-3d?domains=les-3-vallees-fr,zermatt-ch&align=base&exag=1.4&snowline=2200` restaure intégralement l'état exact de la scène 3D et du `ComparisonDock`.
 - [ ] **`REQ-UX-02`** : Basculer `Métrique → Impérial → Dual` met à jour instantanément 100 % des valeurs affichées sur les 5 écrans sans rechargement réseau ; aucune valeur `NA` n'apparaît comme `0`.
-- [ ] **`REQ-UX-03`** : Les couleurs de slots `A/B/C/D` restent strictement cohérentes entre le `ComparisonDock`, la `Table 3D`, le `Face-à-Face` et la `Bible` ; tenter d'ouvrir un `RegionalPass` > 35 km en 3D déclenche systématiquement `RegionalPassSectorPicker`.
+- [ ] **`REQ-UX-03`** : Les couleurs de slots `A`–`L` (jusqu'à 12) restent strictement cohérentes entre le `ComparisonDock`, la `Table 3D`, le `Face-à-Face` et la `Bible` ; tenter d'ouvrir un domaine `> 40 km` (`is_single_block_3d_eligible == false`) en 3D déclenche systématiquement `RegionalPassSectorPicker`.
 - [ ] **`REQ-UX-04`** : La Bible rend et trie ~6 900 domaines en `< 25 ms` lors de l'ajustement des curseurs de pondération, avec parité numérique exacte (`±0.01`) avec `snowline-core` Rust.
-- [ ] **`REQ-UX-05`** : Sur la Table 3D, les maquettes respectent rigoureusement l'échelle 1:1, la bascule *Altitude Absolue* / *Base Alignée* s'anime proprement, les touches `1`–`4` et `0` fonctionnent, et le slider *Limite Pluie-Neige* met à jour le shader et les pourcentages survivants en temps réel (`60 FPS` cible).
+- [ ] **`REQ-UX-05`** : Sur la Table 3D, les maquettes (1 à 12, rangée unique 1–4 ou grille multi-rangées 5–12) respectent rigoureusement l'échelle 1:1, la bascule *Altitude Absolue* / *Base Alignée* s'anime proprement, les touches `1`–`9` et `0` fonctionnent, et le slider *Limite Pluie-Neige* met à jour le shader et les pourcentages survivants en temps réel (`60 FPS` cible).
 - [ ] **`REQ-UX-06`** : Dans Exploration Solo, cliquer sur une piste ouvre le profil altimétrique 2D, et survoler le graphe 2D déplace en direct le marqueur 3D le long de la piste ; survoler une barre hypsométrique illumine la tranche d'altitude correspondante sur le relief 3D.
 - [ ] **`REQ-UX-07`** : Dans Face-à-Face, les courbes hypsométriques partagent un axe d'altitude commun et le bouton "Ouvrir sur la Table 3D" conserve l'ordre des domaines et la limite pluie-neige active.
 - [ ] **`REQ-UX-08`** : L'écran Méthodologie affiche clairement `Snowline-Surf v1` et `Snowline-Lin v1`, les attributions légales et isole toute donnée déclarative externe dans l'accordéon secondaire d'audit.

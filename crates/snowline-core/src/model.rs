@@ -21,7 +21,7 @@ pub enum DomainKind {
     Standalone,
     /// Unit resort or sector belonging to a larger linked area or regional pass.
     SubResort,
-    /// Multi-resort area physically linked on skis / lifts (>= 75% in main connected component).
+    /// Multi-resort area linked on skis / lifts or compact interconnected massif (`<= 40 km`, >= 40% main connected component or `<= 25 km`).
     LinkedArea,
     /// Regional pass aggregating multiple sectors not linked on skis (e.g., Chamonix MBU, Dolomiti Superski).
     RegionalPass,
@@ -228,7 +228,7 @@ impl<T> MetricValue<T> {
 }
 
 /// Maximum horizontal extent (in meters) for a single-block 3D diorama (`REQ-DATA-01`).
-pub const MAX_SINGLE_BLOCK_3D_SPAN_M: f64 = 35_000.0;
+pub const MAX_SINGLE_BLOCK_3D_SPAN_M: f64 = 40_000.0;
 
 /// Canonical Ski Domain entity (`REQ-DATA-01`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

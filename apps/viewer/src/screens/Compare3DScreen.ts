@@ -18,6 +18,7 @@ import {
   type WeatherDomainTarget,
 } from '../services/weatherApi';
 import {
+  MAX_COMPARE_SLOTS,
   PRESET_DUELS,
   store,
   type PisteColorMode,
@@ -41,8 +42,8 @@ import {
   fmtPct,
   fmtSnowCm,
   fmtTempC,
-  SLOT_LABELS,
   slotColor,
+  slotLabel,
   slotTextColor,
   type UnitSystem,
 } from '../units';
@@ -60,6 +61,7 @@ interface DioramaSlot {
   targetY: number;
   currentY: number;
   centerX: number;
+  centerZ: number;
 }
 
 interface TowerTickItem {
@@ -190,7 +192,7 @@ export class Compare3DScreen {
     this.labelRenderer.domElement.className = 'css2d-layer';
     host.appendChild(this.labelRenderer.domElement);
 
-    this.camera = new THREE.PerspectiveCamera(42, w / h, 0.5, 4000);
+    this.camera = new THREE.PerspectiveCamera(42, w / h, 0.5, 6500);
     this.camera.position.set(0, 180, 290);
 
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
@@ -198,7 +200,7 @@ export class Compare3DScreen {
     this.controls.dampingFactor = 0.08;
     this.controls.maxPolarAngle = Math.PI * 0.49;
     this.controls.minDistance = 8;
-    this.controls.maxDistance = 1800;
+    this.controls.maxDistance = 3600;
 
     // Studio & atmospheric lighting
     this.ambientLight = new THREE.AmbientLight(0xffffff, 0.75);
@@ -367,7 +369,7 @@ export class Compare3DScreen {
         const left = item.cx - item.pw * 0.5;
         const right = item.cx + item.pw * 0.5;
 
-        for (let iter = 0; iter < 8; iter++) {
+        for (let iter = 0; iter < 14; iter++) {
           const top = item.sy + dy - item.ph * 0.5;
           const bottom = item.sy + dy + item.ph * 0.5;
 
@@ -528,7 +530,7 @@ export class Compare3DScreen {
     if (store.state.route !== 'compare-3d' || store.state.commandPaletteOpen) return;
     if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
     const k = e.key.toLowerCase();
-    if (k === '1' || k === '2' || k === '3' || k === '4') {
+    if (k >= '1' && k <= '9') {
       this.focusSlot(Number(k) - 1);
     } else if (k === '0' || k === 'f') {
       this.focusOverview();
@@ -695,9 +697,9 @@ export class Compare3DScreen {
           return;
         }
 
-        // Gentle 350 ms stagger when 3-4 dioramas fetch simultaneously (`REQ-BLD-01`)
+        // Gentle stagger when 3+ dioramas fetch simultaneously (`buildingsApi` enforces <= 2 concurrent)
         if (pendingSlots.length >= 3 && idx > 0) {
-          await new Promise<void>((resolve) => setTimeout(resolve, idx * 350));
+          await new Promise<void>((resolve) => setTimeout(resolve, Math.min(idx, 4) * 280));
           if (signal.aborted || !store.state.showBuildings) return;
         }
 
@@ -838,9 +840,13 @@ export class Compare3DScreen {
       s.lang,
     );
     const focusTitle =
-      s.lang === 'fr'
-        ? `Touche ${sl.displayOrder + 1} · Zoomer`
-        : `Key ${sl.displayOrder + 1} · Focus`;
+      sl.displayOrder < 9
+        ? s.lang === 'fr'
+          ? `Touche ${sl.displayOrder + 1} · Zoomer`
+          : `Key ${sl.displayOrder + 1} · Focus`
+        : s.lang === 'fr'
+          ? 'Zoomer sur cette maquette'
+          : 'Focus this diorama';
     const exploreTitle = s.lang === 'fr' ? 'Explorer en solo 3D' : 'Explore Solo 3D';
 
     const wx = s.liveWeatherEnabled ? this.liveWeatherMap.get(sl.slug) : undefined;
@@ -856,7 +862,7 @@ export class Compare3DScreen {
     sl.labelStem.style.background = col;
 
     sl.labelPill.innerHTML = `
-      <span class="slot-dot" style="background:${col};color:${txtCol}">${SLOT_LABELS[sl.slotIndex]}</span>
+      <span class="slot-dot" style="background:${col};color:${txtCol}">${slotLabel(sl.slotIndex)}</span>
       <span class="dl-name" style="${compact ? 'max-width:92px' : ''}" title="${sl.built.pack.manifest.name}">${sl.built.pack.manifest.name}</span>
       <span class="dl-stat tabular">${areaLabel}</span>
       ${wxBadgeHtml}
@@ -929,71 +935,106 @@ export class Compare3DScreen {
     const floorWorld = this.tableFloorM * WORLD_SCALE * latest.exag;
 
     const widths = ok.map((x) => x.pack!.manifest.bounds_m.width_x_m * WORLD_SCALE);
+    const depths = ok.map((x) => x.pack!.manifest.bounds_m.depth_z_m * WORLD_SCALE);
     const avgW = widths.reduce((a, b) => a + b, 0) / widths.length;
-    const gap = Math.max(24, avgW * 0.24);
-    const totalW = widths.reduce((a, b) => a + b, 0) + gap * Math.max(0, ok.length - 1);
+    const avgD = depths.reduce((a, b) => a + b, 0) / depths.length;
+    const gapX = Math.max(24, avgW * 0.24);
+    const gapZ = Math.max(26, avgD * 0.28);
 
-    let xCursor = -totalW / 2;
-    for (let i = 0; i < ok.length; i++) {
-      const { slug, idx, pack } = ok[i];
-      const w = widths[i];
-      const centerX = xCursor + w / 2;
-      xCursor += w + gap;
+    // 1..4 dioramas: single horizontal row; 5..12 dioramas: multi-row 1:1 architectural grid (`3×2`, `4×2`, `4×3`)
+    const cols = ok.length <= 4 ? ok.length : ok.length <= 6 ? 3 : 4;
+    const rowCount = Math.ceil(ok.length / cols);
+    const rowDepths: number[] = [];
+    const rowWidths: number[] = [];
+    for (let r = 0; r < rowCount; r++) {
+      const start = r * cols;
+      const end = Math.min(ok.length, start + cols);
+      let maxD = 0;
+      let sumW = 0;
+      for (let i = start; i < end; i++) {
+        if (depths[i] > maxD) maxD = depths[i];
+        sumW += widths[i];
+      }
+      rowDepths.push(maxD);
+      rowWidths.push(sumW + gapX * Math.max(0, end - start - 1));
+    }
 
-      const built = buildDiorama(pack!, slotColor(idx, light), {
-        exag: latest.exag,
-        floorYWorld: floorWorld,
-        colorBy: latest.colorBy,
-        terrainMode: latest.terrainMode,
-        mood: this.getEffectiveMood(),
-        lightTheme: light,
-        snowlineEnabled: latest.snowlineEnabled,
-        snowlineM: latest.snowlineM,
-      });
+    const totalDepth = rowDepths.reduce((a, b) => a + b, 0) + gapZ * Math.max(0, rowCount - 1);
+    const rowCenterZs: number[] = [];
+    let zCursor = -totalDepth / 2;
+    for (let r = 0; r < rowCount; r++) {
+      rowCenterZs.push(zCursor + rowDepths[r] / 2);
+      zCursor += rowDepths[r] + gapZ;
+    }
 
-      built.root.position.set(centerX, 0, 0);
-      this.scene.add(built.root);
+    for (let r = 0; r < rowCount; r++) {
+      const start = r * cols;
+      const end = Math.min(ok.length, start + cols);
+      const centerZ = rowCount === 1 ? 0 : rowCenterZs[r];
+      let xCursor = -rowWidths[r] / 2;
 
-      const anchor = document.createElement('div');
-      anchor.style.position = 'relative';
-      anchor.style.pointerEvents = 'none';
-      anchor.style.overflow = 'visible';
+      for (let i = start; i < end; i++) {
+        const { slug, idx, pack } = ok[i];
+        const w = widths[i];
+        const centerX = xCursor + w / 2;
+        xCursor += w + gapX;
 
-      const stem = document.createElement('div');
-      stem.style.position = 'absolute';
-      stem.style.left = '50%';
-      stem.style.width = '1.5px';
-      stem.style.marginLeft = '-0.75px';
-      stem.style.borderRadius = '1px';
-      stem.style.pointerEvents = 'none';
-      stem.style.opacity = '0';
-      anchor.appendChild(stem);
+        const built = buildDiorama(pack!, slotColor(idx, light), {
+          exag: latest.exag,
+          floorYWorld: floorWorld,
+          colorBy: latest.colorBy,
+          terrainMode: latest.terrainMode,
+          mood: this.getEffectiveMood(),
+          lightTheme: light,
+          snowlineEnabled: latest.snowlineEnabled,
+          snowlineM: latest.snowlineM,
+        });
 
-      const pill = document.createElement('div');
-      pill.className = 'diorama-label';
-      pill.style.position = 'relative';
-      anchor.appendChild(pill);
+        built.root.position.set(centerX, 0, centerZ);
+        this.scene.add(built.root);
 
-      const labelObj = new CSS2DObject(anchor);
-      const topY = pack!.manifest.bounds_m.terrain_max_y_m * WORLD_SCALE * latest.exag + 6;
-      labelObj.position.set(0, topY, 0);
-      built.root.add(labelObj);
+        const anchor = document.createElement('div');
+        anchor.style.position = 'relative';
+        anchor.style.pointerEvents = 'none';
+        anchor.style.overflow = 'visible';
 
-      const slot: DioramaSlot = {
-        slug,
-        slotIndex: idx,
-        displayOrder: i,
-        built,
-        labelObj,
-        labelPill: pill,
-        labelStem: stem,
-        lastLabelDx: Number.NaN,
-        lastLabelDy: Number.NaN,
-        targetY: 0,
-        currentY: 0,
-        centerX,
-      };
-      this.slots.push(slot);
+        const stem = document.createElement('div');
+        stem.style.position = 'absolute';
+        stem.style.left = '50%';
+        stem.style.width = '1.5px';
+        stem.style.marginLeft = '-0.75px';
+        stem.style.borderRadius = '1px';
+        stem.style.pointerEvents = 'none';
+        stem.style.opacity = '0';
+        anchor.appendChild(stem);
+
+        const pill = document.createElement('div');
+        pill.className = 'diorama-label';
+        pill.style.position = 'relative';
+        anchor.appendChild(pill);
+
+        const labelObj = new CSS2DObject(anchor);
+        const topY = pack!.manifest.bounds_m.terrain_max_y_m * WORLD_SCALE * latest.exag + 6;
+        labelObj.position.set(0, topY, 0);
+        built.root.add(labelObj);
+
+        const slot: DioramaSlot = {
+          slug,
+          slotIndex: idx,
+          displayOrder: i,
+          built,
+          labelObj,
+          labelPill: pill,
+          labelStem: stem,
+          lastLabelDx: Number.NaN,
+          lastLabelDy: Number.NaN,
+          targetY: 0,
+          currentY: 0,
+          centerX,
+          centerZ,
+        };
+        this.slots.push(slot);
+      }
     }
 
     for (const sl of this.slots) {
@@ -1058,30 +1099,65 @@ export class Compare3DScreen {
     }
 
     if (this.slots.length > 0) {
-      const first = this.slots[0];
-      const last = this.slots[this.slots.length - 1];
-      const leftEdge = first.centerX - first.built.widthWorld / 2;
-      const rightEdge = last.centerX + last.built.widthWorld / 2;
-      const totalSpan = rightEdge - leftEdge;
-      const centerX = (leftEdge + rightEdge) * 0.5;
-      const maxDepth = Math.max(...this.slots.map((sl) => sl.built.depthWorld));
+      const bounds = this.getTableBoundsWorld();
 
       // Hide shared table-wide snowplane when Vue Live is active (each mountain owns its own!)
       if (this.snowPlane) {
         this.snowPlane.visible = !isLive && s.snowlineEnabled;
-        this.snowPlane.scale.set(totalSpan + 40, 1, maxDepth + 40);
-        this.snowPlane.position.set(centerX, s.snowlineM * WORLD_SCALE * s.exag, 0);
+        this.snowPlane.scale.set(bounds.spanX + 40, 1, bounds.spanZ + 40);
+        this.snowPlane.position.set(
+          bounds.centerX,
+          s.snowlineM * WORLD_SCALE * s.exag,
+          bounds.centerZ,
+        );
         const mat = this.snowPlane.material as THREE.MeshBasicMaterial;
         mat.color.setHex(light ? 0x0284c7 : 0x38bdf8);
         mat.opacity = light ? 0.2 : 0.16;
       }
 
-      this.rebuildGridAndTower(totalSpan);
+      this.rebuildGridAndTower(bounds);
     } else if (this.snowPlane) {
       this.snowPlane.visible = false;
     }
 
     this.renderScaleBanner();
+  }
+
+  private getTableBoundsWorld(): {
+    minX: number;
+    maxX: number;
+    minZ: number;
+    maxZ: number;
+    spanX: number;
+    spanZ: number;
+    centerX: number;
+    centerZ: number;
+  } {
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+    for (const sl of this.slots) {
+      const hw = sl.built.widthWorld * 0.5;
+      const hd = sl.built.depthWorld * 0.5;
+      if (sl.centerX - hw < minX) minX = sl.centerX - hw;
+      if (sl.centerX + hw > maxX) maxX = sl.centerX + hw;
+      if (sl.centerZ - hd < minZ) minZ = sl.centerZ - hd;
+      if (sl.centerZ + hd > maxZ) maxZ = sl.centerZ + hd;
+    }
+    if (!Number.isFinite(minX)) {
+      return { minX: 0, maxX: 0, minZ: 0, maxZ: 0, spanX: 0, spanZ: 0, centerX: 0, centerZ: 0 };
+    }
+    return {
+      minX,
+      maxX,
+      minZ,
+      maxZ,
+      spanX: maxX - minX,
+      spanZ: maxZ - minZ,
+      centerX: (minX + maxX) * 0.5,
+      centerZ: (minZ + maxZ) * 0.5,
+    };
   }
 
   private clearGridAndTower(): void {
@@ -1108,7 +1184,16 @@ export class Compare3DScreen {
     }
   }
 
-  private rebuildGridAndTower(totalSpanWorld: number): void {
+  private rebuildGridAndTower(bounds: {
+    minX: number;
+    maxX: number;
+    minZ: number;
+    maxZ: number;
+    spanX: number;
+    spanZ: number;
+    centerX: number;
+    centerZ: number;
+  }): void {
     this.clearGridAndTower();
     if (this.slots.length === 0) return;
 
@@ -1116,7 +1201,8 @@ export class Compare3DScreen {
     const light = s.theme === 'topo_light';
     const floorWorld = this.tableFloorM * WORLD_SCALE * s.exag;
 
-    const size = Math.ceil((Math.max(totalSpanWorld, 200) + 120) / 50) * 50;
+    const maxSpan = Math.max(bounds.spanX, bounds.spanZ, 200);
+    const size = Math.ceil((maxSpan + 120) / 50) * 50;
     const divisions = Math.round(size / 10);
     const grid = new THREE.GridHelper(
       size,
@@ -1124,10 +1210,11 @@ export class Compare3DScreen {
       light ? 0x64748b : 0x334155,
       light ? 0xbec7d4 : 0x1e293b,
     );
-    grid.position.y = floorWorld - 0.08;
+    grid.position.set(bounds.centerX, floorWorld - 0.08, bounds.centerZ);
     this.gridGroup.add(grid);
 
-    const leftX = this.slots[0].centerX - this.slots[0].built.widthWorld / 2 - 28;
+    const leftX = bounds.minX - 28;
+    const towerZ = bounds.centerZ;
     const maxElev = Math.max(
       ...this.slots.map((sl) => sl.built.pack.manifest.bounds_m.terrain_max_y_m),
       3500,
@@ -1139,8 +1226,8 @@ export class Compare3DScreen {
         : this.tableFloorM;
     const maxTick = Math.ceil(maxElev / tickStepM) * tickStepM;
     const polePts = [
-      new THREE.Vector3(leftX, floorWorld, 0),
-      new THREE.Vector3(leftX, maxTick * WORLD_SCALE * s.exag, 0),
+      new THREE.Vector3(leftX, floorWorld, towerZ),
+      new THREE.Vector3(leftX, maxTick * WORLD_SCALE * s.exag, towerZ),
     ];
     const pole = new THREE.Line(
       new THREE.BufferGeometry().setFromPoints(polePts),
@@ -1152,8 +1239,8 @@ export class Compare3DScreen {
       const y = elev * WORLD_SCALE * s.exag;
       const tick = new THREE.Line(
         new THREE.BufferGeometry().setFromPoints([
-          new THREE.Vector3(leftX - 3, y, 0),
-          new THREE.Vector3(leftX + 3, y, 0),
+          new THREE.Vector3(leftX - 3, y, towerZ),
+          new THREE.Vector3(leftX + 3, y, towerZ),
         ]),
         new THREE.LineBasicMaterial({ color: light ? 0x0284c7 : 0x38bdf8 }),
       );
@@ -1176,7 +1263,7 @@ export class Compare3DScreen {
           : `+${fmtElevM(rel, s.units, s.lang)}`;
       anchor.appendChild(tag);
       const obj = new CSS2DObject(anchor);
-      obj.position.set(leftX - 6, y, 0);
+      obj.position.set(leftX - 6, y, towerZ);
       this.towerGroup.add(obj);
       this.towerTicks.push({
         obj,
@@ -1198,24 +1285,23 @@ export class Compare3DScreen {
         WORLD_SCALE *
         store.state.exag +
       sl.targetY;
-    const endTarget = new THREE.Vector3(sl.centerX, midY, 0);
+    const endTarget = new THREE.Vector3(sl.centerX, midY, sl.centerZ);
     const endPos = new THREE.Vector3(
       sl.centerX,
       midY + Math.max(radius * 0.75, 18),
-      Math.max(radius * 1.45, 28),
+      sl.centerZ + Math.max(radius * 1.45, 28),
     );
     this.animateCamera(endPos, endTarget);
   }
 
   private focusOverview(instant = false): void {
     if (!this.camera || !this.controls || this.slots.length === 0) return;
-    const first = this.slots[0];
-    const last = this.slots[this.slots.length - 1];
-    const leftEdge = first.centerX - first.built.widthWorld / 2 - 42;
-    const rightEdge = last.centerX + last.built.widthWorld / 2 + 24;
+    const bounds = this.getTableBoundsWorld();
+    const leftEdge = bounds.minX - 42;
+    const rightEdge = bounds.maxX + 24;
     const spanX = rightEdge - leftEdge;
     const midX = (leftEdge + rightEdge) * 0.5;
-    const maxD = Math.max(...this.slots.map((sl) => sl.built.depthWorld));
+    const midZ = bounds.centerZ;
     const avgMidY =
       (this.slots.reduce(
         (acc, sl) =>
@@ -1233,10 +1319,15 @@ export class Compare3DScreen {
 
     const vFovRad = (this.camera.fov * Math.PI) / 180;
     const hFovRad = 2 * Math.atan(Math.tan(vFovRad / 2) * Math.max(this.camera.aspect, 0.8));
+    const isMultiRow = this.slots.length > 4;
     const fitXDist = (spanX * 0.59) / Math.tan(hFovRad / 2);
-    const dist = Math.max(fitXDist, maxD * 1.65, 80);
-    const endTarget = new THREE.Vector3(midX, avgMidY, 0);
-    const endPos = new THREE.Vector3(midX, avgMidY + dist * 0.42, dist * 1.02);
+    const fitZDist = isMultiRow
+      ? (bounds.spanZ * 0.68) / Math.tan(vFovRad / 2) + bounds.spanZ * 0.52
+      : bounds.spanZ * 1.65;
+    const dist = Math.max(fitXDist, fitZDist, 80);
+    const elevFactor = isMultiRow ? 0.56 : 0.42;
+    const endTarget = new THREE.Vector3(midX, avgMidY, midZ);
+    const endPos = new THREE.Vector3(midX, avgMidY + dist * elevFactor, midZ + dist * 1.02);
     if (instant) {
       this.camera.position.copy(endPos);
       this.controls.target.copy(endTarget);
@@ -1636,17 +1727,18 @@ export class Compare3DScreen {
             : '1 square = 1 km';
 
     const scalePrefix = fr ? 'Échelle 1:1' : '1:1 Scale';
+    const maxKey = Math.min(9, this.slots.length);
     const hintHtml =
       ratio >= 3
         ? `<span class="scale-alert">${
             fr
-              ? `Rapport largeur ×${ratio.toFixed(1)} · Touches 1–${this.slots.length} pour zoomer`
-              : `Width ratio ×${ratio.toFixed(1)} · Keys 1–${this.slots.length} to focus`
+              ? `Rapport largeur ×${ratio.toFixed(1)} · Touches 1–${maxKey} pour zoomer`
+              : `Width ratio ×${ratio.toFixed(1)} · Keys 1–${maxKey} to focus`
           }</span>`
         : `<span class="muted">${
             fr
-              ? `Touches 1–${this.slots.length} Focus · 0 Vue globale · A Alt/Base · S Neige`
-              : `Keys 1–${this.slots.length} Focus · 0 Overview · A Elev/Base · S Snowline`
+              ? `Touches 1–${maxKey} Focus · 0 Vue globale · A Alt/Base · S Neige`
+              : `Keys 1–${maxKey} Focus · 0 Overview · A Elev/Base · S Snowline`
           }</span>`;
 
     el.innerHTML = `
@@ -1730,8 +1822,8 @@ export class Compare3DScreen {
           <h4>${fr ? 'Table 1:1 prête' : '1:1 Table Ready'}</h4>
           <p class="muted">${
             fr
-              ? 'Choisissez un duel pré-configuré ou épinglez jusqu’à 4 domaines depuis la Bible (Ctrl+K).'
-              : 'Pick a preset duel or pin up to 4 domains from the Bible (Ctrl+K).'
+              ? `Choisissez un duel pré-configuré ou épinglez jusqu’à ${MAX_COMPARE_SLOTS} domaines depuis la Bible (Ctrl+K).`
+              : `Pick a preset duel or pin up to ${MAX_COMPARE_SLOTS} domains from the Bible (Ctrl+K).`
           }</p>
         </div>
       `;
@@ -1885,7 +1977,7 @@ export class Compare3DScreen {
                 <div class="mini-diorama-card" style="border-left: 3px solid ${col}">
                   <div class="mdc-head">
                     <button class="mdc-title" data-focus-idx="${i}">
-                      <span class="slot-dot" style="background:${col};color:${txtCol}">${SLOT_LABELS[sl.slotIndex]}</span>
+                      <span class="slot-dot" style="background:${col};color:${txtCol}">${slotLabel(sl.slotIndex)}</span>
                       ${m.name}
                     </button>
                     <button class="btn-ghost btn-xs" data-explore-slug="${sl.slug}" title="${fr ? 'Explorer en solo 3D' : 'Explore Solo 3D'}">Solo ↗</button>
@@ -1905,7 +1997,7 @@ export class Compare3DScreen {
             .join('')}
         </div>
         ${
-          this.slots.length < 4
+          this.slots.length < MAX_COMPARE_SLOTS
             ? `<button class="btn-secondary btn-sm" id="c3d-add-more" style="width:100%;margin-top:10px">+ ${
                 fr ? 'Ajouter une maquette (Ctrl+K)' : 'Add a diorama (Ctrl+K)'
               }</button>`
@@ -1985,8 +2077,8 @@ export class Compare3DScreen {
         <h2>🏔 ${fr ? 'Table Comparative 3D à l’Échelle 1:1' : '1:1 Metric 3D Diorama Table'}</h2>
         <p>${
           fr
-            ? 'Comparez jusqu’à 4 domaines skiables côte à côte sur le même plateau métrique, sans déformation d’échelle.'
-            : 'Compare up to 4 ski domains side-by-side on a shared true-scale metric table.'
+            ? `Comparez jusqu’à ${MAX_COMPARE_SLOTS} domaines skiables sur le même plateau métrique 1:1, sans déformation d’échelle (grille multi-rangées au-delà de 4).`
+            : `Compare up to ${MAX_COMPARE_SLOTS} ski domains on a shared true-scale 1:1 metric table (automatic multi-row grid above 4).`
         }</p>
         <div style="display:flex;flex-wrap:wrap;justify-content:center;gap:8px;margin-top:12px">
           <button class="btn-primary btn-sm" id="c3d-empty-add">🔍 ${fr ? 'Ajouter des domaines (Ctrl+K)' : 'Add domains (Ctrl+K)'}</button>

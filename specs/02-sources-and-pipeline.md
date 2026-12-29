@@ -1,6 +1,6 @@
 # 02 — Catalogue de Sources & Pipeline d'Ingestion Rust
 
-**Statut** : Validé v1.1 (post-Clarify)  
+**Statut** : Validé v1.2.1  
 **Dépendances** : [00-constitution.md](00-constitution.md), [01-data-model-and-standards.md](01-data-model-and-standards.md)
 
 ---
@@ -161,8 +161,8 @@ Un problème classique des comparatifs ski est le mélange entre **stations indi
 1. **Identifiant canonique** : issu du `id` OpenSkiData pour les domaines présents dans OpenSkiData ; si fusion multi-sources, table de correspondance `domain_external_ids(domain_id, source, external_id)`.
 2. **Détection automatique de la hiérarchie à 3 niveaux (`SubResort ⊂ LinkedArea ⊂ RegionalPass`)** :
    - Deux domaines $A$ et $B$ sont liés `B ⊂ A` si plus de `85 %` des pistes de $B$ sont également rattachées à $A$ et que `count(runs(A)) > 1.3 * count(runs(B))`.
-   - **Distinction `LinkedArea` vs `RegionalPass`** : on calcule les composantes connexes du graphe combiné `(pistes + remontées)` de $A$ (seuil de connexion piétonne `250 m`). Si la plus grande composante connexe regroupe $\ge 75\,\%$ de la longueur de pistes de $A$, le domaine est classé **`LinkedArea`** (relié skis aux pieds) ; sinon, il est classé **`RegionalPass`** (multi-secteurs non reliés skis aux pieds, ex. *Chamonix MBU*, *Dolomiti Superski*).
-   - Les domaines dont `span_max_m > 35 000 m` ou `kind == RegionalPass` portent `is_single_block_3d_eligible = false` : le viewer 3D propose automatiquement leurs secteurs constitutifs en multi-maquettes.
+   - **Distinction `LinkedArea` vs `RegionalPass`** : on calcule les composantes connexes du graphe combiné `(pistes + remontées)` de $A$ (seuil de connexion piétonne `250 m`) ainsi que son emprise maximale `span_max_m`. Lorsque $A$ possède des sous-secteurs (`has_children`), il est classé **`LinkedArea`** si `span_max_m <= 40 000 m && (main_connected_component_share >= 0.40 || span_max_m <= 25 000 m)` (permettant aux grands massifs compacts reliés par pistes/remontées ou navettes village comme *Les Portes du Soleil* `23,5 km`, *Évasion Mont-Blanc* `16,2 km` ou *4-Berge-Skischaukel Schladming* `15,3 km` de rester classés `LinkedArea` malgré les coupures OSM locales) ; il est classé **`RegionalPass`** pour les vastes forfaits multi-vallées `> 40 km` (ex. *Dolomiti Superski* `83,9 km`, *Ski Amadé* `73,1 km`) ou les forfaits disjoints `25–40 km` ayant `< 40 %` de part dans la composante connexe principale.
+   - **Éligibilité 3D mono-bloc (`is_single_block_3d_eligible`)** : critère **purement spatial** `span_max_m <= 40 000 m` (`MAX_SINGLE_BLOCK_3D_SPAN_M = 40_000.0`) afin qu'aucun massif compact ne soit artificiellement bloqué en vue 3D mono-bloc ; seuls les domaines dépassant `40 km` portent `is_single_block_3d_eligible = false` et déclenchent automatiquement `RegionalPassSectorPicker` pour sélectionner leurs secteurs constitutifs en multi-maquettes.
    - Chaque domaine conserve ses propres métriques calculées sur **ses** pistes, et les classements proposent un filtre explicite `scope: linked_and_standalone (défaut) | subresorts_only | regional_passes | all` pour éviter tout double-comptage dans les classements.
 3. **Filtrage Qualité / Activité** :
    - Un domaine est classé **alpin comparable** (`is_alpine_comparable = true`) s'il est `operating`, contient l'activité `downhill`, possède au moins 1 piste alpine et 1 remontée (ou `effective_linear_3d_m >= 500 m`). Les 5 870 domaines purement nordiques restent stockés dans la base mais isolés des classements alpins.

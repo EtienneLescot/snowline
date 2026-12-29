@@ -333,7 +333,7 @@ fn req_geo_00_centered_projector_origin_matches_bbox_midpoint() {
 }
 
 #[test]
-fn req_geo_00_wgs84_enu_roundtrip_sub_meter_across_35km_and_hemispheres() {
+fn req_geo_00_wgs84_enu_roundtrip_sub_meter_across_40km_and_hemispheres() {
     // Reference origins across Europe, North America, Japan, and Southern Hemisphere (NZ).
     let origins = [
         ("les-trois-vallees-fr", 6.5812, 45.3512),
@@ -343,13 +343,13 @@ fn req_geo_00_wgs84_enu_roundtrip_sub_meter_across_35km_and_hemispheres() {
         ("coronet-peak-nz", 168.7357, -44.9267),
     ];
 
-    // Full 35 km single-block span: corners, midpoints, and origin.
+    // Full 40 km single-block span: corners, midpoints, and origin.
     let offsets_m = [
         (0.0, 0.0, 2100.0),
-        (17_500.0, 17_500.0, 3200.0),
-        (-17_500.0, 17_500.0, 1450.0),
-        (17_500.0, -17_500.0, 1820.0),
-        (-17_500.0, -17_500.0, 2950.0),
+        (20_000.0, 20_000.0, 3200.0),
+        (-20_000.0, 20_000.0, 1450.0),
+        (20_000.0, -20_000.0, 1820.0),
+        (-20_000.0, -20_000.0, 2950.0),
         (6_420.5, -11_235.25, 2412.75),
     ];
 
@@ -376,13 +376,13 @@ fn req_geo_00_wgs84_enu_roundtrip_sub_meter_across_35km_and_hemispheres() {
             assert!((back_geo.lat - geo.lat).abs() < 1e-9);
             assert!((back_geo.lon - geo.lon).abs() < 1e-9);
 
-            // Co-registration with f32-encoded vectors.json over 35 km must be strictly < 0.5 m.
+            // Co-registration with f32-encoded vectors.json over 40 km must be strictly < 0.5 m.
             let vec_f32_x = back_enu.x_m as f32 as f64;
             let vec_f32_z_three = (-back_enu.y_m) as f32 as f64;
             let coreg_err = (vec_f32_x - x_m).hypot((-vec_f32_z_three) - y_m);
             assert!(
                 coreg_err < 0.5,
-                "{slug}: f32 co-registration error {coreg_err} m exceeded 0.5 m over 35 km"
+                "{slug}: f32 co-registration error {coreg_err} m exceeded 0.5 m over 40 km"
             );
         }
     }

@@ -719,15 +719,15 @@ impl SnowlineMcpServer {
     }
 
     #[tool(
-        description = "Generate a deep-link URL to the Three.js 1:1 comparative diorama table for 1 to 4 domains, checking/exporting Domain3DPack caches and warning if a RegionalPass > 35 km should be split into sectors."
+        description = "Generate a deep-link URL to the Three.js 1:1 comparative diorama table for 1 to 12 domains, checking/exporting Domain3DPack caches and warning if a domain > 40 km should be split into sectors."
     )]
     async fn build_3d_comparison_link(
         &self,
         Parameters(p): Parameters<Build3dLinkParams>,
     ) -> Result<CallToolResult, McpError> {
-        if p.domains.is_empty() || p.domains.len() > 4 {
+        if p.domains.is_empty() || p.domains.len() > 12 {
             return Err(invalid_params(
-                "Provide between 1 and 4 domains for 3D table",
+                "Provide between 1 and 12 domains for 3D table",
             ));
         }
         let db = self.open_db()?;
@@ -754,7 +754,7 @@ impl SnowlineMcpServer {
                     "kind": prof.domain.kind,
                     "span_max_km": (prof.domain.span_max_m / 100.0).round() / 10.0,
                     "recommended_child_ids": prof.domain.child_domain_ids,
-                    "message": "Domain exceeds 35 km single-block cap or is a RegionalPass; viewer will open RegionalPassSectorPicker."
+                    "message": "Domain exceeds 40 km single-block cap; viewer will open RegionalPassSectorPicker."
                 }));
                 pack_statuses.push(serde_json::json!({
                     "slug": prof.domain.slug,

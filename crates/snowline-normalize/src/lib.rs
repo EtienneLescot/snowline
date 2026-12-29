@@ -19,16 +19,23 @@ pub enum NormalizeError {
     Failed(String),
 }
 
-/// Classifies a multi-sector domain into `LinkedArea` vs `RegionalPass` (`REQ-PIPE-07`)
-/// based on the fraction of total run length belonging to the largest ski-connected component.
+/// Classifies a multi-sector domain into `LinkedArea` vs `RegionalPass` (`REQ-PIPE-07`).
+///
+/// Compact massifs (`span_max_m <= 40 km` with `>= 40%` main connected component share, or
+/// `<= 25 km` despite local village shuttle / OSM connector gaps) classify as `LinkedArea`.
+/// Multi-valley passes exceeding `40 km` or disjoint `25–40 km` passes (`< 40%` share) classify
+/// as `RegionalPass`.
 #[must_use]
 pub fn classify_aggregate_domain(
     has_children: bool,
     has_parent: bool,
     main_connected_component_share: f64,
+    span_max_m: f64,
 ) -> DomainKind {
     if has_children {
-        if main_connected_component_share >= 0.75 {
+        if span_max_m <= MAX_SINGLE_BLOCK_3D_SPAN_M
+            && (main_connected_component_share >= 0.40 || span_max_m <= 25_000.0)
+        {
             DomainKind::LinkedArea
         } else {
             DomainKind::RegionalPass
@@ -41,9 +48,11 @@ pub fn classify_aggregate_domain(
 }
 
 /// Determines whether a domain can be rendered directly as a single 3D diorama block (`REQ-DATA-01`).
+/// Purely spatial (`span_max_m <= MAX_SINGLE_BLOCK_3D_SPAN_M`, i.e. `<= 40 km`) so compact massifs
+/// are never artificially blocked from single-block 3D rendering.
 #[must_use]
-pub fn is_single_block_3d_eligible(kind: DomainKind, span_max_m: f64) -> bool {
-    kind != DomainKind::RegionalPass && span_max_m <= MAX_SINGLE_BLOCK_3D_SPAN_M
+pub fn is_single_block_3d_eligible(_kind: DomainKind, span_max_m: f64) -> bool {
+    span_max_m <= MAX_SINGLE_BLOCK_3D_SPAN_M
 }
 
 /// Produces a clean, deterministic ASCII URL slug (transliterating common European diacritics).

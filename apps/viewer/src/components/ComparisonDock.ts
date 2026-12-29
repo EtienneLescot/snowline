@@ -1,8 +1,8 @@
-// Persistent Bottom Comparison Dock (`REQ-UX-03`, up to 4 color-coded slots A/B/C/D).
+// Persistent Bottom Comparison Dock (`REQ-UX-03`, up to 12 color-coded slots A..L).
 
 import { t } from '../i18n';
-import { store } from '../state';
-import { SLOT_COLORS, SLOT_LABELS } from '../units';
+import { MAX_COMPARE_SLOTS, store } from '../state';
+import { slotColor, slotLabel, slotTextColor } from '../units';
 
 function escHtml(str: string): string {
   return str
@@ -22,6 +22,8 @@ export function renderComparisonDock(container: HTMLElement): void {
   }
 
   const isFr = s.lang === 'fr';
+  const light = s.theme === 'topo_light';
+  const txtCol = slotTextColor(light);
   const dockAria = isFr ? 'Barre de comparaison' : 'Comparison dock';
   const addTitle = isFr ? 'Ajouter un domaine à la comparaison' : 'Add a domain to comparison';
   const clearTitle = isFr ? 'Vider la sélection' : 'Clear selection';
@@ -40,21 +42,21 @@ export function renderComparisonDock(container: HTMLElement): void {
   container.innerHTML = `
     <div class="compare-dock" role="region" aria-label="${dockAria}">
       <div class="dock-left">
-        <span class="dock-title">${t(s.lang, 'dock_title')} (${slugs.length}/4)</span>
+        <span class="dock-title tabular">${t(s.lang, 'dock_title')} (${slugs.length}/${MAX_COMPARE_SLOTS})</span>
         <div class="dock-slots">
           ${slugs
             .map((slug, i) => {
               const entry = s.catalogBySlug.get(slug);
               const name = entry?.name ?? slug;
               const safeName = escHtml(name);
-              const col = SLOT_COLORS[i];
+              const col = slotColor(i, light);
               const exploreTitle = isFr ? `Explorer ${name} en 3D` : `Explore ${name} in 3D`;
               const moveLeftTitle = isFr ? 'Déplacer à gauche' : 'Move left';
               const moveRightTitle = isFr ? 'Déplacer à droite' : 'Move right';
               const removeTitle = isFr ? `Retirer ${name}` : `Remove ${name}`;
               return `
                 <div class="dock-pill" style="--slot-color: ${col}">
-                  <span class="slot-dot" style="background: ${col}">${SLOT_LABELS[i]}</span>
+                  <span class="slot-dot" style="background:${col};color:${txtCol}">${slotLabel(i)}</span>
                   <button type="button" class="dock-pill-name" data-explore="${slug}" title="${escHtml(exploreTitle)}">${safeName}</button>
                   ${
                     i > 0
@@ -72,7 +74,7 @@ export function renderComparisonDock(container: HTMLElement): void {
             })
             .join('')}
           ${
-            slugs.length < 4
+            slugs.length < MAX_COMPARE_SLOTS
               ? `<button type="button" class="dock-add-btn" id="dock-add" title="${addTitle}">${t(s.lang, 'dock_add')}</button>`
               : ''
           }

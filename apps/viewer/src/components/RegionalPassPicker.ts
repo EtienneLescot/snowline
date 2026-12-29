@@ -1,7 +1,7 @@
-// Modal triggered automatically when trying to open a RegionalPass or > 35 km domain in 3D (`REQ-UX-03`).
+// Modal triggered automatically when trying to open a non-single-block (> 40 km) domain in 3D (`REQ-UX-03`, SDD v1.2.1).
 
 import { t } from '../i18n';
-import { store } from '../state';
+import { MAX_COMPARE_SLOTS, store } from '../state';
 import { fmtAreaHa, fmtElevM, fmtLengthKm } from '../units';
 
 export function renderRegionalPassPicker(container: HTMLElement): void {
@@ -18,13 +18,24 @@ export function renderRegionalPassPicker(container: HTMLElement): void {
     return;
   }
 
+  const isStatic = !s.health.on_demand_3d;
+  const fr = s.lang === 'fr';
+
   const children = domain.child_domain_ids
     .map((id) => s.catalogById.get(id))
     .filter((e): e is NonNullable<typeof e> => Boolean(e && e.is_single_block_3d_eligible))
-    .sort((a, b) => b.groomed_surface_3d_ha - a.groomed_surface_3d_ha);
+    .sort((a, b) => {
+      if (isStatic) {
+        const packDiff = Number(b.has_3d_pack) - Number(a.has_3d_pack);
+        if (packDiff !== 0) return packDiff;
+      }
+      return b.groomed_surface_3d_ha - a.groomed_surface_3d_ha;
+    });
 
-  const selected = new Set<string>(children.slice(0, Math.min(3, children.length)).map((c) => c.slug));
-  const limitLabel = fmtLengthKm(35, s.units, s.lang, 0);
+  const initialDefault = children.slice(0, Math.min(4, children.length)).map((c) => c.slug);
+  const selected = new Set<string>(initialDefault);
+  const limitLabel = fmtLengthKm(40, s.units, s.lang, 0);
+  const maxPickable = Math.min(MAX_COMPARE_SLOTS, children.length);
 
   container.innerHTML = `
     <div class="modal-backdrop" id="rp-backdrop">
@@ -32,7 +43,7 @@ export function renderRegionalPassPicker(container: HTMLElement): void {
         <div class="rp-header">
           <div>
             <span class="kind-chip kind-regional_pass">${
-              s.lang === 'fr'
+              fr
                 ? `Forfait régional / > ${limitLabel}`
                 : `Regional Pass / > ${limitLabel}`
             }</span>
@@ -42,16 +53,36 @@ export function renderRegionalPassPicker(container: HTMLElement): void {
         </div>
         <p class="rp-desc">
           ${
-            s.lang === 'fr'
-              ? `Ce forfait régional regroupe plusieurs secteurs non reliés skis aux pieds sur plus de ${limitLabel}. Sélectionnez jusqu’à 4 secteurs à poser en maquettes 3D 1:1 côte à côte :`
-              : `This regional pass spans multiple non-ski-linked sectors over ${limitLabel}. Select up to 4 sectors to place side-by-side as 1:1 3D dioramas:`
+            fr
+              ? `Ce forfait régional regroupe plusieurs secteurs non reliés skis aux pieds sur plus de ${limitLabel}. Sélectionnez jusqu’à ${MAX_COMPARE_SLOTS} secteurs à poser en maquettes 3D 1:1 (grille multi-rangées automatique au-delà de 4) :`
+              : `This regional pass spans multiple non-ski-linked sectors over ${limitLabel}. Select up to ${MAX_COMPARE_SLOTS} sectors to place as 1:1 3D dioramas (automatic multi-row grid above 4):`
           }
         </p>
+        ${
+          children.length > 0
+            ? `
+          <div class="rp-toolbar">
+            <span class="rp-count tabular" id="rp-count"></span>
+            <div class="rp-toolbar-actions">
+              <button type="button" class="btn-secondary btn-xs" id="rp-select-all">
+                ${
+                  fr
+                    ? `Tout sélectionner (max ${maxPickable})`
+                    : `Select all (up to ${maxPickable})`
+                }
+              </button>
+              <button type="button" class="btn-ghost btn-xs" id="rp-select-none">
+                ${fr ? 'Tout désélectionner' : 'Clear'}
+              </button>
+            </div>
+          </div>`
+            : ''
+        }
         <div class="rp-list" id="rp-list">
           ${
             children.length === 0
               ? `<div class="rp-empty">${
-                  s.lang === 'fr'
+                  fr
                     ? 'Aucun sous-secteur individuel détecté dans OpenSkiData pour ce forfait.'
                     : 'No individual child sectors mapped in OpenSkiData for this regional pass.'
                 }</div>`
@@ -60,7 +91,10 @@ export function renderRegionalPassPicker(container: HTMLElement): void {
                     (c) => `
                   <label class="rp-item">
                     <input type="checkbox" value="${c.slug}" ${selected.has(c.slug) ? 'checked' : ''} />
-                    <span class="rp-item-name">${c.name}</span>
+                    <span class="rp-item-name">
+                      ${c.name}
+                      ${c.has_3d_pack || !isStatic ? '<span class="chip-3d" style="margin-left:5px">3D</span>' : ''}
+                    </span>
                     <span class="rp-item-meta tabular">
                       ${fmtAreaHa(c.groomed_surface_3d_ha, s.units, s.lang)} ·
                       ${fmtLengthKm(c.effective_linear_3d_km, s.units, s.lang)} ·
@@ -75,15 +109,33 @@ export function renderRegionalPassPicker(container: HTMLElement): void {
         </div>
         <div class="rp-footer">
           <button class="btn-secondary" id="rp-versus">
-            ${s.lang === 'fr' ? 'Voir dans Face-à-Face 2D' : 'Open in 2D Head-to-Head'}
+            ${fr ? 'Voir dans Face-à-Face 2D' : 'Open in 2D Head-to-Head'}
           </button>
-          <button class="btn-primary" id="rp-open-3d" ${children.length === 0 ? 'disabled' : ''}>
-            🏔 ${s.lang === 'fr' ? 'Poser ces secteurs en 3D 1:1' : 'Place Selected Sectors in 3D 1:1'}
+          <button class="btn-primary" id="rp-open-3d" ${selected.size === 0 ? 'disabled' : ''}>
+            🏔 ${fr ? 'Poser ces secteurs en 3D 1:1' : 'Place Selected Sectors in 3D 1:1'}
           </button>
         </div>
       </div>
     </div>
   `;
+
+  const checkboxes = Array.from(
+    container.querySelectorAll<HTMLInputElement>('#rp-list input[type="checkbox"]'),
+  );
+  const countEl = container.querySelector<HTMLElement>('#rp-count');
+  const openBtn = container.querySelector<HTMLButtonElement>('#rp-open-3d');
+
+  const syncSelectionUi = () => {
+    if (countEl) {
+      countEl.textContent = fr
+        ? `${selected.size} / ${MAX_COMPARE_SLOTS} sélectionnés (${children.length} dispo.)`
+        : `${selected.size} / ${MAX_COMPARE_SLOTS} selected (${children.length} available)`;
+    }
+    if (openBtn) {
+      openBtn.disabled = selected.size === 0;
+    }
+  };
+  syncSelectionUi();
 
   const close = () => store.update({ regionalPickerDomainSlug: null }, { syncUrl: false });
   container.querySelector('#rp-close')?.addEventListener('click', close);
@@ -91,13 +143,15 @@ export function renderRegionalPassPicker(container: HTMLElement): void {
     if ((e.target as HTMLElement).id === 'rp-backdrop') close();
   });
 
-  container.querySelectorAll<HTMLInputElement>('#rp-list input[type="checkbox"]').forEach((cb) => {
+  checkboxes.forEach((cb) => {
     cb.onchange = () => {
       if (cb.checked) {
-        if (selected.size >= 4) {
+        if (selected.size >= MAX_COMPARE_SLOTS) {
           cb.checked = false;
           store.showToast(
-            s.lang === 'fr' ? 'Maximum 4 secteurs simultanés en 3D.' : 'Maximum 4 simultaneous 3D sectors.',
+            fr
+              ? `Maximum ${MAX_COMPARE_SLOTS} secteurs simultanés en 3D.`
+              : `Maximum ${MAX_COMPARE_SLOTS} simultaneous 3D sectors.`,
           );
           return;
         }
@@ -105,18 +159,33 @@ export function renderRegionalPassPicker(container: HTMLElement): void {
       } else {
         selected.delete(cb.value);
       }
+      syncSelectionUi();
     };
   });
 
+  container.querySelector('#rp-select-all')?.addEventListener('click', () => {
+    selected.clear();
+    const toPick = children.slice(0, MAX_COMPARE_SLOTS);
+    for (const c of toPick) selected.add(c.slug);
+    for (const cb of checkboxes) cb.checked = selected.has(cb.value);
+    syncSelectionUi();
+  });
+
+  container.querySelector('#rp-select-none')?.addEventListener('click', () => {
+    selected.clear();
+    for (const cb of checkboxes) cb.checked = false;
+    syncSelectionUi();
+  });
+
   container.querySelector('#rp-versus')?.addEventListener('click', () => {
-    if (!s.compareSlugs.includes(domain.slug) && s.compareSlugs.length < 4) {
+    if (!s.compareSlugs.includes(domain.slug) && s.compareSlugs.length < MAX_COMPARE_SLOTS) {
       store.toggleCompareSlug(domain.slug);
     }
     store.update({ regionalPickerDomainSlug: null, route: 'versus' }, { pushHistory: true });
   });
 
   container.querySelector('#rp-open-3d')?.addEventListener('click', () => {
-    const picked = Array.from(selected).slice(0, 4);
+    const picked = Array.from(selected).slice(0, MAX_COMPARE_SLOTS);
     if (picked.length === 0) return;
     store.update({ regionalPickerDomainSlug: null }, { syncUrl: false });
     store.openCompare3D(picked);

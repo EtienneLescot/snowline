@@ -7,9 +7,9 @@
 //   `+ Comparer` / `✓` pill for pinning without navigating.
 
 import { countryFlag, t } from '../i18n';
-import { store, type CommandPaletteMode } from '../state';
+import { MAX_COMPARE_SLOTS, store, type CommandPaletteMode } from '../state';
 import type { CatalogEntry } from '../types';
-import { fmtAreaHa, fmtElevM, fmtLengthKm, SLOT_COLORS, SLOT_LABELS } from '../units';
+import { fmtAreaHa, fmtElevM, fmtLengthKm, slotColor, slotLabel, slotTextColor } from '../units';
 
 interface PaletteSession {
   mounted: boolean;
@@ -99,8 +99,8 @@ function paintModeBar(container: HTMLElement): void {
       <button type="button" class="cmd-mode-pill cmd-mode-btn ${mode === 'add' ? 'active' : ''}" role="tab" aria-selected="${mode === 'add'}" data-cmd-mode="add">
         ${
           isFr
-            ? `Mode : + Ajouter à la comparaison (${compareCount}/4)`
-            : `Mode: + Add to comparison (${compareCount}/4)`
+            ? `Mode : + Ajouter à la comparaison (${compareCount}/${MAX_COMPARE_SLOTS})`
+            : `Mode: + Add to comparison (${compareCount}/${MAX_COMPARE_SLOTS})`
         }
       </button>
       <button type="button" class="cmd-mode-pill cmd-mode-btn ${mode === 'search' ? 'active' : ''}" role="tab" aria-selected="${mode === 'search'}" data-cmd-mode="search">
@@ -179,21 +179,23 @@ function paintResults(container: HTMLElement): void {
     return;
   }
 
-  const isFull = s.compareSlugs.length >= 4;
+  const isFull = s.compareSlugs.length >= MAX_COMPARE_SLOTS;
+  const light = s.theme === 'topo_light';
+  const txtCol = slotTextColor(light);
 
   resultsEl.innerHTML = session.matches
     .map((e, i) => {
       const slotIdx = s.compareSlugs.indexOf(e.slug);
       const pinned = slotIdx >= 0;
       const atCapacity = !pinned && isFull;
-      const slotColor = pinned ? SLOT_COLORS[slotIdx] : '';
-      const slotLbl = pinned ? SLOT_LABELS[slotIdx] : '';
+      const col = pinned ? slotColor(slotIdx, light) : '';
+      const slotLbl = pinned ? slotLabel(slotIdx) : '';
       const flags = e.countries.map(countryFlag).join(' ');
       const kindKey = `kind_${e.kind}` as const;
       const has3D = e.has_3d_pack || s.health.on_demand_3d;
 
       const pinText = atCapacity
-        ? '4/4'
+        ? `${MAX_COMPARE_SLOTS}/${MAX_COMPARE_SLOTS}`
         : mode === 'add'
           ? pinned
             ? isFr
@@ -214,8 +216,8 @@ function paintResults(container: HTMLElement): void {
           : `Remove ${e.name} from comparison`
         : atCapacity
           ? isFr
-            ? 'Limite atteinte (4/4) — retirez un domaine pour en ajouter un autre'
-            : 'Comparison full (4/4) — remove a domain before adding another'
+            ? `Limite atteinte (${MAX_COMPARE_SLOTS}/${MAX_COMPARE_SLOTS}) — retirez un domaine pour en ajouter un autre`
+            : `Comparison full (${MAX_COMPARE_SLOTS}/${MAX_COMPARE_SLOTS}) — remove a domain before adding another`
           : isFr
             ? `Ajouter ${e.name} à la comparaison`
             : `Add ${e.name} to comparison`;
@@ -229,7 +231,7 @@ function paintResults(container: HTMLElement): void {
           : `Open ${e.name} profile (3D not preloaded in static web mode)`;
 
       const pinInlineStyle = pinned
-        ? `background:${slotColor};border-color:${slotColor};color:#07131e`
+        ? `background:${col};border-color:${col};color:${txtCol}`
         : atCapacity
           ? 'opacity:0.5;cursor:not-allowed'
           : '';
@@ -383,8 +385,8 @@ function paintFooterAndHeaderText(container: HTMLElement): void {
           ${
             mode === 'add'
               ? isFr
-                ? `Terminer (${compareCount}/4)`
-                : `Done (${compareCount}/4)`
+                ? `Terminer (${compareCount}/${MAX_COMPARE_SLOTS})`
+                : `Done (${compareCount}/${MAX_COMPARE_SLOTS})`
               : isFr
                 ? 'Fermer'
                 : 'Close'

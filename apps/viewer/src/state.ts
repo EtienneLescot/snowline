@@ -68,6 +68,8 @@ export interface AppState {
   regionalPickerDomainSlug: string | null;
 }
 
+export const MAX_COMPARE_SLOTS = 12;
+
 const STORAGE_COMPARE_KEY = 'snowline.comparison.v1';
 const STORAGE_LANG_KEY = 'snowline.lang.v1';
 
@@ -128,7 +130,7 @@ class Store {
       const raw = localStorage.getItem(STORAGE_COMPARE_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) storedSlugs = parsed.slice(0, 4);
+        if (Array.isArray(parsed)) storedSlugs = parsed.slice(0, MAX_COMPARE_SLOTS);
       }
     } catch {
       /* ignore storage errors */
@@ -255,7 +257,7 @@ class Store {
         .split(',')
         .map((s) => s.trim())
         .filter(Boolean)
-        .slice(0, 4);
+        .slice(0, MAX_COMPARE_SLOTS);
       this.persistCompare();
     }
     const std = qs.get('std');
@@ -483,11 +485,11 @@ class Store {
       this.emit();
       return;
     }
-    if (this.state.compareSlugs.length >= 4) {
+    if (this.state.compareSlugs.length >= MAX_COMPARE_SLOTS) {
       this.showToast(
         this.state.lang === 'fr'
-          ? 'Maximum 4 domaines simultanés — retirez-en un pour en ajouter un autre.'
-          : 'Maximum 4 simultaneous domains — remove one before adding another.',
+          ? `Maximum ${MAX_COMPARE_SLOTS} domaines simultanés — retirez-en un pour en ajouter un autre.`
+          : `Maximum ${MAX_COMPARE_SLOTS} simultaneous domains — remove one before adding another.`,
       );
       return;
     }
@@ -498,7 +500,7 @@ class Store {
   }
 
   setCompareSlugs(slugs: string[]): void {
-    this.state.compareSlugs = Array.from(new Set(slugs)).slice(0, 4);
+    this.state.compareSlugs = Array.from(new Set(slugs)).slice(0, MAX_COMPARE_SLOTS);
     this.persistCompare();
     this.syncUrl(false);
     this.emit();
@@ -517,8 +519,10 @@ class Store {
   }
 
   openCompare3D(slugs?: string[], snowlineM?: number): void {
-    const list = slugs ? Array.from(new Set(slugs)).slice(0, 4) : this.state.compareSlugs;
-    // Check for RegionalPass / > 35 km domains (REQ-UX-03)
+    const list = slugs
+      ? Array.from(new Set(slugs)).slice(0, MAX_COMPARE_SLOTS)
+      : this.state.compareSlugs;
+    // Check for RegionalPass / > 40 km domains (`REQ-UX-03`, SDD v1.2.1)
     const oversized = list.find((s) => {
       const e = this.state.catalogBySlug.get(s);
       return e && !e.is_single_block_3d_eligible;

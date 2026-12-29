@@ -9,7 +9,7 @@ import {
   type CriterionId,
   type ScoringPreset,
 } from '../scoring';
-import { PRESET_DUELS, store } from '../state';
+import { MAX_COMPARE_SLOTS, PRESET_DUELS, store } from '../state';
 import type { CatalogEntry } from '../types';
 import {
   FEET_PER_METER,
@@ -24,8 +24,8 @@ import {
   fmtSnowCm,
   fmtSnowThresholdCm,
   fmtVtmh,
-  SLOT_LABELS,
   slotColor,
+  slotLabel,
   slotTextColor,
 } from '../units';
 
@@ -150,7 +150,7 @@ export class VersusScreen {
         return `
         <div class="vs-head-card" style="border-top: 3px solid ${col}">
           <div class="vs-hc-top">
-            <span class="slot-dot" style="background:${col};color:${txtCol}">${SLOT_LABELS[i]}</span>
+            <span class="slot-dot" style="background:${col};color:${txtCol}">${slotLabel(i)}</span>
             <button class="domain-link" data-explore="${e.slug}">${e.name}</button>
             <span>${e.countries.map(countryFlag).join(' ')}</span>
           </div>
@@ -203,8 +203,8 @@ export class VersusScreen {
             <h2>📊 ${fr ? 'Face-à-Face Analytique Multi-Standards' : 'Multi-Standard Analytical Head-to-Head'}</h2>
             <p>${
               fr
-                ? 'Sélectionnez entre 2 et 4 domaines skiables pour comparer Snowline-Surf, Snowline-Lin, hypsométrie, pentes, VTMH et climatologie neige ERA5.'
-                : 'Select 2 to 4 ski domains to compare Snowline-Surf, Snowline-Lin, hypsometry, slopes, lift power, and ERA5 snow climatology.'
+                ? `Sélectionnez entre 2 et ${MAX_COMPARE_SLOTS} domaines skiables pour comparer Snowline-Surf, Snowline-Lin, hypsométrie, pentes, VTMH et climatologie neige ERA5.`
+                : `Select 2 to ${MAX_COMPARE_SLOTS} ski domains to compare Snowline-Surf, Snowline-Lin, hypsometry, slopes, lift power, and ERA5 snow climatology.`
             }</p>
             <div style="margin-bottom:18px">
               <button class="btn-primary" id="vs-add-cmd">🔍 ${fr ? 'Ajouter des domaines (Ctrl+K)' : 'Add Domains (Ctrl+K)'}</button>
@@ -255,7 +255,7 @@ export class VersusScreen {
           </div>
           <div class="vs-header-cta">
             ${
-              entries.length < 4
+              entries.length < MAX_COMPARE_SLOTS
                 ? `<button class="btn-secondary" id="vs-add-more">${t(s.lang, 'dock_add')}</button>`
                 : ''
             }
@@ -386,7 +386,7 @@ export class VersusScreen {
                   ${entries
                     .map((e, i) => {
                       const col = slotColor(i, light);
-                      return `<th><span class="slot-dot" style="background:${col};color:${txtCol}">${SLOT_LABELS[i]}</span> ${e.name}</th>`;
+                      return `<th><span class="slot-dot" style="background:${col};color:${txtCol}">${slotLabel(i)}</span> ${e.name}</th>`;
                     })
                     .join('')}
                 </tr>
@@ -562,6 +562,9 @@ export class VersusScreen {
       })
       .join('');
 
+    const polyFillOp =
+      entries.length > 6 ? (lightTheme ? '0.07' : '0.09') : entries.length > 4 ? (lightTheme ? '0.10' : '0.13') : lightTheme ? '0.14' : '0.18';
+    const polyStrokeW = entries.length > 6 ? '1.9' : '2.4';
     const polygons = entries
       .map((_, ei) => {
         const sc = scores[ei];
@@ -574,7 +577,7 @@ export class VersusScreen {
             return `${(cx + r * Math.cos(a)).toFixed(1)},${(cy + r * Math.sin(a)).toFixed(1)}`;
           })
           .join(' ');
-        return `<polygon points="${pts}" fill="${col}" fill-opacity="${lightTheme ? '0.14' : '0.18'}" stroke="${col}" stroke-width="2.4"/>`;
+        return `<polygon points="${pts}" fill="${col}" fill-opacity="${polyFillOp}" stroke="${col}" stroke-width="${polyStrokeW}"/>`;
       })
       .join('');
 

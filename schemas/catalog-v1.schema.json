@@ -249,7 +249,7 @@
           "const": "sub_resort"
         },
         {
-          "description": "Multi-resort area physically linked on skis / lifts (>= 75% in main connected component).",
+          "description": "Multi-resort area linked on skis / lifts or compact interconnected massif (`<= 40 km`, >= 40% main connected component or `<= 25 km`).",
           "type": "string",
           "const": "linked_area"
         },

@@ -6,38 +6,79 @@ use snowline_normalize::db::SnowlineDb;
 use snowline_normalize::{classify_aggregate_domain, is_single_block_3d_eligible};
 
 #[test]
-fn req_pipe_07_hierarchy_linked_vs_regional_pass_and_35km_cap() {
+fn req_pipe_07_hierarchy_linked_vs_regional_pass_and_40km_cap() {
+    // Classic tightly linked mega-domain (Les 3 Vallées ~25 km, 92% connected) -> LinkedArea + eligible
     assert_eq!(
-        classify_aggregate_domain(true, false, 0.92),
+        classify_aggregate_domain(true, false, 0.92, 25_000.0),
         DomainKind::LinkedArea
     );
-    assert_eq!(
-        classify_aggregate_domain(true, false, 0.42),
-        DomainKind::RegionalPass
-    );
-    assert_eq!(
-        classify_aggregate_domain(false, true, 1.0),
-        DomainKind::SubResort
-    );
-    assert_eq!(
-        classify_aggregate_domain(false, false, 1.0),
-        DomainKind::Standalone
-    );
-
-    // LinkedArea <= 35 km (e.g. Les 3 Vallées ~25 km) is single-block eligible
     assert!(is_single_block_3d_eligible(
         DomainKind::LinkedArea,
         25_000.0
     ));
-    // Oversized > 35 km or RegionalPass triggers RegionalPassSectorPicker
+
+    // Compact interconnected massifs with village shuttle / OSM connector gaps (<= 25 km):
+    // Les Portes du Soleil (23.5 km), Évasion Mont-Blanc (16.2 km), Schladming (15.3 km) -> LinkedArea + eligible
+    assert_eq!(
+        classify_aggregate_domain(true, false, 0.28, 23_500.0),
+        DomainKind::LinkedArea
+    );
+    assert!(is_single_block_3d_eligible(
+        DomainKind::LinkedArea,
+        23_500.0
+    ));
+    assert_eq!(
+        classify_aggregate_domain(true, false, 0.35, 16_200.0),
+        DomainKind::LinkedArea
+    );
+
+    // 25–40 km massif with >= 40% main connected share -> LinkedArea + eligible (up to 40 km cap)
+    assert_eq!(
+        classify_aggregate_domain(true, false, 0.55, 38_000.0),
+        DomainKind::LinkedArea
+    );
+    assert!(is_single_block_3d_eligible(
+        DomainKind::LinkedArea,
+        40_000.0
+    ));
+
+    // Disjoint 25–40 km pass (< 40% connected share) -> RegionalPass, YET purely spatial <= 40 km keeps single-block 3D eligible
+    assert_eq!(
+        classify_aggregate_domain(true, false, 0.25, 34_000.0),
+        DomainKind::RegionalPass
+    );
+    assert!(is_single_block_3d_eligible(
+        DomainKind::RegionalPass,
+        34_000.0
+    ));
+
+    // Huge multi-valley regional passes > 40 km (Dolomiti Superski 83.9 km, Ski Amadé 73.1 km) -> RegionalPass + NOT single-block eligible
+    assert_eq!(
+        classify_aggregate_domain(true, false, 0.42, 83_900.0),
+        DomainKind::RegionalPass
+    );
+    assert!(!is_single_block_3d_eligible(
+        DomainKind::RegionalPass,
+        83_900.0
+    ));
+    assert_eq!(
+        classify_aggregate_domain(true, false, 0.85, 42_000.0),
+        DomainKind::RegionalPass
+    );
     assert!(!is_single_block_3d_eligible(
         DomainKind::LinkedArea,
         42_000.0
     ));
-    assert!(!is_single_block_3d_eligible(
-        DomainKind::RegionalPass,
-        18_000.0
-    ));
+
+    // SubResort and Standalone classification unchanged
+    assert_eq!(
+        classify_aggregate_domain(false, true, 1.0, 9_500.0),
+        DomainKind::SubResort
+    );
+    assert_eq!(
+        classify_aggregate_domain(false, false, 1.0, 8_000.0),
+        DomainKind::Standalone
+    );
 }
 
 #[test]

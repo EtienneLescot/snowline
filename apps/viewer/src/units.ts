@@ -11,13 +11,60 @@ export const MILES_PER_KM = 0.621371192237334;
 export const INCHES_PER_CM = 0.3937007874015748;
 export const SQMI_PER_SQKM = 0.3861021585424458;
 
-export const SLOT_COLORS = ['#38bdf8', '#fb7185', '#fbbf24', '#34d399'] as const;
-export const SLOT_COLORS_LIGHT = ['#0284c7', '#e11d48', '#d97706', '#059669'] as const;
-export const SLOT_LABELS = ['A', 'B', 'C', 'D'] as const;
+export const SLOT_COLORS = [
+  '#38bdf8', // A — Alpine cyan
+  '#fb7185', // B — Coral rose
+  '#fbbf24', // C — Solar amber
+  '#34d399', // D — Glacier emerald
+  '#a78bfa', // E — Alpine violet
+  '#fb923c', // F — Sunset orange
+  '#2dd4bf', // G — Ice teal
+  '#f472b6', // H — Alpenglow pink
+  '#a3e635', // I — Pine lime
+  '#60a5fa', // J — Sky azure
+  '#e879f9', // K — Magenta ridge
+  '#facc15', // L — Summit gold
+] as const;
+
+export const SLOT_COLORS_LIGHT = [
+  '#0284c7', // A
+  '#e11d48', // B
+  '#d97706', // C
+  '#059669', // D
+  '#7c3aed', // E
+  '#ea580c', // F
+  '#0d9488', // G
+  '#db2777', // H
+  '#65a30d', // I
+  '#2563eb', // J
+  '#c026d3', // K
+  '#ca8a04', // L
+] as const;
+
+export const SLOT_LABELS = [
+  'A',
+  'B',
+  'C',
+  'D',
+  'E',
+  'F',
+  'G',
+  'H',
+  'I',
+  'J',
+  'K',
+  'L',
+] as const;
+
+export function slotLabel(index: number): string {
+  const safeIdx = ((index % SLOT_LABELS.length) + SLOT_LABELS.length) % SLOT_LABELS.length;
+  return SLOT_LABELS[safeIdx];
+}
 
 export function slotColor(index: number, lightTheme = false): string {
   const palette = lightTheme ? SLOT_COLORS_LIGHT : SLOT_COLORS;
-  return palette[index % palette.length];
+  const safeIdx = ((index % palette.length) + palette.length) % palette.length;
+  return palette[safeIdx];
 }
 
 export function slotTextColor(lightTheme = false): string {

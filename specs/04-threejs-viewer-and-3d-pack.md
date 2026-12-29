@@ -1,6 +1,6 @@
 # 04 — Format `Domain3DPack v1` & Viewer Three.js 1:1
 
-**Statut** : Validé v1.2  
+**Statut** : Validé v1.2.1  
 **Version du contrat 3D** : `domain3dpack-v1` (extension additive v1.2 `origin_lat`/`origin_lon`)  
 **Dépendances** : [00-constitution.md](00-constitution.md), [01-data-model-and-standards.md](01-data-model-and-standards.md), [06-functional-screens-and-ux.md](06-functional-screens-and-ux.md), [07-buildings-geocoding-moods-and-live-weather.md](07-buildings-geocoding-moods-and-live-weather.md)
 
@@ -69,7 +69,7 @@ Chaque domaine est exporté dans son propre repère **East-North-Up (ENU) en mè
 }
 ```
 
-> **Extension géoréférencement v1.2 (`REQ-GEO-00`)** : `origin_lat` et `origin_lon` (additifs et rétrocompatibles via `#[serde(default)]`) consignent l'origine WGS84 exacte du repère ENU centré `centered_proj` (et `centroid_lat`/`centroid_lon` sont ajoutés en parallèle à `CatalogEntry`). Le contrat mathématique partagé WGS84 ↔ ENU (précision `< 0.5 m` sur 35 km) est normé dans [07-buildings-geocoding-moods-and-live-weather.md](07-buildings-geocoding-moods-and-live-weather.md).
+> **Extension géoréférencement v1.2 (`REQ-GEO-00`)** : `origin_lat` et `origin_lon` (additifs et rétrocompatibles via `#[serde(default)]`) consignent l'origine WGS84 exacte du repère ENU centré `centered_proj` (et `centroid_lat`/`centroid_lon` sont ajoutés en parallèle à `CatalogEntry`). Le contrat mathématique partagé WGS84 ↔ ENU (précision `< 0.5 m` sur 40 km, seuil mono-bloc `MAX_SINGLE_BLOCK_3D_SPAN_M = 40_000 m`) est normé dans [07-buildings-geocoding-moods-and-live-weather.md](07-buildings-geocoding-moods-and-live-weather.md).
 
 ### 2.3. Décodage du `heightmap.bin`
 Pour chaque échantillon `u16` ($v \in [0, 65535]$), l'altitude réelle en mètres est :
@@ -106,13 +106,13 @@ C'est la signature visuelle de Snowline : **fini les plans des pistes déformés
 
 ## 4. Architecture des 5 Écrans (`REQ-3D-04`)
 
-L'application s'articule autour de **5 écrans complets** reliés par un panier de comparaison persistant (`ComparisonDock`, 1 à 4 domaines) et une barre globale (recherche `Ctrl+K`, standard de taille actif, unités Métrique/Impérial/Dual, langue FR/EN, thème sombre/clair).
+L'application s'articule autour de **5 écrans complets** reliés par un panier de comparaison persistant (`ComparisonDock`, 1 à 12 domaines) et une barre globale (recherche `Ctrl+K`, standard de taille actif, unités Métrique/Impérial/Dual, langue FR/EN, thème sombre/clair).
 
-> **Référence normative détaillée** : le layout exact, les wireframes, chaque contrôle, les états limites (écarts d'échelle extrêmes, forfaits régionaux > 35 km, mode statique sans pack, données `NA`), les raccourcis clavier et les critères d'acceptation UX sont entièrement spécifiés dans **[06-functional-screens-and-ux.md](06-functional-screens-and-ux.md)**.
+> **Référence normative détaillée** : le layout exact, les wireframes, chaque contrôle, les états limites (écarts d'échelle extrêmes, domaines / forfaits régionaux > 40 km, mode statique sans pack, données `NA`), les raccourcis clavier et les critères d'acceptation UX sont entièrement spécifiés dans **[06-functional-screens-and-ux.md](06-functional-screens-and-ux.md)**.
 
 Résumé des 5 écrans :
 1. **`/bible` — Bible Mondiale & Classement Pondéré** : tableau exhaustif filtrable/triable sur `catalog.json`, duo vedette `Snowline-Surf v1` + `Snowline-Lin v1`, tiroir de pondération temps réel à 8 curseurs + presets.
-2. **`/compare-3d` — Table Comparative 3D 1:1** : 2 à 4 maquettes topographiques côte à côte à échelle réelle, règle km, tour d'altitude, bascule *Altitude Absolue* / *Base Alignée*, exagération verticale synchronisée (`1.0×`–`2.5×`), plan interactif de **limite pluie-neige**, 4 modes de coloration pistes + 3 modes terrain, raccourcis focus caméra `1`–`4`.
+2. **`/compare-3d` — Table Comparative 3D 1:1** : 2 à 12 maquettes topographiques côte à côte (ou grille multi-rangées 1:1 au-delà de 4) à échelle réelle, règle km, tour d'altitude, bascule *Altitude Absolue* / *Base Alignée*, exagération verticale synchronisée (`1.0×`–`2.5×`), plan interactif de **limite pluie-neige**, 4 modes de coloration pistes + 3 modes terrain, raccourcis focus caméra `1`–`9`.
 3. **`/explore/:slug` — Exploration Solo 3D & Inspecteur** : navigation complète d'un massif, sélection/picking piste & remontée, profil altimétrique 2D synchronisé au curseur 3D, mise en évidence du **plus long dénivelé continu (DAG)**, courbe hypsométrique et rose des expositions.
 4. **`/versus` — Face-à-Face Analytique** : duel structuré 2–4 domaines, radar multi-critères, comparaison multi-standards (`Snowline-Surf` damé/actif, `Snowline-Lin` décomposé, hypsométrie superposée, climatologie neige ERA5 brut + ajusté P50), passage en 1 clic vers `/compare-3d`.
 5. **`/methodology` — Standards, Méthodologie & État des Sources** : documentation interactive de `Snowline-Surf v1` et `Snowline-Lin v1`, audit détaillé d'un domaine (incluant données déclaratives annexes si disponibles), fraîcheur des sources, couverture mondiale et licences/attributions.

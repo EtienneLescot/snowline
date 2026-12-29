@@ -855,7 +855,8 @@ pub fn normalize_openskidata_gpkg(
             } else {
                 1.0
             };
-            let kind = classify_aggregate_domain(has_children, has_parent, main_comp_share);
+            let kind =
+                classify_aggregate_domain(has_children, has_parent, main_comp_share, span_max_m);
             let single_block = is_single_block_3d_eligible(kind, span_max_m);
 
             let domain_id = format!("osd:{fid}");
