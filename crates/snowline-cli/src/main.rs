@@ -1,13 +1,28 @@
 //! Unified `snowline` CLI (`REQ-PIPE-08`, `REQ-PIPE-09`).
 
-use std::fs;
-use std::path::PathBuf;
+mod serve;
 
-use anyhow::Result;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+use anyhow::{Context, Result};
+use chrono::Utc;
 use clap::{Parser, Subcommand};
 use schemars::schema_for;
+use snowline_core::standards::scoring::{ScoringConfig, ScoringPreset, rank_catalog};
 use snowline_core::{CatalogEntry, DomainProfile};
+use snowline_export::builder::{
+    build_domain_3d_pack, export_viewer_catalog, select_era5_probe_targets,
+};
 use snowline_export::{Domain3DPackManifest, Domain3DVectors};
+use snowline_ingest::era5::{Era5SnowClient, OPEN_METEO_ATTRIBUTION};
+use snowline_ingest::openskidata::OpenSkiDataConnector;
+use snowline_ingest::terrarium::{TERRARIUM_ATTRIBUTION, TerrariumDemClient};
+use snowline_ingest::wikidata::{WIKIDATA_ATTRIBUTION, WikidataClient};
+use snowline_ingest::{IngestState, SourceConnector};
+use snowline_normalize::db::{SnowlineDb, SourceStatusRow};
+use snowline_normalize::pipeline::{NormalizeOptions, normalize_openskidata_gpkg};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -16,6 +31,10 @@ use snowline_export::{Domain3DPackManifest, Domain3DVectors};
     about = "Snowline: global ski domain geospatial standards, 3D exporter, local server, and MCP"
 )]
 struct Cli {
+    /// Root data directory (raw, cache, canonical, exports).
+    #[arg(long, global = true, default_value = "data")]
+    data_dir: PathBuf,
+
     #[command(subcommand)]
     command: Commands,
 }
@@ -27,32 +46,63 @@ enum Commands {
         #[arg(long, default_value = "schemas")]
         out: PathBuf,
     },
-    /// Ingest raw data from a configured Tier 1-3 source connector (Milestone M1/M2).
+    /// Ingest raw data from a configured Tier 1 source connector (`openskidata`, `wikidata`, `open-meteo-era5`).
     Ingest {
         #[arg(long)]
         source: String,
+        /// Optional comma-separated domain slugs/queries (for `open-meteo-era5` or `wikidata`).
+        #[arg(long)]
+        domains: Option<String>,
+        /// Maximum number of top domains (by groomed surface) to enrich when `--domains` is omitted.
+        #[arg(long, default_value_t = 30)]
+        limit: usize,
     },
-    /// Normalize raw sources into the canonical SQLite warehouse (Milestone M1).
+    /// Normalize raw OpenSkiData GeoPackage into the canonical SQLite warehouse (`data/canonical/snowline.db`).
     Normalize {
+        /// Normalize all countries globally.
         #[arg(long)]
         all: bool,
+        /// Optional comma-separated ISO-2 country filter (e.g., `FR,CH,AT,US,CA,JP`).
+        #[arg(long)]
+        country: Option<String>,
     },
-    /// Export the global `catalog.json` for viewers (Milestone M1).
+    /// Export the global `catalog.json` + `presets.json` + `sources.json` for viewers.
     ExportCatalog {
-        #[arg(long, default_value = "data/exports/viewer/catalog.json")]
-        out: PathBuf,
+        #[arg(long)]
+        out: Option<PathBuf>,
     },
-    /// Export `Domain3DPack v1` bundles for selected domain slugs (Milestone M2).
+    /// Export `Domain3DPack v1` bundles for selected domain slugs or names.
+    #[command(name = "export-3d")]
     Export3d {
+        /// Comma-separated slugs or names (e.g., `les-trois-vallees-fr,zermatt-breuil-cervinia-ch`).
         #[arg(long)]
         domains: String,
-        #[arg(long, default_value = "data/exports/viewer/packs")]
-        out: PathBuf,
+        #[arg(long)]
+        out: Option<PathBuf>,
     },
-    /// Launch local hybrid HTTP server with on-demand 3D pack generation (Milestone M2).
+    /// Compare 2 to 6 domains side-by-side in the terminal.
+    Compare {
+        domains: Vec<String>,
+        #[arg(long, default_value = "table")]
+        format: String,
+    },
+    /// Rank alpine domains using an official preset.
+    Rank {
+        #[arg(long, default_value = "balanced_explorer")]
+        preset: String,
+        #[arg(long)]
+        country: Option<String>,
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
+    /// Launch local hybrid HTTP server serving the viewer + on-demand 3D pack generation.
     Serve {
         #[arg(long, default_value = "127.0.0.1:4173")]
         bind: String,
+        #[arg(long, default_value_t = true)]
+        auto_export_3d: bool,
+        #[arg(long, default_value = "apps/viewer/dist")]
+        viewer_dist: PathBuf,
     },
     /// Launch the AI-First MCP server (`stdio` or `http`, Milestone M3).
     Mcp {
@@ -61,9 +111,8 @@ enum Commands {
     },
 }
 
-fn export_schemas(out_dir: &PathBuf) -> Result<()> {
+fn export_schemas(out_dir: &Path) -> Result<()> {
     fs::create_dir_all(out_dir)?;
-
     let files = [
         (
             "canonical-v1.schema.json",
@@ -82,7 +131,6 @@ fn export_schemas(out_dir: &PathBuf) -> Result<()> {
             serde_json::to_string_pretty(&schema_for!(Domain3DVectors))?,
         ),
     ];
-
     for (name, content) in files {
         let path = out_dir.join(name);
         fs::write(&path, format!("{content}\n"))?;
@@ -91,25 +139,385 @@ fn export_schemas(out_dir: &PathBuf) -> Result<()> {
     Ok(())
 }
 
-fn main() -> Result<()> {
+fn db_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("canonical").join("snowline.db")
+}
+
+fn parse_preset(s: &str) -> Result<ScoringPreset> {
+    match s.to_lowercase().as_str() {
+        "balanced_explorer" | "balanced" => Ok(ScoringPreset::BalancedExplorer),
+        "vertical_and_steep" | "vertical" => Ok(ScoringPreset::VerticalAndSteep),
+        "snow_sure" | "snow" => Ok(ScoringPreset::SnowSure),
+        "mega_domain" | "mega" => Ok(ScoringPreset::MegaDomain),
+        "family_cruiser" | "family" => Ok(ScoringPreset::FamilyCruiser),
+        _ => anyhow::bail!("Unknown preset '{s}'"),
+    }
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .with_writer(std::io::stderr)
         .init();
 
     let cli = Cli::parse();
-    tracing::debug!(
-        schema = snowline_core::CANONICAL_SCHEMA_VERSION,
-        mcp = snowline_mcp::MCP_CONTRACT_VERSION,
-        "snowline CLI invoked"
-    );
+    let raw_dir = cli.data_dir.join("raw");
+    let cache_dir = cli.data_dir.join("cache");
+    let db_file = db_path(&cli.data_dir);
+    let viewer_dir = cli.data_dir.join("exports").join("viewer");
+
     match cli.command {
         Commands::ExportSchemas { out } => export_schemas(&out)?,
-        other => {
-            anyhow::bail!(
-                "Command {:?} is scheduled for upcoming Milestones M1-M3 (see specs/05-roadmap-and-acceptance.md)",
-                other
+
+        Commands::Ingest {
+            source,
+            domains,
+            limit,
+        } => match source.as_str() {
+            "openskidata" => {
+                let conn = OpenSkiDataConnector::new(&raw_dir)?;
+                let existing = OpenSkiDataConnector::find_latest_local_gpkg(&raw_dir);
+                let state = IngestState {
+                    last_snapshot_id: existing.map(|(s, _)| s),
+                    last_fetched_at: None,
+                };
+                let plan = conn.check_updates(&state).await?;
+                println!(
+                    "OpenSkiData check: snapshot={} needs_download={} ({})",
+                    plan.snapshot_id, plan.needs_download, plan.reason
+                );
+                let artifacts = conn.fetch(&plan, &raw_dir).await?;
+                for a in artifacts {
+                    println!(
+                        "Artifact ready: {} (sha256={}...)",
+                        a.local_path.display(),
+                        &a.sha256[..12]
+                    );
+                }
+            }
+            "wikidata" => {
+                let db = SnowlineDb::open(&db_file)?;
+                let targets = db.list_domains_with_wikidata()?;
+                let selected: Vec<(String, String)> = targets.into_iter().take(limit).collect();
+                let qids: Vec<String> = selected.iter().map(|(_, q)| q.clone()).collect();
+                let wd = WikidataClient::new(cache_dir.join("wikidata"))?;
+                let map = wd.fetch_by_qids(&qids).await?;
+                let mut enriched = 0u64;
+                for (dom_id, qid) in selected {
+                    if let Some(rec) = map.get(&qid) {
+                        let claimed = WikidataClient::to_claimed_metrics(rec);
+                        db.upsert_claimed_metrics(&dom_id, &claimed)?;
+                        enriched += 1;
+                    }
+                }
+                db.upsert_source_status(&SourceStatusRow {
+                    source_id: "wikidata".to_string(),
+                    snapshot_id: Utc::now().format("%Y-%m-%d").to_string(),
+                    fetched_at: Utc::now(),
+                    item_count: enriched,
+                    license: "CC0 1.0".to_string(),
+                    attribution: WIKIDATA_ATTRIBUTION.to_string(),
+                    metadata: serde_json::json!({ "enriched_domains": enriched }),
+                })?;
+                println!("Wikidata enrichment complete: {enriched} domains updated");
+            }
+            "open-meteo-era5" | "era5" => {
+                let db = SnowlineDb::open(&db_file)?;
+                let era5 = Era5SnowClient::new(cache_dir.join("era5"))?;
+                let domain_queries: Vec<String> = if let Some(list) = domains {
+                    list.split(',')
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect()
+                } else {
+                    db.list_catalog_entries()?
+                        .into_iter()
+                        .take(limit)
+                        .map(|e| e.slug)
+                        .collect()
+                };
+
+                // Collect all probes first and batch-prefetch unique 0.1° ERA5 cells in minimal HTTP calls!
+                let mut targets = Vec::new();
+                let mut all_coords = Vec::new();
+                for q in &domain_queries {
+                    let Some(profile) = db.get_domain_profile(q)? else {
+                        eprintln!("WARN: domain '{q}' not found, skipping ERA5");
+                        continue;
+                    };
+                    let (runs, _) = db.get_domain_runs_and_lifts(&profile.domain.id)?;
+                    let probes =
+                        select_era5_probe_targets(&profile.domain, &profile.metrics, &runs);
+                    for (_, pt, _) in &probes {
+                        all_coords.push((pt.lat, pt.lon));
+                    }
+                    targets.push((profile, probes));
+                }
+                let newly_fetched = era5.prefetch_points(&all_coords).await?;
+                println!(
+                    "ERA5 prefetch complete: {newly_fetched} new 0.1° cells fetched for {} domains",
+                    targets.len()
+                );
+
+                let mut enriched = 0u64;
+                for (profile, probes) in &targets {
+                    let snow = era5.fetch_domain_climatology(probes).await?;
+                    db.upsert_snow_climatology(&profile.domain.id, &snow)?;
+                    enriched += 1;
+                    println!(
+                        "ERA5 [{enriched}/{}] {} -> raw {:.0} cm ({:.0} d >=30cm, grid {:.0}m) | adj P50 {:.0} cm ({:.0} d, P50 {:.0}m, {} probes)",
+                        targets.len(),
+                        profile.domain.slug,
+                        snow.primary_probe.season_snowfall_mean_cm,
+                        snow.primary_probe.days_snow_depth_gt_30cm,
+                        snow.primary_probe.era5_grid_elevation_m,
+                        snow.primary_probe.adjusted_snowfall_mean_cm,
+                        snow.primary_probe.adjusted_days_snow_depth_gt_30cm,
+                        snow.primary_probe.target_elevation_m,
+                        snow.probes.len(),
+                    );
+                }
+
+                db.upsert_source_status(&SourceStatusRow {
+                    source_id: "open-meteo-era5".to_string(),
+                    snapshot_id: "2015-2025".to_string(),
+                    fetched_at: Utc::now(),
+                    item_count: enriched,
+                    license: "CC BY 4.0".to_string(),
+                    attribution: OPEN_METEO_ATTRIBUTION.to_string(),
+                    metadata: serde_json::json!({ "enriched_domains": enriched }),
+                })?;
+            }
+            other => anyhow::bail!(
+                "Unknown source '{other}'. Supported: openskidata, wikidata, open-meteo-era5"
+            ),
+        },
+
+        Commands::Normalize { all, country } => {
+            let (snap, gpkg_path) = OpenSkiDataConnector::find_latest_local_gpkg(&raw_dir)
+                .context("No local openskidata.gpkg found. Run `snowline ingest --source openskidata` first.")?;
+            let countries = if all || country.is_none() {
+                Vec::new()
+            } else {
+                country
+                    .unwrap_or_default()
+                    .split(',')
+                    .map(|s| s.trim().to_uppercase())
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            };
+            let t0 = Instant::now();
+            let mut db = SnowlineDb::open(&db_file)?;
+            let report = normalize_openskidata_gpkg(
+                &gpkg_path,
+                &mut db,
+                &NormalizeOptions {
+                    countries,
+                    snapshot_id: snap,
+                },
+            )?;
+            println!(
+                "Normalized in {:.2}s: {} domains ({} alpine comparable), {} runs, {} lifts | hierarchy: {} LinkedArea, {} RegionalPass, {} SubResort",
+                t0.elapsed().as_secs_f64(),
+                report.domains_processed,
+                report.domains_comparable,
+                report.runs_ingested,
+                report.lifts_ingested,
+                report.linked_areas,
+                report.regional_passes,
+                report.sub_resorts,
             );
         }
+
+        Commands::ExportCatalog { out } => {
+            let db = SnowlineDb::open_read_only(&db_file)?;
+            let mut entries = db.list_catalog_entries()?;
+            let out_dir = out
+                .as_deref()
+                .and_then(Path::parent)
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| viewer_dir.clone());
+            let path = export_viewer_catalog(&mut entries, &out_dir)?;
+            let sources = db.list_sources_status()?;
+            fs::write(
+                out_dir.join("sources.json"),
+                serde_json::to_string_pretty(&sources)?,
+            )?;
+            let packs_count = entries.iter().filter(|e| e.has_3d_pack).count();
+            println!(
+                "Exported {} comparable alpine domains ({packs_count} with 3D packs) to {}",
+                entries.len(),
+                path.display()
+            );
+        }
+
+        Commands::Export3d { domains, out } => {
+            let db = SnowlineDb::open(&db_file)?;
+            let dem = TerrariumDemClient::new(cache_dir.join("dem").join("terrarium"))?;
+            let packs_root = out.unwrap_or_else(|| viewer_dir.join("packs"));
+            let queries: Vec<&str> = domains
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .collect();
+
+            let mut exported = 0u64;
+            for q in queries {
+                let t0 = Instant::now();
+                let Some(profile) = db.get_domain_profile(q)? else {
+                    eprintln!("WARN: domain '{q}' not found");
+                    continue;
+                };
+                let (runs, lifts) = db.get_domain_runs_and_lifts(&profile.domain.id)?;
+                let (pack_dir, manifest) = build_domain_3d_pack(
+                    &profile.domain,
+                    &profile.metrics,
+                    &runs,
+                    &lifts,
+                    &dem,
+                    &packs_root,
+                )
+                .await?;
+                exported += 1;
+                println!(
+                    "3D Pack [{exported}] {} ({:.1}x{:.1} km, z={}) -> {} in {:.2}s (median DEM delta {:.1} m)",
+                    manifest.slug,
+                    manifest.bounds_m.width_x_m / 1000.0,
+                    manifest.bounds_m.depth_z_m / 1000.0,
+                    manifest.heightmap.dem_source,
+                    pack_dir.display(),
+                    t0.elapsed().as_secs_f64(),
+                    manifest.dem_reconciliation_median_delta_m,
+                );
+            }
+
+            db.upsert_source_status(&SourceStatusRow {
+                source_id: "aws-terrarium-dem".to_string(),
+                snapshot_id: Utc::now().format("%Y-%m-%d").to_string(),
+                fetched_at: Utc::now(),
+                item_count: exported,
+                license: "AWS Open Data (various open DEM licenses)".to_string(),
+                attribution: TERRARIUM_ATTRIBUTION.to_string(),
+                metadata: serde_json::json!({ "exported_packs": exported }),
+            })?;
+        }
+
+        Commands::Compare { domains, format } => {
+            let db = SnowlineDb::open_read_only(&db_file)?;
+            let mut profiles = Vec::new();
+            for q in &domains {
+                if let Some(p) = db.get_domain_profile(q)? {
+                    profiles.push(p);
+                } else {
+                    eprintln!("WARN: domain '{q}' not found");
+                }
+            }
+            if format == "json" {
+                println!("{}", serde_json::to_string_pretty(&profiles)?);
+            } else {
+                println!(
+                    "{:<34} | {:>9} | {:>9} | {:>8} | {:>9} | {:>9} | {:>6} | {:>6}",
+                    "Domain",
+                    "Surf 3D",
+                    "Active",
+                    "Lin 3D",
+                    "Cont Drop",
+                    "Elev P50",
+                    "P90°",
+                    "Snow d"
+                );
+                println!("{}", "-".repeat(110));
+                for p in &profiles {
+                    let m = &p.metrics;
+                    let snow_str = m
+                        .snow
+                        .as_ref()
+                        .map(|s| {
+                            format!("{:.0}d", s.primary_probe.adjusted_days_snow_depth_gt_30cm)
+                        })
+                        .unwrap_or_else(|| "—".to_string());
+                    println!(
+                        "{:<34} | {:>6.0} ha | {:>6.0} ha | {:>5.1} km | {:>7.0} m | {:>7.0} m | {:>5.1}° | {:>6}",
+                        &p.domain.name.chars().take(34).collect::<String>(),
+                        m.surface.groomed_surface_3d_ha,
+                        m.surface.active_terrain_ha,
+                        m.linear.effective_linear_3d_m / 1000.0,
+                        m.continuous_vertical_drop.drop_m,
+                        m.elevation_p50_m,
+                        m.slopes.weighted_p90_slope_deg,
+                        snow_str,
+                    );
+                }
+            }
+        }
+
+        Commands::Rank {
+            preset,
+            country,
+            limit,
+        } => {
+            let db = SnowlineDb::open_read_only(&db_file)?;
+            let mut entries = db.list_catalog_entries()?;
+            if let Some(cc) = country {
+                let wanted: Vec<String> = cc
+                    .split(',')
+                    .map(|s| s.trim().to_uppercase())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                entries.retain(|e| e.countries.iter().any(|c| wanted.contains(c)));
+            }
+            let mut cfg = ScoringConfig::from_preset(parse_preset(&preset)?);
+            cfg.min_completeness_pct = 50.0;
+            let ranked = rank_catalog(&entries, &cfg);
+            println!(
+                "{:>3} | {:>6} | {:>5} | {:<36} | {:>9} | {:>8} | {:>8}",
+                "#", "Score", "Comp%", "Domain", "Surf 3D", "Lin 3D", "Drop DAG"
+            );
+            println!("{}", "-".repeat(94));
+            let by_id: std::collections::HashMap<_, _> =
+                entries.iter().map(|e| (e.id.as_str(), e)).collect();
+            for r in ranked.into_iter().take(limit) {
+                if let Some(e) = by_id.get(r.domain_id.as_str()) {
+                    println!(
+                        "{:>3} | {:>6.2} | {:>4.0}% | {:<36} | {:>6.0} ha | {:>5.1} km | {:>6.0} m",
+                        r.rank,
+                        r.score,
+                        r.data_completeness_pct,
+                        &r.name.chars().take(36).collect::<String>(),
+                        e.groomed_surface_3d_ha,
+                        e.effective_linear_3d_km,
+                        e.continuous_vertical_drop_m,
+                    );
+                }
+            }
+        }
+
+        Commands::Serve {
+            bind,
+            auto_export_3d,
+            viewer_dist,
+        } => {
+            serve::run_server(
+                &bind,
+                db_file,
+                viewer_dir,
+                cache_dir.join("dem").join("terrarium"),
+                viewer_dist,
+                auto_export_3d,
+            )
+            .await?;
+        }
+
+        Commands::Mcp { transport } => {
+            tracing::info!(
+                mcp_version = snowline_mcp::MCP_CONTRACT_VERSION,
+                transport = %transport,
+                "MCP command scheduled for Milestone M3"
+            );
+            anyhow::bail!("MCP server implementation starts in Milestone M3 (next step!)");
+        }
     }
+
     Ok(())
 }

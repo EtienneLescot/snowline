@@ -6,9 +6,15 @@ license.workspace = true
 description = "Extensible SourceConnector trait and Tier 1-3 ski data ingestion pipelines"
 
 [dependencies]
+snowline-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 chrono.workspace = true
 thiserror.workspace = true
 async-trait.workspace = true
 sha2.workspace = true
+reqwest.workspace = true
+futures-util.workspace = true
+tokio.workspace = true
+image.workspace = true
+tracing.workspace = true

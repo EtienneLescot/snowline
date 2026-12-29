@@ -1,6 +1,12 @@
-//! `snowline-ingest`: extensible `SourceConnector` trait & immutable raw-layer contracts (`REQ-PIPE-02`).
+//! `snowline-ingest`: extensible `SourceConnector` trait and Tier 1 connectors
+//! (`openskidata`, `aws-terrarium-dem`, `open-meteo-era5`, `wikidata`).
 
-use std::fs::File;
+pub mod era5;
+pub mod openskidata;
+pub mod terrarium;
+pub mod wikidata;
+
+use std::fs::{self, File};
 use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 
@@ -13,6 +19,12 @@ use sha2::{Digest, Sha256};
 pub enum IngestError {
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
+    #[error("HTTP error: {0}")]
+    Http(#[from] reqwest::Error),
+    #[error("JSON error: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("image decode error: {0}")]
+    Image(#[from] image::ImageError),
     #[error("source error ({source_id}): {message}")]
     Source { source_id: String, message: String },
 }
@@ -65,6 +77,14 @@ pub trait SourceConnector: Send + Sync {
     ) -> Result<Vec<RawArtifact>, IngestError>;
 }
 
+/// Builds a shared HTTP client with polite Snowline User-Agent and timeout.
+pub fn build_http_client() -> Result<reqwest::Client, IngestError> {
+    Ok(reqwest::Client::builder()
+        .user_agent("Snowline/0.1 (https://github.com/snowline/snowline; open-data ski atlas)")
+        .timeout(std::time::Duration::from_secs(120))
+        .build()?)
+}
+
 /// Computes lowercase hex SHA-256 digest of a file in streaming chunks.
 pub fn sha256_file(path: &Path) -> Result<String, IngestError> {
     let file = File::open(path)?;
@@ -80,4 +100,15 @@ pub fn sha256_file(path: &Path) -> Result<String, IngestError> {
     }
     let digest = hasher.finalize();
     Ok(digest.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Atomically writes a JSON manifest alongside a raw artifact.
+pub fn write_manifest(dir: &Path, artifacts: &[RawArtifact]) -> Result<PathBuf, IngestError> {
+    fs::create_dir_all(dir)?;
+    let manifest_path = dir.join("manifest.json");
+    let part_path = dir.join("manifest.json.part");
+    let body = serde_json::to_string_pretty(artifacts)?;
+    fs::write(&part_path, format!("{body}\n"))?;
+    fs::rename(&part_path, &manifest_path)?;
+    Ok(manifest_path)
 }

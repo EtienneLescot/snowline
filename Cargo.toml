@@ -16,6 +16,8 @@ license = "MIT"
 
 [workspace.dependencies]
 snowline-core = { path = "crates/snowline-core" }
+snowline-ingest = { path = "crates/snowline-ingest" }
+snowline-normalize = { path = "crates/snowline-normalize" }
 snowline-export = { path = "crates/snowline-export" }
 snowline-mcp = { path = "crates/snowline-mcp" }
 
@@ -27,8 +29,16 @@ thiserror = "2"
 anyhow = "1"
 geo = "0.30"
 rstar = "0.12"
+rayon = "1.10"
+rusqlite = { version = "0.35", features = ["bundled"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
+futures-util = "0.3"
+image = { version = "0.25", default-features = false, features = ["png"] }
+axum = "0.8"
+tower-http = { version = "0.6", features = ["cors", "fs"] }
 clap = { version = "4", features = ["derive"] }
 async-trait = "0.1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "fs", "sync", "time"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 sha2 = "0.10"

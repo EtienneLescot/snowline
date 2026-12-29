@@ -1,6 +1,8 @@
 //! `snowline-export`: viewer-agnostic `Domain3DPack v1` contract (`REQ-3D-01`, `REQ-3D-02`),
 //! `Uint16` little-endian heightmap encoder/decoder, bilinear sampler, and 3D vector draping.
 
+pub mod builder;
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use snowline_core::{
@@ -19,6 +21,12 @@ pub const LIFT_MIDSPAN_OFFSET_M: f64 = 12.0;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ExportError {
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("JSON error: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("DEM sampling error: {0}")]
+    Dem(String),
     #[error("invalid heightmap dimensions: expected {expected} samples, got {actual}")]
     InvalidDimensions { expected: usize, actual: usize },
     #[error("invalid heightmap byte length: expected {expected} bytes, got {actual}")]

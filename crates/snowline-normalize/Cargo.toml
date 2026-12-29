@@ -3,8 +3,15 @@ name = "snowline-normalize"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Multi-source entity resolution, 3-tier hierarchy builder, and parallel domain normalizer"
+description = "Multi-source entity resolution, 3-tier hierarchy builder, SQLite warehouse, and parallel normalizer"
 
 [dependencies]
 snowline-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
 thiserror.workspace = true
+rusqlite.workspace = true
+rayon.workspace = true
+rstar.workspace = true
+tracing.workspace = true

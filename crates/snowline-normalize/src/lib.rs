@@ -1,10 +1,20 @@
-//! `snowline-normalize`: multi-source entity resolution, 3-tier hierarchy classification
-//! (`SubResort ⊂ LinkedArea ⊂ RegionalPass`, `REQ-PIPE-07`), and parallel normalization.
+//! `snowline-normalize`: GeoPackage WKB decoder, canonical SQLite warehouse,
+//! 3-tier hierarchy classification (`SubResort ⊂ LinkedArea ⊂ RegionalPass`), and parallel normalizer.
+
+pub mod db;
+pub mod pipeline;
+pub mod wkb;
 
 use snowline_core::{DomainKind, MAX_SINGLE_BLOCK_3D_SPAN_M};
 
 #[derive(Debug, thiserror::Error)]
 pub enum NormalizeError {
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("SQLite error: {0}")]
+    Sql(#[from] rusqlite::Error),
+    #[error("JSON error: {0}")]
+    Json(#[from] serde_json::Error),
     #[error("normalization error: {0}")]
     Failed(String),
 }
@@ -34,4 +44,60 @@ pub fn classify_aggregate_domain(
 #[must_use]
 pub fn is_single_block_3d_eligible(kind: DomainKind, span_max_m: f64) -> bool {
     kind != DomainKind::RegionalPass && span_max_m <= MAX_SINGLE_BLOCK_3D_SPAN_M
+}
+
+/// Produces a clean, deterministic ASCII URL slug (transliterating common European diacritics).
+#[must_use]
+pub fn slugify_domain_name(name: &str, primary_country: Option<&str>) -> String {
+    let mut out = String::with_capacity(name.len() + 4);
+    let mut prev_dash = true;
+    for ch in name.chars() {
+        let mapped: &str = match ch {
+            'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'À' | 'Á' | 'Â' | 'Ã' | 'Ä' | 'Å' => {
+                "a"
+            }
+            'ç' | 'Ç' => "c",
+            'è' | 'é' | 'ê' | 'ë' | 'È' | 'É' | 'Ê' | 'Ë' => "e",
+            'ì' | 'í' | 'î' | 'ï' | 'Ì' | 'Í' | 'Î' | 'Ï' => "i",
+            'ñ' | 'Ñ' => "n",
+            'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'Ò' | 'Ó' | 'Ô' | 'Õ' | 'Ö' | 'Ø' => {
+                "o"
+            }
+            'ù' | 'ú' | 'û' | 'ü' | 'Ù' | 'Ú' | 'Û' | 'Ü' => "u",
+            'ý' | 'ÿ' | 'Ý' => "y",
+            'ß' => "ss",
+            'æ' | 'Æ' => "ae",
+            'œ' | 'Œ' => "oe",
+            c if c.is_ascii_alphanumeric() => {
+                out.push(c.to_ascii_lowercase());
+                prev_dash = false;
+                continue;
+            }
+            _ => {
+                if !prev_dash {
+                    out.push('-');
+                    prev_dash = true;
+                }
+                continue;
+            }
+        };
+        out.push_str(mapped);
+        prev_dash = false;
+    }
+    while out.ends_with('-') {
+        out.pop();
+    }
+    if out.is_empty() {
+        out.push_str("domain");
+    }
+    if let Some(cc) = primary_country
+        && !cc.is_empty()
+    {
+        let suffix = cc.to_ascii_lowercase();
+        if !out.ends_with(&format!("-{suffix}")) {
+            out.push('-');
+            out.push_str(&suffix);
+        }
+    }
+    out
 }
