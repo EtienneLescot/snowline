@@ -1,0 +1,272 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Domain3DVectors",
+  "description": "Top-level `vectors.json` inside `packs/<domain_slug>/`.",
+  "type": "object",
+  "properties": {
+    "lifts": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/VectorLift3D"
+      }
+    },
+    "longest_vertical_chain": {
+      "$ref": "#/$defs/LongestVerticalChain3D"
+    },
+    "runs": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/VectorRun3D"
+      }
+    },
+    "schema_version": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema_version",
+    "runs",
+    "lifts",
+    "longest_vertical_chain"
+  ],
+  "$defs": {
+    "DifficultyRaw": {
+      "type": "string",
+      "enum": [
+        "novice",
+        "easy",
+        "intermediate",
+        "advanced",
+        "expert",
+        "freeride",
+        "extreme",
+        "unknown"
+      ]
+    },
+    "DifficultyTier": {
+      "type": "string",
+      "enum": [
+        "t1_beginner",
+        "t2_easy",
+        "t3_intermediate",
+        "t4_advanced",
+        "t5_expert",
+        "t6_extreme",
+        "unknown"
+      ]
+    },
+    "GroomingType": {
+      "type": "string",
+      "enum": [
+        "classic",
+        "backcountry",
+        "moguls",
+        "skier_packed",
+        "unknown"
+      ]
+    },
+    "LiftType": {
+      "type": "string",
+      "enum": [
+        "cable_car",
+        "gondola",
+        "chair_lift",
+        "mixed_lift",
+        "drag_lift",
+        "t_bar",
+        "platter",
+        "magic_carpet",
+        "funicular",
+        "train",
+        "other"
+      ]
+    },
+    "LongestVerticalChain3D": {
+      "type": "object",
+      "properties": {
+        "drop_m": {
+          "type": "number",
+          "format": "double"
+        },
+        "end_elev_m": {
+          "type": "number",
+          "format": "double"
+        },
+        "points": {
+          "description": "Flat `[x0, y0, z0, ...]` draped onto the heightmap (`+4 m`) for animated 3D highlight.",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "float"
+          }
+        },
+        "run_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "start_elev_m": {
+          "type": "number",
+          "format": "double"
+        }
+      },
+      "required": [
+        "drop_m",
+        "start_elev_m",
+        "end_elev_m",
+        "run_ids",
+        "points"
+      ]
+    },
+    "VectorLift3D": {
+      "type": "object",
+      "properties": {
+        "capacity_pph": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "detachable": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "length_3d_m": {
+          "type": "number",
+          "format": "double"
+        },
+        "lift_type": {
+          "$ref": "#/$defs/LiftType"
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "points": {
+          "description": "Flat `[x0, y0, z0, ...]` draped with terminal (`+4 m`) and midspan (`+12 m`) cable offsets.",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "float"
+          }
+        },
+        "vertical_rise_m": {
+          "type": "number",
+          "format": "double"
+        }
+      },
+      "required": [
+        "id",
+        "lift_type",
+        "vertical_rise_m",
+        "length_3d_m",
+        "points"
+      ]
+    },
+    "VectorRun3D": {
+      "description": "Run polyline in Three.js-compatible metric ENU coordinates (`X = East`, `Y = Elevation`, `Z = South`).",
+      "type": "object",
+      "properties": {
+        "aspect_deg": {
+          "type": "number",
+          "format": "double"
+        },
+        "difficulty_normalized": {
+          "$ref": "#/$defs/DifficultyTier"
+        },
+        "difficulty_raw": {
+          "$ref": "#/$defs/DifficultyRaw"
+        },
+        "effective_length_3d_m": {
+          "type": "number",
+          "format": "double"
+        },
+        "grooming": {
+          "$ref": "#/$defs/GroomingType"
+        },
+        "id": {
+          "type": "string"
+        },
+        "is_catwalk_suspect": {
+          "type": "boolean"
+        },
+        "length_3d_m": {
+          "type": "number",
+          "format": "double"
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "overlap_factor": {
+          "type": "number",
+          "format": "double"
+        },
+        "points": {
+          "description": "Flat `[x0, y0, z0, x1, y1, z1, ...]` draped onto the heightmap (`+3 m`).",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "float"
+          }
+        },
+        "ref_code": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "slope_max_50m_deg": {
+          "type": "number",
+          "format": "double"
+        },
+        "slope_mean_deg": {
+          "type": "number",
+          "format": "double"
+        },
+        "slope_p90_deg": {
+          "type": "number",
+          "format": "double"
+        },
+        "snowmaking": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "vertical_drop_m": {
+          "type": "number",
+          "format": "double"
+        }
+      },
+      "required": [
+        "id",
+        "difficulty_raw",
+        "difficulty_normalized",
+        "grooming",
+        "is_catwalk_suspect",
+        "overlap_factor",
+        "length_3d_m",
+        "effective_length_3d_m",
+        "vertical_drop_m",
+        "slope_mean_deg",
+        "slope_p90_deg",
+        "slope_max_50m_deg",
+        "aspect_deg",
+        "points"
+      ]
+    }
+  }
+}

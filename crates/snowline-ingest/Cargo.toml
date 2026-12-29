@@ -1,0 +1,14 @@
+[package]
+name = "snowline-ingest"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Extensible SourceConnector trait and Tier 1-3 ski data ingestion pipelines"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+thiserror.workspace = true
+async-trait.workspace = true
+sha2.workspace = true

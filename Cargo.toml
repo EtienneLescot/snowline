@@ -1,0 +1,34 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/snowline-core",
+    "crates/snowline-ingest",
+    "crates/snowline-normalize",
+    "crates/snowline-export",
+    "crates/snowline-mcp",
+    "crates/snowline-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+snowline-core = { path = "crates/snowline-core" }
+snowline-export = { path = "crates/snowline-export" }
+snowline-mcp = { path = "crates/snowline-mcp" }
+
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+schemars = { version = "1", features = ["chrono04"] }
+chrono = { version = "0.4", features = ["serde"] }
+thiserror = "2"
+anyhow = "1"
+geo = "0.30"
+rstar = "0.12"
+clap = { version = "4", features = ["derive"] }
+async-trait = "0.1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+sha2 = "0.10"

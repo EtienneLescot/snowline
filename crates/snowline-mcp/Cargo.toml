@@ -1,0 +1,10 @@
+[package]
+name = "snowline-mcp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "AI-First official Rust MCP server (rmcp) for Snowline ski domain analytics"
+
+[dependencies]
+snowline-core.workspace = true
+thiserror.workspace = true

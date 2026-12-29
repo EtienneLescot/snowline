@@ -1,0 +1,289 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Array_of_CatalogEntry",
+  "type": "array",
+  "items": {
+    "$ref": "#/$defs/CatalogEntry"
+  },
+  "$defs": {
+    "CatalogEntry": {
+      "description": "Compact catalog row exported to `catalog.json` for instant client-side Bible & scoring.",
+      "type": "object",
+      "properties": {
+        "active_terrain_ha": {
+          "type": "number",
+          "format": "double"
+        },
+        "aliases": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "catwalk_ratio_pct": {
+          "type": "number",
+          "format": "double"
+        },
+        "child_domain_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "continuous_vertical_drop_m": {
+          "type": "number",
+          "format": "double"
+        },
+        "countries": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "downhill_run_count": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "effective_linear_3d_km": {
+          "type": "number",
+          "format": "double"
+        },
+        "elevation_max_m": {
+          "type": "number",
+          "format": "double"
+        },
+        "elevation_min_m": {
+          "type": "number",
+          "format": "double"
+        },
+        "elevation_p50_m": {
+          "type": "number",
+          "format": "double"
+        },
+        "era5_grid_elevation_m": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "gentle_moderate_pct": {
+          "type": "number",
+          "format": "double"
+        },
+        "groomed_surface_3d_ha": {
+          "type": "number",
+          "format": "double"
+        },
+        "has_3d_pack": {
+          "type": "boolean"
+        },
+        "hypsometry_bins": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/HypsometryBin"
+          }
+        },
+        "id": {
+          "type": "string"
+        },
+        "is_single_block_3d_eligible": {
+          "type": "boolean"
+        },
+        "kind": {
+          "$ref": "#/$defs/DomainKind"
+        },
+        "lift_count": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "locality": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "north_aspect_pct": {
+          "type": "number",
+          "format": "double"
+        },
+        "parent_domain_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "pct_above_2000m": {
+          "type": "number",
+          "format": "double"
+        },
+        "pct_fast_lifts": {
+          "type": "number",
+          "format": "double"
+        },
+        "primary_country_iso2": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "raw_linear_3d_km": {
+          "type": "number",
+          "format": "double"
+        },
+        "region_names": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "run_convention": {
+          "$ref": "#/$defs/RunConvention"
+        },
+        "slope_p90_deg": {
+          "type": "number",
+          "format": "double"
+        },
+        "slug": {
+          "type": "string"
+        },
+        "snow_days_30cm_adjusted": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "snow_days_30cm_raw": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "snowfall_mean_cm_adjusted": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "snowmaking_ratio_pct": {
+          "type": "number",
+          "format": "double"
+        },
+        "span_max_m": {
+          "type": "number",
+          "format": "double"
+        },
+        "total_vtmh": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        }
+      },
+      "required": [
+        "id",
+        "slug",
+        "name",
+        "aliases",
+        "kind",
+        "parent_domain_ids",
+        "child_domain_ids",
+        "countries",
+        "region_names",
+        "run_convention",
+        "span_max_m",
+        "is_single_block_3d_eligible",
+        "has_3d_pack",
+        "downhill_run_count",
+        "lift_count",
+        "groomed_surface_3d_ha",
+        "active_terrain_ha",
+        "effective_linear_3d_km",
+        "raw_linear_3d_km",
+        "elevation_min_m",
+        "elevation_max_m",
+        "elevation_p50_m",
+        "pct_above_2000m",
+        "continuous_vertical_drop_m",
+        "slope_p90_deg",
+        "gentle_moderate_pct",
+        "catwalk_ratio_pct",
+        "north_aspect_pct",
+        "pct_fast_lifts",
+        "snowmaking_ratio_pct",
+        "hypsometry_bins"
+      ]
+    },
+    "DomainKind": {
+      "description": "3-tier domain hierarchy (`REQ-DATA-01`).",
+      "oneOf": [
+        {
+          "description": "Autonomous ski area with no parent or child domains.",
+          "type": "string",
+          "const": "standalone"
+        },
+        {
+          "description": "Unit resort or sector belonging to a larger linked area or regional pass.",
+          "type": "string",
+          "const": "sub_resort"
+        },
+        {
+          "description": "Multi-resort area physically linked on skis / lifts (>= 75% in main connected component).",
+          "type": "string",
+          "const": "linked_area"
+        },
+        {
+          "description": "Regional pass aggregating multiple sectors not linked on skis (e.g., Chamonix MBU, Dolomiti Superski).",
+          "type": "string",
+          "const": "regional_pass"
+        }
+      ]
+    },
+    "HypsometryBin": {
+      "description": "Elevation band bin (200 m step) for hypsometric curve (`REQ-STD-04`).",
+      "type": "object",
+      "properties": {
+        "effective_linear_3d_m": {
+          "type": "number",
+          "format": "double"
+        },
+        "elev_max_m": {
+          "type": "integer",
+          "format": "int32"
+        },
+        "elev_min_m": {
+          "type": "integer",
+          "format": "int32"
+        },
+        "groomed_surface_3d_ha": {
+          "type": "number",
+          "format": "double"
+        }
+      },
+      "required": [
+        "elev_min_m",
+        "elev_max_m",
+        "effective_linear_3d_m",
+        "groomed_surface_3d_ha"
+      ]
+    },
+    "RunConvention": {
+      "type": "string",
+      "enum": [
+        "europe",
+        "north_america",
+        "japan",
+        "unknown"
+      ]
+    }
+  }
+}

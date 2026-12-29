@@ -1,0 +1,13 @@
+[package]
+name = "snowline-export"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Viewer-agnostic Domain3DPack v1 exporter, Uint16 heightmap codec, and 3D draping engine"
+
+[dependencies]
+snowline-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+schemars.workspace = true
+thiserror.workspace = true

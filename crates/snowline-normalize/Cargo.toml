@@ -1,0 +1,10 @@
+[package]
+name = "snowline-normalize"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Multi-source entity resolution, 3-tier hierarchy builder, and parallel domain normalizer"
+
+[dependencies]
+snowline-core.workspace = true
+thiserror.workspace = true
