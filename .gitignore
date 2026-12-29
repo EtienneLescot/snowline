@@ -1,0 +1,24 @@
+# Rust
+/target/
+**/*.rs.bk
+
+# Node / Viewer
+node_modules/
+apps/viewer/dist/
+apps/viewer/.vite/
+*.local
+
+# Data lake & generated artifacts (volumineux, reproductibles via pipeline)
+data/raw/
+data/staging/
+data/canonical/
+data/cache/
+data/exports/
+!data/fixtures/
+
+# OS & IDEs
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.log
