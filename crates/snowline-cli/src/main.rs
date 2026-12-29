@@ -108,6 +108,12 @@ enum Commands {
     Mcp {
         #[arg(long, default_value = "stdio")]
         transport: String,
+        #[arg(long, default_value = "127.0.0.1:8787")]
+        bind: String,
+        #[arg(long, default_value = "http://127.0.0.1:4173")]
+        viewer_url: String,
+        #[arg(long, default_value_t = false)]
+        strict_read_only: bool,
     },
 }
 
@@ -439,7 +445,7 @@ async fn main() -> Result<()> {
                         .unwrap_or_else(|| "—".to_string());
                     println!(
                         "{:<34} | {:>6.0} ha | {:>6.0} ha | {:>5.1} km | {:>7.0} m | {:>7.0} m | {:>5.1}° | {:>6}",
-                        &p.domain.name.chars().take(34).collect::<String>(),
+                        p.domain.name.chars().take(34).collect::<String>(),
                         m.surface.groomed_surface_3d_ha,
                         m.surface.active_terrain_ha,
                         m.linear.effective_linear_3d_m / 1000.0,
@@ -484,7 +490,7 @@ async fn main() -> Result<()> {
                         r.rank,
                         r.score,
                         r.data_completeness_pct,
-                        &r.name.chars().take(36).collect::<String>(),
+                        r.name.chars().take(36).collect::<String>(),
                         e.groomed_surface_3d_ha,
                         e.effective_linear_3d_km,
                         e.continuous_vertical_drop_m,
@@ -509,13 +515,24 @@ async fn main() -> Result<()> {
             .await?;
         }
 
-        Commands::Mcp { transport } => {
-            tracing::info!(
-                mcp_version = snowline_mcp::MCP_CONTRACT_VERSION,
-                transport = %transport,
-                "MCP command scheduled for Milestone M3"
-            );
-            anyhow::bail!("MCP server implementation starts in Milestone M3 (next step!)");
+        Commands::Mcp {
+            transport,
+            bind,
+            viewer_url,
+            strict_read_only,
+        } => {
+            let mcp_cfg = snowline_mcp::McpServerConfig {
+                db_path: db_file,
+                viewer_exports_dir: viewer_dir,
+                dem_cache_dir: cache_dir.join("dem").join("terrarium"),
+                viewer_base_url: viewer_url,
+                strict_read_only,
+            };
+            match transport.as_str() {
+                "stdio" => snowline_mcp::serve_stdio(mcp_cfg).await?,
+                "http" => snowline_mcp::serve_streamable_http(mcp_cfg, &bind).await?,
+                other => anyhow::bail!("Unknown MCP transport '{other}' (use 'stdio' or 'http')"),
+            }
         }
     }
 

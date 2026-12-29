@@ -71,7 +71,8 @@ impl Era5SnowClient {
     /// Prefetches a set of coordinates in multi-coordinate batches (up to 8 coords per HTTP call),
     /// skipping any cell already present in local disk cache.
     pub async fn prefetch_points(&self, coords: &[(f64, f64)]) -> Result<usize, IngestError> {
-        let mut by_hemi: [(Hemisphere, Vec<(String, f64, f64)>); 2] = [
+        type CellSpec = (String, f64, f64);
+        let mut by_hemi: [(Hemisphere, Vec<CellSpec>); 2] = [
             (Hemisphere::North, Vec::new()),
             (Hemisphere::South, Vec::new()),
         ];
@@ -168,7 +169,7 @@ impl Era5SnowClient {
                     serde_json::from_str(&text)?
                 };
 
-                for ((key, _, _), item) in chunk.iter().zip(items.into_iter()) {
+                for ((key, _, _), item) in chunk.iter().zip(items) {
                     let path = self.cache_path(key);
                     let part = path.with_extension("json.part");
                     fs::write(&part, serde_json::to_string(&item)?)?;

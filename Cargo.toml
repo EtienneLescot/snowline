@@ -36,6 +36,7 @@ futures-util = "0.3"
 image = { version = "0.25", default-features = false, features = ["png"] }
 axum = "0.8"
 tower-http = { version = "0.6", features = ["cors", "fs"] }
+rmcp = { version = "3.17", features = ["server", "macros", "transport-io", "transport-streamable-http-server"] }
 clap = { version = "4", features = ["derive"] }
 async-trait = "0.1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "fs", "sync", "time"] }

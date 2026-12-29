@@ -7,4 +7,18 @@ description = "AI-First official Rust MCP server (rmcp) for Snowline ski domain 
 
 [dependencies]
 snowline-core.workspace = true
+snowline-normalize.workspace = true
+snowline-export.workspace = true
+snowline-ingest.workspace = true
+rmcp.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+schemars.workspace = true
+tokio.workspace = true
+axum.workspace = true
 thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+rmcp = { version = "3.17", features = ["client", "server", "macros", "transport-io"] }
+chrono.workspace = true
