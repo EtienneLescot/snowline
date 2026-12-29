@@ -188,12 +188,18 @@ async fn api_pack_file(
         }
     }
 
+    let cache_ctrl = if filename == "manifest.json" {
+        "no-cache"
+    } else {
+        "public, max-age=3600"
+    };
+
     match std::fs::read(&target) {
         Ok(bytes) => (
             StatusCode::OK,
             [
                 (header::CONTENT_TYPE, content_type),
-                (header::CACHE_CONTROL, "public, max-age=3600"),
+                (header::CACHE_CONTROL, cache_ctrl),
             ],
             bytes,
         )

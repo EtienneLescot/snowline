@@ -1,0 +1,437 @@
+// Global reactive store, URL query-param synchronization (`REQ-UX-01`),
+// localStorage persistence for ComparisonDock, and 5-screen router.
+
+import type { Lang } from './i18n';
+import {
+  PRESET_WEIGHTS,
+  type CriterionId,
+  type NormMethod,
+  type ScoringPreset,
+} from './scoring';
+import type { CatalogEntry, HealthInfo, SourceStatusRow } from './types';
+import type { UnitSystem } from './units';
+
+export type ScreenRoute = 'bible' | 'compare-3d' | 'explore' | 'versus' | 'methodology';
+export type SizeStandard = 'surf_groomed' | 'surf_active' | 'lin_effective' | 'lin_raw';
+export type ThemeMode = 'dark' | 'topo_light';
+export type VerticalAlignment = 'absolute' | 'base';
+export type OrientMode = 'optimal' | 'north';
+export type PisteColorMode = 'difficulty' | 'slope' | 'linear_audit' | 'snowmaking';
+export type TerrainRenderMode = 'alpine_topo' | 'aspect' | 'hypsometry';
+export type HierarchyScope = 'linked_and_standalone' | 'subresorts' | 'regional_passes' | 'all';
+
+export interface AppState {
+  route: ScreenRoute;
+  exploreSlug: string;
+  compareSlugs: string[];
+  sizeStandard: SizeStandard;
+  units: UnitSystem;
+  lang: Lang;
+  theme: ThemeMode;
+  // 3D Controls
+  align: VerticalAlignment;
+  exag: number;
+  orient: OrientMode;
+  snowlineEnabled: boolean;
+  snowlineM: number;
+  colorBy: PisteColorMode;
+  terrainMode: TerrainRenderMode;
+  showLifts: boolean;
+  showDagChain: boolean;
+  // Bible & Scoring Controls
+  preset: ScoringPreset;
+  weights: Partial<Record<CriterionId, number>>;
+  normalization: NormMethod;
+  minCompletenessPct: number;
+  scope: HierarchyScope;
+  countries: string[];
+  searchFilter: string;
+  minSurfaceHa: number;
+  minElevP50: number;
+  onlyWith3D: boolean;
+  onlyWithSnow: boolean;
+  // Runtime Data
+  catalog: CatalogEntry[];
+  catalogBySlug: Map<string, CatalogEntry>;
+  catalogById: Map<string, CatalogEntry>;
+  sources: SourceStatusRow[];
+  health: HealthInfo;
+  catalogLoaded: boolean;
+  toastMessage: string | null;
+  commandPaletteOpen: boolean;
+  regionalPickerDomainSlug: string | null;
+}
+
+const STORAGE_COMPARE_KEY = 'snowline.comparison.v1';
+
+export const PRESET_DUELS: {
+  id: string;
+  titleFr: string;
+  titleEn: string;
+  subtitleFr: string;
+  subtitleEn: string;
+  slugs: string[];
+  snowlineM?: number;
+}[] = [
+  {
+    id: 'alpine-giants',
+    titleFr: 'Géants Alpins',
+    titleEn: 'Alpine Giants',
+    subtitleFr: 'Les Trois Vallées vs Zermatt – Cervinia',
+    subtitleEn: 'Les Trois Vallées vs Zermatt – Cervinia',
+    slugs: ['les-trois-vallees-fr', 'zermatt-breuil-cervinia-ch'],
+  },
+  {
+    id: 'eu-vs-na',
+    titleFr: 'Europe vs Amérique du Nord',
+    titleEn: 'Europe vs North America',
+    subtitleFr: "Tignes – Val d'Isère vs Vail vs Whistler Blackcomb",
+    subtitleEn: "Tignes – Val d'Isère vs Vail vs Whistler Blackcomb",
+    slugs: ['tignes-val-d-isere-fr', 'vail-us', 'whistler-blackcomb-ca'],
+  },
+  {
+    id: 'scale-shock',
+    titleFr: "Choc d'Échelle 1:1",
+    titleEn: '1:1 Scale Shock',
+    subtitleFr: 'Les Trois Vallées vs La Clusaz vs La Loge des Gardes (×45 !)',
+    subtitleEn: 'Les Trois Vallées vs La Clusaz vs La Loge des Gardes (×45!)',
+    slugs: ['les-trois-vallees-fr', 'la-clusaz-fr', 'la-loge-des-gardes-fr'],
+  },
+  {
+    id: 'powder-vs-altitude',
+    titleFr: 'Poudreuse vs Haute Altitude',
+    titleEn: 'Powder vs High Altitude',
+    subtitleFr: 'Niseko United (570 m) vs Zermatt (2 588 m)',
+    subtitleEn: 'Niseko United (570 m) vs Zermatt (2,588 m)',
+    slugs: ['niseko-united-jp', 'zermatt-breuil-cervinia-ch'],
+    snowlineM: 2000,
+  },
+];
+
+type Listener = () => void;
+
+class Store {
+  state: AppState;
+  private listeners = new Set<Listener>();
+  private toastTimer: number | null = null;
+
+  constructor() {
+    let storedSlugs: string[] = [];
+    try {
+      const raw = localStorage.getItem(STORAGE_COMPARE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) storedSlugs = parsed.slice(0, 4);
+      }
+    } catch {
+      /* ignore storage errors */
+    }
+
+    this.state = {
+      route: 'bible',
+      exploreSlug: 'les-trois-vallees-fr',
+      compareSlugs: storedSlugs,
+      sizeStandard: 'surf_groomed',
+      units: 'metric',
+      lang: 'fr',
+      theme: 'dark',
+      align: 'absolute',
+      exag: 1.0,
+      orient: 'optimal',
+      snowlineEnabled: false,
+      snowlineM: 2000,
+      colorBy: 'difficulty',
+      terrainMode: 'alpine_topo',
+      showLifts: true,
+      showDagChain: false,
+      preset: 'balanced_explorer',
+      weights: { ...PRESET_WEIGHTS.balanced_explorer },
+      normalization: 'percentile_rank',
+      minCompletenessPct: 50,
+      scope: 'linked_and_standalone',
+      countries: [],
+      searchFilter: '',
+      minSurfaceHa: 0,
+      minElevP50: 0,
+      onlyWith3D: false,
+      onlyWithSnow: false,
+      catalog: [],
+      catalogBySlug: new Map(),
+      catalogById: new Map(),
+      sources: [],
+      health: { mode: 'static', on_demand_3d: false },
+      catalogLoaded: false,
+      toastMessage: null,
+      commandPaletteOpen: false,
+      regionalPickerDomainSlug: null,
+    };
+
+    this.hydrateFromLocation();
+    this.applyThemeDom();
+    window.addEventListener('popstate', () => {
+      this.hydrateFromLocation();
+      this.emit();
+    });
+  }
+
+  subscribe(fn: Listener): () => void {
+    this.listeners.add(fn);
+    return () => this.listeners.delete(fn);
+  }
+
+  private emit(): void {
+    for (const fn of this.listeners) fn();
+  }
+
+  private applyThemeDom(): void {
+    document.documentElement.dataset.theme = this.state.theme;
+    document.documentElement.lang = this.state.lang;
+  }
+
+  hydrateFromLocation(): void {
+    const path = window.location.pathname.replace(/\/+$/, '') || '/bible';
+    const qs = new URLSearchParams(window.location.search);
+
+    if (path.startsWith('/compare-3d') || qs.get('mode') === 'compare') {
+      this.state.route = 'compare-3d';
+    } else if (path.startsWith('/explore/')) {
+      this.state.route = 'explore';
+      this.state.exploreSlug = decodeURIComponent(path.slice('/explore/'.length));
+    } else if (path === '/explore') {
+      this.state.route = 'explore';
+    } else if (path.startsWith('/versus')) {
+      this.state.route = 'versus';
+    } else if (path.startsWith('/methodology')) {
+      this.state.route = 'methodology';
+    } else {
+      this.state.route = 'bible';
+    }
+
+    const domParam = qs.get('domains');
+    if (domParam !== null && domParam.trim().length > 0) {
+      this.state.compareSlugs = domParam
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .slice(0, 4);
+      this.persistCompare();
+    }
+    const std = qs.get('std');
+    if (std === 'surf_groomed' || std === 'surf_active' || std === 'lin_effective' || std === 'lin_raw') {
+      this.state.sizeStandard = std;
+    }
+    const units = qs.get('units');
+    if (units === 'metric' || units === 'imperial' || units === 'dual') this.state.units = units;
+    const lang = qs.get('lang');
+    if (lang === 'fr' || lang === 'en') this.state.lang = lang;
+    const theme = qs.get('theme');
+    if (theme === 'dark' || theme === 'topo_light') this.state.theme = theme;
+    const align = qs.get('align');
+    if (align === 'absolute' || align === 'base') this.state.align = align;
+    const exag = parseFloat(qs.get('exag') ?? '');
+    if (Number.isFinite(exag)) this.state.exag = Math.max(1.0, Math.min(2.5, exag));
+    const orient = qs.get('orient');
+    if (orient === 'optimal' || orient === 'north') this.state.orient = orient;
+    const sl = parseFloat(qs.get('snowline') ?? '');
+    if (Number.isFinite(sl)) {
+      this.state.snowlineEnabled = true;
+      this.state.snowlineM = Math.max(800, Math.min(3500, sl));
+    }
+    const cb = qs.get('colorBy');
+    if (cb === 'difficulty' || cb === 'slope' || cb === 'linear_audit' || cb === 'snowmaking') {
+      this.state.colorBy = cb;
+    }
+    const tm = qs.get('terrain');
+    if (tm === 'alpine_topo' || tm === 'aspect' || tm === 'hypsometry') {
+      this.state.terrainMode = tm;
+    }
+    const preset = qs.get('preset');
+    if (
+      preset === 'balanced_explorer' ||
+      preset === 'vertical_and_steep' ||
+      preset === 'snow_sure' ||
+      preset === 'mega_domain' ||
+      preset === 'family_cruiser'
+    ) {
+      this.state.preset = preset;
+      this.state.weights = { ...PRESET_WEIGHTS[preset] };
+    }
+    const scope = qs.get('scope');
+    if (
+      scope === 'linked_and_standalone' ||
+      scope === 'subresorts' ||
+      scope === 'regional_passes' ||
+      scope === 'all'
+    ) {
+      this.state.scope = scope;
+    }
+    const countries = qs.get('countries');
+    if (countries) {
+      this.state.countries = countries
+        .split(',')
+        .map((c) => c.trim().toUpperCase())
+        .filter(Boolean);
+    }
+    this.applyThemeDom();
+  }
+
+  syncUrl(push = false): void {
+    const s = this.state;
+    const path =
+      s.route === 'explore' ? `/explore/${encodeURIComponent(s.exploreSlug)}` : `/${s.route}`;
+    const qs = new URLSearchParams();
+    if (s.compareSlugs.length > 0) qs.set('domains', s.compareSlugs.join(','));
+    if (s.sizeStandard !== 'surf_groomed') qs.set('std', s.sizeStandard);
+    if (s.units !== 'metric') qs.set('units', s.units);
+    if (s.lang !== 'fr') qs.set('lang', s.lang);
+    if (s.theme !== 'dark') qs.set('theme', s.theme);
+    if (s.route === 'compare-3d' || s.route === 'explore') {
+      if (s.align !== 'absolute') qs.set('align', s.align);
+      if (Math.abs(s.exag - 1.0) > 0.01) qs.set('exag', s.exag.toFixed(1));
+      if (s.orient !== 'optimal') qs.set('orient', s.orient);
+      if (s.snowlineEnabled) qs.set('snowline', String(Math.round(s.snowlineM)));
+      if (s.colorBy !== 'difficulty') qs.set('colorBy', s.colorBy);
+      if (s.terrainMode !== 'alpine_topo') qs.set('terrain', s.terrainMode);
+    }
+    if (s.route === 'bible' || s.route === 'versus') {
+      if (s.preset !== 'balanced_explorer') qs.set('preset', s.preset);
+      if (s.scope !== 'linked_and_standalone') qs.set('scope', s.scope);
+      if (s.countries.length > 0) qs.set('countries', s.countries.join(','));
+    }
+    const queryStr = qs.toString();
+    const target = queryStr ? `${path}?${queryStr}` : path;
+    if (push) {
+      window.history.pushState(null, '', target);
+    } else {
+      window.history.replaceState(null, '', target);
+    }
+  }
+
+  private persistCompare(): void {
+    try {
+      localStorage.setItem(STORAGE_COMPARE_KEY, JSON.stringify(this.state.compareSlugs));
+    } catch {
+      /* ignore */
+    }
+  }
+
+  update(patch: Partial<AppState>, opts?: { syncUrl?: boolean; pushHistory?: boolean }): void {
+    Object.assign(this.state, patch);
+    this.applyThemeDom();
+    if (opts?.syncUrl !== false) {
+      this.syncUrl(opts?.pushHistory ?? false);
+    }
+    this.emit();
+  }
+
+  navigate(route: ScreenRoute, exploreSlug?: string): void {
+    if (exploreSlug) {
+      const entry = this.state.catalogBySlug.get(exploreSlug);
+      if (entry && !entry.is_single_block_3d_eligible) {
+        this.state.regionalPickerDomainSlug = exploreSlug;
+        this.emit();
+        return;
+      }
+      this.state.exploreSlug = exploreSlug;
+    }
+    this.state.route = route;
+    this.syncUrl(true);
+    this.emit();
+  }
+
+  setCatalog(entries: CatalogEntry[], sources: SourceStatusRow[], health: HealthInfo): void {
+    const bySlug = new Map<string, CatalogEntry>();
+    const byId = new Map<string, CatalogEntry>();
+    for (const e of entries) {
+      bySlug.set(e.slug, e);
+      byId.set(e.id, e);
+    }
+    this.state.catalog = entries;
+    this.state.catalogBySlug = bySlug;
+    this.state.catalogById = byId;
+    this.state.sources = sources;
+    this.state.health = health;
+    this.state.catalogLoaded = true;
+    this.emit();
+  }
+
+  toggleCompareSlug(slug: string): void {
+    const idx = this.state.compareSlugs.indexOf(slug);
+    if (idx >= 0) {
+      this.state.compareSlugs = this.state.compareSlugs.filter((s) => s !== slug);
+      this.persistCompare();
+      this.syncUrl(false);
+      this.emit();
+      return;
+    }
+    if (this.state.compareSlugs.length >= 4) {
+      this.showToast(
+        this.state.lang === 'fr'
+          ? 'Maximum 4 domaines simultanés — retirez-en un pour en ajouter un autre.'
+          : 'Maximum 4 simultaneous domains — remove one before adding another.',
+      );
+      return;
+    }
+    this.state.compareSlugs = [...this.state.compareSlugs, slug];
+    this.persistCompare();
+    this.syncUrl(false);
+    this.emit();
+  }
+
+  setCompareSlugs(slugs: string[]): void {
+    this.state.compareSlugs = Array.from(new Set(slugs)).slice(0, 4);
+    this.persistCompare();
+    this.syncUrl(false);
+    this.emit();
+  }
+
+  moveCompareSlug(slug: string, dir: -1 | 1): void {
+    const arr = [...this.state.compareSlugs];
+    const i = arr.indexOf(slug);
+    const j = i + dir;
+    if (i < 0 || j < 0 || j >= arr.length) return;
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+    this.state.compareSlugs = arr;
+    this.persistCompare();
+    this.syncUrl(false);
+    this.emit();
+  }
+
+  openCompare3D(slugs?: string[], snowlineM?: number): void {
+    const list = slugs ? Array.from(new Set(slugs)).slice(0, 4) : this.state.compareSlugs;
+    // Check for RegionalPass / > 35 km domains (REQ-UX-03)
+    const oversized = list.find((s) => {
+      const e = this.state.catalogBySlug.get(s);
+      return e && !e.is_single_block_3d_eligible;
+    });
+    if (oversized) {
+      this.state.regionalPickerDomainSlug = oversized;
+      this.emit();
+      return;
+    }
+    if (slugs) {
+      this.state.compareSlugs = list;
+      this.persistCompare();
+    }
+    if (snowlineM !== undefined) {
+      this.state.snowlineEnabled = true;
+      this.state.snowlineM = snowlineM;
+      this.state.align = 'absolute';
+    }
+    this.state.route = 'compare-3d';
+    this.syncUrl(true);
+    this.emit();
+  }
+
+  showToast(msg: string): void {
+    this.state.toastMessage = msg;
+    this.emit();
+    if (this.toastTimer !== null) window.clearTimeout(this.toastTimer);
+    this.toastTimer = window.setTimeout(() => {
+      this.state.toastMessage = null;
+      this.emit();
+    }, 3600);
+  }
+}
+
+export const store = new Store();

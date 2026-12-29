@@ -1,0 +1,661 @@
+// Screen 1: `/bible` — Global Ski Domain Bible & Live Weighted Ranking (`REQ-UX-04`).
+
+import { countryFlag, t } from '../i18n';
+import {
+  PRESET_WEIGHTS,
+  PRIMARY_SLIDER_CRITERIA,
+  rankCatalog,
+  type CriterionId,
+  type RankedDomain,
+  type ScoringPreset,
+} from '../scoring';
+import { store, type HierarchyScope } from '../state';
+import {
+  fmtAreaHa,
+  fmtElevM,
+  fmtLengthKm,
+  fmtPct,
+  fmtSlopeDeg,
+  SLOT_COLORS,
+  SLOT_LABELS,
+} from '../units';
+
+type SortCol =
+  | 'score'
+  | 'name'
+  | 'surf_groomed'
+  | 'surf_active'
+  | 'lin_effective'
+  | 'drop'
+  | 'p50'
+  | 'slope'
+  | 'snow';
+
+const ROW_HEIGHT = 56;
+const QUICK_COUNTRIES = ['FR', 'CH', 'AT', 'IT', 'US', 'CA', 'JP', 'NO', 'DE', 'SE'];
+
+export class BibleScreen {
+  private root: HTMLElement;
+  private sidebarTab: 'weights' | 'filters' = 'weights';
+  private sortCol: SortCol = 'score';
+  private sortAsc = false;
+  private scrollEl: HTMLElement | null = null;
+  private rowsHost: HTMLElement | null = null;
+  private currentRows: RankedDomain[] = [];
+  private unsub: (() => void) | null = null;
+  private lastRenderSig = '';
+
+  constructor(root: HTMLElement) {
+    this.root = root;
+    this.mountShell();
+    this.recomputeAndPaint(true);
+    this.unsub = store.subscribe(() => {
+      if (store.state.route === 'bible') {
+        this.recomputeAndPaint(false);
+      }
+    });
+  }
+
+  private mountShell(): void {
+    this.root.innerHTML = `
+      <div class="bible-layout">
+        <aside class="bible-sidebar" id="bible-sidebar"></aside>
+        <section class="bible-main">
+          <div class="bible-toolbar" id="bible-toolbar"></div>
+          <div class="bible-table-head" id="bible-table-head"></div>
+          <div class="bible-table-scroll" id="bible-scroll">
+            <div class="bible-virtual-spacer" id="bible-spacer">
+              <div class="bible-virtual-rows" id="bible-rows"></div>
+            </div>
+          </div>
+        </section>
+      </div>
+    `;
+    this.scrollEl = this.root.querySelector('#bible-scroll');
+    this.rowsHost = this.root.querySelector('#bible-rows');
+    this.scrollEl?.addEventListener('scroll', () => this.paintVisibleRows());
+  }
+
+  private getFilteredEntries() {
+    const s = store.state;
+    const q = s.searchFilter.trim().toLowerCase();
+    return s.catalog.filter((e) => {
+      if (s.scope === 'linked_and_standalone') {
+        if (e.kind !== 'standalone' && e.kind !== 'linked_area') return false;
+      } else if (s.scope === 'subresorts') {
+        if (e.kind !== 'sub_resort') return false;
+      } else if (s.scope === 'regional_passes') {
+        if (e.kind !== 'regional_pass') return false;
+      }
+      if (s.countries.length > 0 && !e.countries.some((c) => s.countries.includes(c))) {
+        return false;
+      }
+      if (s.minSurfaceHa > 0 && e.groomed_surface_3d_ha < s.minSurfaceHa) return false;
+      if (s.minElevP50 > 0 && e.elevation_p50_m < s.minElevP50) return false;
+      if (s.onlyWith3D && !e.has_3d_pack && !s.health.on_demand_3d) return false;
+      if (s.onlyWithSnow && e.snow_days_30cm_adjusted === null && e.snow_days_30cm_raw === null) {
+        return false;
+      }
+      if (q) {
+        const hay =
+          `${e.name} ${e.slug} ${e.aliases.join(' ')} ${e.countries.join(' ')} ${e.region_names.join(' ')} ${e.locality ?? ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }
+
+  private recomputeAndPaint(forceSidebar: boolean): void {
+    const s = store.state;
+    const filtered = this.getFilteredEntries();
+    let ranked = rankCatalog(filtered, {
+      weights: s.weights,
+      normalization: s.normalization,
+      minCompletenessPct: s.minCompletenessPct,
+    });
+
+    if (this.sortCol !== 'score') {
+      const dir = this.sortAsc ? 1 : -1;
+      ranked = [...ranked].sort((a, b) => {
+        const ea = a.entry;
+        const eb = b.entry;
+        let diff = 0;
+        switch (this.sortCol) {
+          case 'name':
+            diff = ea.name.localeCompare(eb.name);
+            break;
+          case 'surf_groomed':
+            diff = ea.groomed_surface_3d_ha - eb.groomed_surface_3d_ha;
+            break;
+          case 'surf_active':
+            diff = ea.active_terrain_ha - eb.active_terrain_ha;
+            break;
+          case 'lin_effective':
+            diff = ea.effective_linear_3d_km - eb.effective_linear_3d_km;
+            break;
+          case 'drop':
+            diff = ea.continuous_vertical_drop_m - eb.continuous_vertical_drop_m;
+            break;
+          case 'p50':
+            diff = ea.elevation_p50_m - eb.elevation_p50_m;
+            break;
+          case 'slope':
+            diff = ea.slope_p90_deg - eb.slope_p90_deg;
+            break;
+          case 'snow':
+            diff =
+              (ea.snow_days_30cm_adjusted ?? -1) - (eb.snow_days_30cm_adjusted ?? -1);
+            break;
+        }
+        return diff * dir;
+      });
+    } else if (this.sortAsc) {
+      ranked.reverse();
+    }
+
+    this.currentRows = ranked;
+
+    const sig = JSON.stringify([
+      this.sidebarTab,
+      s.lang,
+      s.units,
+      s.sizeStandard,
+      s.preset,
+      s.normalization,
+      s.minCompletenessPct,
+      s.scope,
+      s.countries,
+      s.minSurfaceHa,
+      s.minElevP50,
+      s.onlyWith3D,
+      s.onlyWithSnow,
+    ]);
+    if (forceSidebar || sig !== this.lastRenderSig) {
+      this.lastRenderSig = sig;
+      this.renderSidebar();
+    }
+
+    this.renderToolbar(ranked.length, s.catalog.length);
+    this.renderTableHead();
+
+    const spacer = this.root.querySelector<HTMLElement>('#bible-spacer');
+    if (spacer) {
+      spacer.style.height = `${Math.max(ranked.length * ROW_HEIGHT, 120)}px`;
+    }
+    this.paintVisibleRows();
+  }
+
+  private renderSidebar(): void {
+    const s = store.state;
+    const host = this.root.querySelector<HTMLElement>('#bible-sidebar')!;
+    const presets: { id: Exclude<ScoringPreset, 'custom'>; label: string }[] = [
+      { id: 'balanced_explorer', label: t(s.lang, 'preset_balanced_explorer') },
+      { id: 'vertical_and_steep', label: t(s.lang, 'preset_vertical_and_steep') },
+      { id: 'snow_sure', label: t(s.lang, 'preset_snow_sure') },
+      { id: 'mega_domain', label: t(s.lang, 'preset_mega_domain') },
+      { id: 'family_cruiser', label: t(s.lang, 'preset_family_cruiser') },
+    ];
+
+    host.innerHTML = `
+      <div class="seg-tabs">
+        <button class="seg-tab ${this.sidebarTab === 'weights' ? 'active' : ''}" data-stab="weights">
+          ⚖ ${t(s.lang, 'bible_weights_tab')}
+        </button>
+        <button class="seg-tab ${this.sidebarTab === 'filters' ? 'active' : ''}" data-stab="filters">
+          ⛃ ${t(s.lang, 'bible_filters_tab')}
+        </button>
+      </div>
+      ${
+        this.sidebarTab === 'weights'
+          ? `
+        <div class="sidebar-section">
+          <div class="section-label">${t(s.lang, 'bible_presets')}</div>
+          <div class="preset-chips">
+            ${presets
+              .map(
+                (p) =>
+                  `<button class="chip-btn ${s.preset === p.id ? 'active' : ''}" data-preset="${p.id}">${p.label}</button>`,
+              )
+              .join('')}
+          </div>
+        </div>
+        <div class="sidebar-section">
+          <div class="section-label">${
+            s.lang === 'fr' ? 'Pondération des critères (0–100)' : 'Criterion Weights (0–100)'
+          }</div>
+          <div class="sliders-stack">
+            ${PRIMARY_SLIDER_CRITERIA.map((c) => {
+              const val = Math.round(s.weights[c.id] ?? 0);
+              return `
+                <div class="slider-row">
+                  <div class="slider-head">
+                    <span><i class="dot" style="background:${c.color}"></i>${s.lang === 'fr' ? c.labelFr : c.labelEn}</span>
+                    <strong class="tabular" data-wval="${c.id}">${val}%</strong>
+                  </div>
+                  <input type="range" min="0" max="100" step="5" value="${val}" data-weight="${c.id}" />
+                </div>
+              `;
+            }).join('')}
+          </div>
+        </div>
+        <div class="sidebar-section">
+          <div class="section-label">${s.lang === 'fr' ? 'Normalisation & NA' : 'Normalization & NA'}</div>
+          <div class="seg-mini">
+            <button class="${s.normalization === 'percentile_rank' ? 'active' : ''}" data-norm="percentile_rank">Percentile</button>
+            <button class="${s.normalization === 'min_max' ? 'active' : ''}" data-norm="min_max">Min-Max</button>
+          </div>
+          <div class="slider-row" style="margin-top:10px">
+            <div class="slider-head">
+              <span>${s.lang === 'fr' ? 'Complétude min.' : 'Min. completeness'}</span>
+              <strong class="tabular">${s.minCompletenessPct}%</strong>
+            </div>
+            <input type="range" min="0" max="100" step="10" value="${s.minCompletenessPct}" id="sl-completeness" />
+          </div>
+        </div>
+      `
+          : `
+        <div class="sidebar-section">
+          <div class="section-label">${s.lang === 'fr' ? 'Périmètre hiérarchique' : 'Hierarchy Scope'}</div>
+          <select class="full-select" id="sel-scope">
+            <option value="linked_and_standalone" ${s.scope === 'linked_and_standalone' ? 'selected' : ''}>${
+              s.lang === 'fr' ? 'Domaines reliés & autonomes' : 'Linked & Standalone'
+            }</option>
+            <option value="subresorts" ${s.scope === 'subresorts' ? 'selected' : ''}>${
+              s.lang === 'fr' ? 'Sous-stations / Secteurs' : 'Sub-resorts / Sectors'
+            }</option>
+            <option value="regional_passes" ${s.scope === 'regional_passes' ? 'selected' : ''}>${
+              s.lang === 'fr' ? 'Forfaits régionaux (> 35 km)' : 'Regional Passes (> 35 km)'
+            }</option>
+            <option value="all" ${s.scope === 'all' ? 'selected' : ''}>${
+              s.lang === 'fr' ? 'Tous les niveaux' : 'All Levels'
+            }</option>
+          </select>
+        </div>
+        <div class="sidebar-section">
+          <div class="section-label">${s.lang === 'fr' ? 'Pays (incl. transfrontaliers)' : 'Countries (incl. cross-border)'}</div>
+          <div class="country-chips">
+            ${QUICK_COUNTRIES.map(
+              (cc) =>
+                `<button class="chip-btn ${s.countries.includes(cc) ? 'active' : ''}" data-cc="${cc}">${countryFlag(cc)} ${cc}</button>`,
+            ).join('')}
+          </div>
+        </div>
+        <div class="sidebar-section">
+          <div class="slider-row">
+            <div class="slider-head">
+              <span>${s.lang === 'fr' ? 'Surface damée min.' : 'Min. groomed surface'}</span>
+              <strong class="tabular">${s.minSurfaceHa} ha</strong>
+            </div>
+            <input type="range" min="0" max="600" step="20" value="${s.minSurfaceHa}" id="sl-min-surf" />
+          </div>
+          <div class="slider-row" style="margin-top:10px">
+            <div class="slider-head">
+              <span>${s.lang === 'fr' ? 'Altitude médiane P50 min.' : 'Min. median elev. P50'}</span>
+              <strong class="tabular">${s.minElevP50} m</strong>
+            </div>
+            <input type="range" min="0" max="2800" step="100" value="${s.minElevP50}" id="sl-min-p50" />
+          </div>
+        </div>
+        <div class="sidebar-section">
+          <label class="check-row">
+            <input type="checkbox" id="cb-only-snow" ${s.onlyWithSnow ? 'checked' : ''} />
+            <span>${s.lang === 'fr' ? 'Avec climatologie neige ERA5' : 'With ERA5 snow climatology'}</span>
+          </label>
+          <label class="check-row">
+            <input type="checkbox" id="cb-only-3d" ${s.onlyWith3D ? 'checked' : ''} />
+            <span>${s.lang === 'fr' ? 'Maquette 3D disponible' : '3D Diorama available'}</span>
+          </label>
+          <button class="btn-ghost btn-sm" id="btn-reset-filters" style="width:100%;margin-top:10px">
+            ↺ ${t(s.lang, 'bible_reset_filters')}
+          </button>
+        </div>
+      `
+      }
+    `;
+
+    host.querySelectorAll<HTMLButtonElement>('[data-stab]').forEach((b) => {
+      b.onclick = () => {
+        this.sidebarTab = b.dataset.stab as 'weights' | 'filters';
+        this.recomputeAndPaint(true);
+      };
+    });
+
+    host.querySelectorAll<HTMLButtonElement>('[data-preset]').forEach((b) => {
+      b.onclick = () => {
+        const p = b.dataset.preset as Exclude<ScoringPreset, 'custom'>;
+        store.update({ preset: p, weights: { ...PRESET_WEIGHTS[p] } });
+      };
+    });
+
+    host.querySelectorAll<HTMLInputElement>('[data-weight]').forEach((inp) => {
+      inp.oninput = () => {
+        const cid = inp.dataset.weight as CriterionId;
+        const val = Number(inp.value);
+        const lbl = host.querySelector<HTMLElement>(`[data-wval="${cid}"]`);
+        if (lbl) lbl.textContent = `${val}%`;
+        store.update(
+          {
+            preset: 'custom',
+            weights: { ...store.state.weights, [cid]: val },
+          },
+          { syncUrl: false },
+        );
+      };
+    });
+
+    host.querySelectorAll<HTMLButtonElement>('[data-norm]').forEach((b) => {
+      b.onclick = () =>
+        store.update({ normalization: b.dataset.norm as 'percentile_rank' | 'min_max' });
+    });
+
+    host.querySelector<HTMLInputElement>('#sl-completeness')?.addEventListener('input', (e) => {
+      store.update({ minCompletenessPct: Number((e.target as HTMLInputElement).value) });
+    });
+
+    host.querySelector<HTMLSelectElement>('#sel-scope')?.addEventListener('change', (e) => {
+      store.update({ scope: (e.target as HTMLSelectElement).value as HierarchyScope });
+    });
+
+    host.querySelectorAll<HTMLButtonElement>('[data-cc]').forEach((b) => {
+      b.onclick = () => {
+        const cc = b.dataset.cc!;
+        const next = store.state.countries.includes(cc)
+          ? store.state.countries.filter((c) => c !== cc)
+          : [...store.state.countries, cc];
+        store.update({ countries: next });
+      };
+    });
+
+    host.querySelector<HTMLInputElement>('#sl-min-surf')?.addEventListener('input', (e) => {
+      store.update({ minSurfaceHa: Number((e.target as HTMLInputElement).value) });
+    });
+    host.querySelector<HTMLInputElement>('#sl-min-p50')?.addEventListener('input', (e) => {
+      store.update({ minElevP50: Number((e.target as HTMLInputElement).value) });
+    });
+    host.querySelector<HTMLInputElement>('#cb-only-snow')?.addEventListener('change', (e) => {
+      store.update({ onlyWithSnow: (e.target as HTMLInputElement).checked });
+    });
+    host.querySelector<HTMLInputElement>('#cb-only-3d')?.addEventListener('change', (e) => {
+      store.update({ onlyWith3D: (e.target as HTMLInputElement).checked });
+    });
+    host.querySelector('#btn-reset-filters')?.addEventListener('click', () => {
+      store.update({
+        scope: 'linked_and_standalone',
+        countries: [],
+        searchFilter: '',
+        minSurfaceHa: 0,
+        minElevP50: 0,
+        onlyWith3D: false,
+        onlyWithSnow: false,
+      });
+    });
+  }
+
+  private renderToolbar(shown: number, total: number): void {
+    const s = store.state;
+    const bar = this.root.querySelector<HTMLElement>('#bible-toolbar')!;
+    const existingInput = bar.querySelector<HTMLInputElement>('#bible-q');
+    const hadFocus = existingInput && document.activeElement === existingInput;
+
+    if (!existingInput) {
+      bar.innerHTML = `
+        <div class="toolbar-left">
+          <strong class="tabular" id="bible-count"></strong>
+          <span class="badge-mode">${t(s.lang, s.health.mode === 'local_server' ? 'mode_local' : 'mode_static')}</span>
+        </div>
+        <div class="toolbar-right">
+          <input id="bible-q" class="inline-search" type="text" placeholder="${
+            s.lang === 'fr' ? 'Filtrer par nom, massif, pays…' : 'Filter by name, region, country…'
+          }" value="${s.searchFilter}" />
+          <button class="btn-secondary btn-sm" id="btn-export-csv">⬇ ${t(s.lang, 'bible_export_csv')}</button>
+        </div>
+      `;
+      bar.querySelector<HTMLInputElement>('#bible-q')?.addEventListener('input', (e) => {
+        store.update(
+          { searchFilter: (e.target as HTMLInputElement).value },
+          { syncUrl: false },
+        );
+      });
+      bar.querySelector('#btn-export-csv')?.addEventListener('click', () => this.exportCsv());
+    }
+
+    const countEl = bar.querySelector<HTMLElement>('#bible-count');
+    if (countEl) {
+      countEl.textContent =
+        s.lang === 'fr'
+          ? `${shown.toLocaleString('fr-FR')} domaines classés (sur ${total.toLocaleString('fr-FR')})`
+          : `${shown.toLocaleString('en-US')} ranked domains (of ${total.toLocaleString('en-US')})`;
+    }
+    const modeEl = bar.querySelector<HTMLElement>('.badge-mode');
+    if (modeEl) {
+      modeEl.textContent = t(s.lang, s.health.mode === 'local_server' ? 'mode_local' : 'mode_static');
+    }
+    if (hadFocus) bar.querySelector<HTMLInputElement>('#bible-q')?.focus();
+  }
+
+  private renderTableHead(): void {
+    const s = store.state;
+    const head = this.root.querySelector<HTMLElement>('#bible-table-head')!;
+    const arrow = (col: SortCol) =>
+      this.sortCol === col ? (this.sortAsc ? ' ▲' : ' ▼') : '';
+    const hi = (std: string) => (s.sizeStandard === std ? 'col-highlight' : '');
+
+    head.innerHTML = `
+      <div class="bt-row bt-head-row">
+        <div class="bt-c-rank">#</div>
+        <button class="bt-c-score bt-sort" data-sort="score">Score${arrow('score')}</button>
+        <button class="bt-c-name bt-sort" data-sort="name">${s.lang === 'fr' ? 'Domaine' : 'Domain'}${arrow('name')}</button>
+        <button class="bt-c-num bt-sort ${hi('surf_groomed')}" data-sort="surf_groomed">${
+          s.lang === 'fr' ? 'Surf. Damée' : 'Groomed'
+        }${arrow('surf_groomed')}</button>
+        <button class="bt-c-num bt-sort ${hi('surf_active')}" data-sort="surf_active">${
+          s.lang === 'fr' ? 'Terrain Actif' : 'Active'
+        }${arrow('surf_active')}</button>
+        <button class="bt-c-num bt-sort ${hi('lin_effective')}" data-sort="lin_effective">${
+          s.lang === 'fr' ? 'Km Utiles 3D' : 'Eff. 3D km'
+        }${arrow('lin_effective')}</button>
+        <button class="bt-c-num bt-sort" data-sort="drop">${
+          s.lang === 'fr' ? 'Déniv. DAG' : 'Cont. Drop'
+        }${arrow('drop')}</button>
+        <button class="bt-c-num bt-sort" data-sort="p50">${
+          s.lang === 'fr' ? 'Alt. P50' : 'Elev. P50'
+        }${arrow('p50')}</button>
+        <button class="bt-c-num bt-sort" data-sort="slope">Pente P90${arrow('slope')}</button>
+        <button class="bt-c-num bt-sort" data-sort="snow">Neige ERA5${arrow('snow')}</button>
+        <div class="bt-c-act">${s.lang === 'fr' ? 'Actions' : 'Actions'}</div>
+      </div>
+    `;
+
+    head.querySelectorAll<HTMLButtonElement>('[data-sort]').forEach((b) => {
+      b.onclick = () => {
+        const col = b.dataset.sort as SortCol;
+        if (this.sortCol === col) this.sortAsc = !this.sortAsc;
+        else {
+          this.sortCol = col;
+          this.sortAsc = col === 'name';
+        }
+        this.recomputeAndPaint(false);
+      };
+    });
+  }
+
+  private paintVisibleRows(): void {
+    if (!this.scrollEl || !this.rowsHost) return;
+    const s = store.state;
+    const rows = this.currentRows;
+
+    if (!s.catalogLoaded) {
+      this.rowsHost.style.transform = 'translateY(0)';
+      this.rowsHost.innerHTML = `<div class="empty-state">${
+        s.lang === 'fr' ? 'Chargement du catalogue mondial Snowline…' : 'Loading global Snowline catalog…'
+      }</div>`;
+      return;
+    }
+    if (rows.length === 0) {
+      this.rowsHost.style.transform = 'translateY(0)';
+      this.rowsHost.innerHTML = `
+        <div class="empty-state">
+          <p>${t(s.lang, 'bible_empty')}</p>
+          <button class="btn-secondary" id="empty-reset">↺ ${t(s.lang, 'bible_reset_filters')}</button>
+        </div>`;
+      this.rowsHost.querySelector('#empty-reset')?.addEventListener('click', () => {
+        store.update({
+          scope: 'linked_and_standalone',
+          countries: [],
+          searchFilter: '',
+          minSurfaceHa: 0,
+          minElevP50: 0,
+          onlyWith3D: false,
+          onlyWithSnow: false,
+        });
+      });
+      return;
+    }
+
+    const scrollTop = this.scrollEl.scrollTop;
+    const viewH = this.scrollEl.clientHeight || 640;
+    const startIdx = Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - 6);
+    const endIdx = Math.min(rows.length, Math.ceil((scrollTop + viewH) / ROW_HEIGHT) + 6);
+
+    this.rowsHost.style.transform = `translateY(${startIdx * ROW_HEIGHT}px)`;
+    const hi = (std: string) => (s.sizeStandard === std ? 'col-highlight' : '');
+
+    const html: string[] = [];
+    for (let i = startIdx; i < endIdx; i++) {
+      const r = rows[i];
+      const e = r.entry;
+      const slotIdx = s.compareSlugs.indexOf(e.slug);
+      const isPinned = slotIdx >= 0;
+      const slotColor = isPinned ? SLOT_COLORS[slotIdx] : '';
+      const flags = e.countries.map(countryFlag).join(' ');
+      const kindKey = `kind_${e.kind}` as const;
+
+      // Top 3 contribution segments
+      const contribSegs = Object.entries(r.contributions)
+        .sort((a, b) => (b[1] ?? 0) - (a[1] ?? 0))
+        .slice(0, 3)
+        .map(([cid, pts]) => {
+          const meta = PRIMARY_SLIDER_CRITERIA.find((c) => c.id === cid);
+          return `<span style="width:${Math.max(4, pts ?? 0)}%;background:${meta?.color ?? '#38bdf8'}"></span>`;
+        })
+        .join('');
+
+      const snowDisplay =
+        e.snow_days_30cm_adjusted !== null
+          ? `<span title="Brut ERA5: ${Math.round(e.snow_days_30cm_raw ?? 0)} j · Grille ${Math.round(e.era5_grid_elevation_m ?? 0)} m">${Math.round(e.snow_days_30cm_adjusted)} j <em class="est-tag">Est.</em></span>`
+          : `<span class="na-val" title="${t(s.lang, 'na_tooltip')}">—</span>`;
+
+      html.push(`
+        <div class="bt-row ${isPinned ? 'row-pinned' : ''}" style="height:${ROW_HEIGHT}px">
+          <div class="bt-c-rank tabular">${r.rank}</div>
+          <div class="bt-c-score tabular">
+            <div class="score-num">${r.score.toFixed(1)}</div>
+            <div class="score-bar" title="Complétude données: ${Math.round(r.dataCompletenessPct)}%">${contribSegs}</div>
+          </div>
+          <div class="bt-c-name">
+            <button class="domain-link" data-explore="${e.slug}">${e.name}</button>
+            <div class="domain-sub">
+              <span>${flags}</span>
+              <span class="kind-chip kind-${e.kind}">${t(s.lang, kindKey)}</span>
+              ${e.region_names[0] ? `<span class="muted">${e.region_names[0]}</span>` : ''}
+            </div>
+          </div>
+          <div class="bt-c-num tabular ${hi('surf_groomed')}">
+            <strong>${fmtAreaHa(e.groomed_surface_3d_ha, s.units, s.lang)}</strong>
+          </div>
+          <div class="bt-c-num tabular ${hi('surf_active')}">
+            ${fmtAreaHa(e.active_terrain_ha, s.units, s.lang)}
+          </div>
+          <div class="bt-c-num tabular ${hi('lin_effective')}">
+            ${fmtLengthKm(e.effective_linear_3d_km, s.units, s.lang)}
+            <span class="sub-num">${e.downhill_run_count} pistes</span>
+          </div>
+          <div class="bt-c-num tabular">
+            <strong>${fmtElevM(e.continuous_vertical_drop_m, s.units, s.lang)}</strong>
+            <span class="sub-num">${fmtElevM(e.elevation_min_m, s.units, s.lang)}–${fmtElevM(e.elevation_max_m, s.units, s.lang)}</span>
+          </div>
+          <div class="bt-c-num tabular">
+            ${fmtElevM(e.elevation_p50_m, s.units, s.lang)}
+            <span class="sub-num">${fmtPct(e.pct_above_2000m, s.lang)} &gt;2000m</span>
+          </div>
+          <div class="bt-c-num tabular">${fmtSlopeDeg(e.slope_p90_deg, s.lang)}</div>
+          <div class="bt-c-num tabular">${snowDisplay}</div>
+          <div class="bt-c-act">
+            <button class="act-btn ${isPinned ? 'pinned' : ''}" style="${
+              isPinned ? `border-color:${slotColor};color:${slotColor}` : ''
+            }" data-pin="${e.slug}" title="Comparer">
+              ${isPinned ? SLOT_LABELS[slotIdx] : '+'}
+            </button>
+            <button class="act-btn act-3d" data-3d="${e.slug}" title="Ouvrir en 3D">3D</button>
+          </div>
+        </div>
+      `);
+    }
+
+    this.rowsHost.innerHTML = html.join('');
+
+    this.rowsHost.querySelectorAll<HTMLButtonElement>('[data-explore]').forEach((b) => {
+      b.onclick = () => store.navigate('explore', b.dataset.explore!);
+    });
+    this.rowsHost.querySelectorAll<HTMLButtonElement>('[data-pin]').forEach((b) => {
+      b.onclick = () => store.toggleCompareSlug(b.dataset.pin!);
+    });
+    this.rowsHost.querySelectorAll<HTMLButtonElement>('[data-3d]').forEach((b) => {
+      b.onclick = () => store.navigate('explore', b.dataset['3d']!);
+    });
+  }
+
+  private exportCsv(): void {
+    const header = [
+      'rank',
+      'score',
+      'completeness_pct',
+      'slug',
+      'name',
+      'kind',
+      'countries',
+      'groomed_surface_3d_ha',
+      'active_terrain_ha',
+      'effective_linear_3d_km',
+      'continuous_vertical_drop_m',
+      'elevation_p50_m',
+      'slope_p90_deg',
+      'snow_days_30cm_adjusted',
+    ];
+    const lines = [
+      '# Snowline Export — Standards: Snowline-Surf v1 & Snowline-Lin v1 | Attribution: OSM (ODbL), OpenSkiData, Open-Meteo ERA5-Land',
+      header.join(','),
+      ...this.currentRows.map((r) => {
+        const e = r.entry;
+        const esc = (v: string) => `"${v.replace(/"/g, '""')}"`;
+        return [
+          r.rank,
+          r.score.toFixed(2),
+          r.dataCompletenessPct.toFixed(0),
+          esc(e.slug),
+          esc(e.name),
+          e.kind,
+          esc(e.countries.join(';')),
+          e.groomed_surface_3d_ha.toFixed(1),
+          e.active_terrain_ha.toFixed(1),
+          e.effective_linear_3d_km.toFixed(1),
+          e.continuous_vertical_drop_m.toFixed(0),
+          e.elevation_p50_m.toFixed(0),
+          e.slope_p90_deg.toFixed(1),
+          e.snow_days_30cm_adjusted !== null ? e.snow_days_30cm_adjusted.toFixed(0) : '',
+        ].join(',');
+      }),
+    ];
+    const blob = new Blob(['\uFEFF' + lines.join('\n')], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `snowline-bible-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  dispose(): void {
+    this.unsub?.();
+  }
+}
