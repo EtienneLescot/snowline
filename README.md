@@ -7,11 +7,11 @@
 [![Rust](https://img.shields.io/badge/Rust-6%20Crates-f97316?style=for-the-badge)](Cargo.toml)
 [![Three.js](https://img.shields.io/badge/Three.js-1%3A1%20Scale%20GLSL-38bdf8?style=for-the-badge)](apps/viewer)
 
-[**Launch Live Atlas →**](https://snowline.etiennelescot.workers.dev/) · [**Open 1:1 Scale Shock Demo (3 Vallées vs Zermatt vs Vail vs La Loge des Gardes) →**](https://snowline.etiennelescot.workers.dev/compare-3d?domains=les-trois-vallees-fr,zermatt-breuil-cervinia-ch,vail-us,la-loge-des-gardes-fr)
+[**Launch Live Atlas →**](https://snowline.etiennelescot.workers.dev/) · [**1:1 Snowline Cut Demo (Les 3 Vallées vs Whistler @ 2000 m) →**](https://snowline.etiennelescot.workers.dev/compare-3d?domains=les-trois-vallees-fr,whistler-blackcomb-ca&snowline=2000) · [**4-Domain Scale Shock Demo →**](https://snowline.etiennelescot.workers.dev/compare-3d?domains=les-trois-vallees-fr,zermatt-breuil-cervinia-ch,vail-us,la-loge-des-gardes-fr)
 
 ---
 
-![Snowline 1:1 3D Scale Comparison: Les Trois Vallées vs Zermatt vs Vail vs La Loge des Gardes](docs/screenshots/compare-3d-scale-shock.png)
+![Snowline 1:1 3D Comparison with 2,000 m Snowline Cut: Les Trois Vallées (67% survival) vs Whistler Blackcomb (7% survival)](docs/screenshots/compare-3d-snowline-whistler.jpg)
 
 ## Why Snowline?
 

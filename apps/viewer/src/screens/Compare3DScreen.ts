@@ -402,16 +402,31 @@ export class Compare3DScreen {
     }
   }
 
-  private rebuildGridAndTower(totalSpanWorld: number): void {
-    // Dispose old grid/tower children
+  private clearGridAndTower(): void {
     while (this.gridGroup.children.length) {
-      const c = this.gridGroup.children.pop()!;
-      if (c instanceof THREE.Line || c instanceof THREE.GridHelper) c.geometry.dispose();
+      const c = this.gridGroup.children[0];
+      this.gridGroup.remove(c);
+      if (c instanceof THREE.Line || c instanceof THREE.GridHelper) {
+        c.geometry.dispose();
+        if (Array.isArray(c.material)) c.material.forEach((m) => m.dispose());
+        else c.material.dispose();
+      }
     }
     while (this.towerGroup.children.length) {
-      const c = this.towerGroup.children.pop()!;
-      if (c instanceof THREE.Line) c.geometry.dispose();
+      const c = this.towerGroup.children[0];
+      this.towerGroup.remove(c);
+      if (c instanceof CSS2DObject) {
+        c.element.remove();
+      } else if (c instanceof THREE.Line) {
+        c.geometry.dispose();
+        if (Array.isArray(c.material)) c.material.forEach((m) => m.dispose());
+        else c.material.dispose();
+      }
     }
+  }
+
+  private rebuildGridAndTower(totalSpanWorld: number): void {
+    this.clearGridAndTower();
     if (this.slots.length === 0) return;
 
     const s = store.state;
@@ -854,6 +869,7 @@ export class Compare3DScreen {
   }
 
   private clearDioramas(): void {
+    this.clearGridAndTower();
     for (const sl of this.slots) {
       sl.built.root.remove(sl.labelObj);
       sl.labelObj.element.remove();
