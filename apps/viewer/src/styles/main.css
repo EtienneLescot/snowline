@@ -2210,3 +2210,787 @@ input[type='range'] {
 .mfab-btn {
   display: none;
 }
+
+/* ==========================================================================
+   v1.2: Atmosphere Moods, 3D Buildings, Live Weather & Spatial Orientation
+   ========================================================================== */
+
+.hud-mood-select {
+  max-width: 185px;
+  font-weight: 500;
+}
+
+.pill-buildings {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.pill-buildings.active {
+  background: var(--amber-bg);
+  border-color: var(--amber);
+  color: var(--amber);
+  font-weight: 600;
+}
+
+.pill-count {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 0 5px;
+  border-radius: 99px;
+  background: var(--bg-app);
+  color: inherit;
+  border: 1px solid currentColor;
+  opacity: 0.9;
+}
+
+.spinner-xs {
+  display: inline-block;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  border: 1.8px solid var(--border-strong);
+  border-top-color: currentColor;
+  animation: spin 0.7s linear infinite;
+  flex-shrink: 0;
+}
+
+/* Pulsing green Live View pill */
+.pill-live {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+}
+
+.pill-live.active-live {
+  background: var(--emerald-bg);
+  border-color: var(--emerald);
+  color: var(--emerald);
+}
+
+.pill-live.active-hist {
+  background: var(--ice-bg);
+  border-color: var(--ice-border);
+  color: var(--ice-text);
+}
+
+.live-pulse-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.pill-live.active-live .live-pulse-dot {
+  background: var(--emerald);
+  box-shadow: 0 0 0 0 rgba(52, 211, 153, 0.7);
+  animation: livePulse 1.8s ease-out infinite;
+}
+
+.pill-live.active-hist .live-pulse-dot {
+  background: var(--ice-border);
+}
+
+@keyframes livePulse {
+  0% {
+    box-shadow: 0 0 0 0 rgba(52, 211, 153, 0.72);
+  }
+  70% {
+    box-shadow: 0 0 0 7px rgba(52, 211, 153, 0);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(52, 211, 153, 0);
+  }
+}
+
+.pill-toggle.is-live-overridden {
+  opacity: 0.58;
+}
+
+/* Compact Live / Historical Date Picker Sub-Bar */
+.live-date-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 14px;
+  background: var(--bg-app);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+.live-date-presets {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.live-preset-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: 99px;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--text-muted);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: 0.14s ease;
+}
+
+.live-preset-btn:hover {
+  color: var(--text-main);
+  border-color: var(--border-strong);
+}
+
+.live-preset-btn.active {
+  background: var(--emerald-bg);
+  border-color: var(--emerald);
+  color: var(--emerald);
+  font-weight: 600;
+}
+
+.live-preset-btn.active.is-hist {
+  background: var(--ice-bg);
+  border-color: var(--ice-border);
+  color: var(--ice-text);
+}
+
+.live-date-input {
+  background: var(--bg-elevated);
+  color: var(--text-main);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 3px 8px;
+  font-size: 11.5px;
+  font-family: inherit;
+  cursor: pointer;
+  min-height: 28px;
+  color-scheme: dark;
+}
+
+[data-theme='topo_light'] .live-date-input {
+  color-scheme: light;
+}
+
+.live-date-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-left: auto;
+}
+
+/* Explore 3D Live Weather Badge / Card */
+.live-wx-card {
+  background: var(--bg-elevated);
+  border: 1px solid var(--emerald);
+  border-radius: 9px;
+  padding: 9px 10px;
+  margin-bottom: 10px;
+}
+
+.live-wx-card.is-hist {
+  border-color: var(--ice-border);
+}
+
+.live-wx-card.is-error {
+  border-color: var(--amber);
+}
+
+.live-wx-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 7px;
+}
+
+.live-wx-cond {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 700;
+  font-size: 13px;
+}
+
+.live-wx-icon {
+  font-size: 16px;
+  line-height: 1;
+}
+
+.live-wx-time {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  background: var(--bg-app);
+  border: 1px solid var(--border);
+  padding: 2px 6px;
+  border-radius: 99px;
+  white-space: nowrap;
+}
+
+.live-wx-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 5px 8px;
+  font-size: 11.5px;
+}
+
+.live-wx-cell {
+  background: var(--bg-app);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 5px 7px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.live-wx-cell span {
+  font-size: 10px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.live-wx-cell strong {
+  font-size: 12px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.25;
+}
+
+.live-wx-cell small {
+  font-size: 9.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.live-wx-snowpack {
+  margin-top: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 5px 8px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: var(--ice-bg);
+  border: 1px solid rgba(56, 189, 248, 0.38);
+  font-size: 11px;
+}
+
+.live-wx-snowpack-item {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.live-wx-snowpack-item strong {
+  color: var(--text-main);
+  font-size: 12px;
+}
+
+.live-wx-fresh-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 99px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--ice-border);
+  color: var(--ice-text);
+  font-size: 10.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.mdc-wx-snow {
+  flex-basis: 100%;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  padding-top: 4px;
+  margin-top: 2px;
+  border-top: 1px solid var(--border);
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.mdc-wx-snow strong {
+  color: var(--text-main);
+}
+
+.mdc-wx-fresh {
+  color: var(--ice-text);
+  font-weight: 700;
+}
+
+.live-wx-foot {
+  margin-top: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+/* Compare 3D Per-Resort Live Weather Chip */
+.mdc-wx-chip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  margin: 0 0 7px 0;
+  padding: 5px 8px;
+  border-radius: 7px;
+  background: var(--bg-app);
+  border: 1px solid var(--border-strong);
+  font-size: 11px;
+  line-height: 1.3;
+}
+
+.mdc-wx-chip.is-snow {
+  border-color: rgba(56, 189, 248, 0.55);
+  background: var(--ice-bg);
+}
+
+.mdc-wx-chip.is-rain {
+  border-color: rgba(125, 211, 252, 0.45);
+}
+
+.mdc-wx-chip.is-clear {
+  border-color: rgba(251, 191, 36, 0.45);
+}
+
+.mdc-wx-chip.is-error {
+  border-color: var(--amber);
+  color: var(--text-muted);
+}
+
+.mdc-wx-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+.mdc-wx-lpn {
+  color: var(--text-muted);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.dl-wx {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 5px;
+  border-radius: 99px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  font-size: 10px;
+  font-weight: 600;
+}
+
+/* Explore 3D Address / Hotel Search & Spatial Orientation Card */
+.geo-search-wrap {
+  position: relative;
+  margin-bottom: 10px;
+}
+
+.geo-search-box {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--bg-app);
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  padding: 5px 8px;
+  transition: border-color 0.14s ease;
+}
+
+.geo-search-box:focus-within {
+  border-color: var(--accent);
+}
+
+.geo-search-icon {
+  font-size: 13px;
+  flex-shrink: 0;
+  opacity: 0.85;
+}
+
+.geo-search-input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--text-main);
+  font-size: 12px;
+  font-family: inherit;
+}
+
+.geo-search-input::placeholder {
+  color: var(--text-muted);
+}
+
+.geo-search-clear {
+  background: none;
+  border: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  padding: 0 3px;
+  font-size: 14px;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+.geo-search-clear:hover {
+  color: var(--text-main);
+}
+
+.geo-search-results {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  z-index: 26;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 9px;
+  box-shadow: var(--shadow);
+  max-height: 260px;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.geo-result-item {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  padding: 8px 10px;
+  border: none;
+  border-bottom: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-main);
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s ease;
+}
+
+.geo-result-item:last-of-type {
+  border-bottom: none;
+}
+
+.geo-result-item:hover {
+  background: var(--accent-soft);
+}
+
+.geo-result-item.is-oob {
+  opacity: 0.72;
+}
+
+.geo-result-top {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.geo-result-name {
+  font-size: 12px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.geo-result-sub {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+
+.geo-cat-badge {
+  display: inline-block;
+  font-size: 9.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--bg-elevated);
+  color: var(--text-muted);
+  border: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.geo-cat-badge.cat-hotel,
+.geo-cat-badge.cat-chalet,
+.geo-cat-badge.cat-residence {
+  background: var(--rose-bg);
+  border-color: rgba(244, 63, 94, 0.35);
+  color: var(--rose-text);
+}
+
+.geo-cat-badge.cat-street {
+  background: var(--accent-soft);
+  border-color: rgba(56, 189, 248, 0.3);
+  color: var(--accent);
+}
+
+.geo-results-foot {
+  padding: 5px 10px;
+  font-size: 10px;
+  color: var(--text-muted);
+  background: var(--bg-app);
+  border-top: 1px solid var(--border);
+}
+
+.geo-results-empty {
+  padding: 10px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  text-align: center;
+}
+
+/* Spatial Orientation Card */
+.geo-orient-card {
+  background: var(--bg-elevated);
+  border: 1px solid var(--rose-border);
+  border-radius: 9px;
+  padding: 9px 10px;
+  margin-bottom: 10px;
+}
+
+.geo-orient-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.geo-orient-title-wrap {
+  min-width: 0;
+  flex: 1;
+}
+
+.geo-orient-title {
+  font-weight: 700;
+  font-size: 12.5px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.geo-pin-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #f43f5e;
+  box-shadow: 0 0 0 2px rgba(244, 63, 94, 0.25);
+  flex-shrink: 0;
+}
+
+.geo-orient-sub {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 3px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.geo-access-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 99px;
+  white-space: nowrap;
+}
+
+.geo-access-badge.is-ski-in {
+  background: var(--emerald-bg);
+  color: var(--emerald);
+  border: 1px solid var(--emerald);
+}
+
+.geo-access-badge.is-walkable {
+  background: var(--ice-bg);
+  color: var(--ice-text);
+  border: 1px solid var(--ice-border);
+}
+
+.geo-access-badge.is-shuttle {
+  background: var(--bg-app);
+  color: var(--text-muted);
+  border: 1px solid var(--border-strong);
+}
+
+.geo-prox-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 7px;
+}
+
+.geo-prox-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: var(--bg-app);
+  border: 1px solid var(--border);
+  font-size: 11.5px;
+}
+
+.geo-prox-row.is-clickable {
+  width: 100%;
+  text-align: left;
+  color: var(--text-main);
+  cursor: pointer;
+  transition: border-color 0.14s ease;
+}
+
+.geo-prox-row.is-clickable:hover {
+  border-color: var(--accent);
+}
+
+.geo-prox-left {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.geo-prox-kicker {
+  font-size: 9.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+
+.geo-prox-name {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.geo-prox-right {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.geo-prox-right strong {
+  font-size: 12px;
+}
+
+.geo-prox-right small {
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+.geo-snow-pill {
+  margin-top: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.geo-snow-pill.is-above {
+  background: var(--ice-bg);
+  border: 1px solid var(--ice-border);
+  color: var(--ice-text);
+}
+
+.geo-snow-pill.is-below {
+  background: var(--amber-bg);
+  border: 1px solid var(--amber);
+  color: var(--amber);
+}
+
+.geo-orient-foot {
+  margin-top: 6px;
+  font-size: 9.5px;
+  color: var(--text-muted);
+  line-height: 1.35;
+}
+
+/* Floating compact pin chip on canvas (helpful on mobile when bottom sheet closes) */
+.exp-pin-banner {
+  position: absolute;
+  top: 10px;
+  left: 12px;
+  z-index: 5;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 10px;
+  border-radius: 99px;
+  background: var(--bg-glass);
+  backdrop-filter: blur(8px);
+  border: 1px solid var(--rose-border);
+  font-size: 11.5px;
+  max-width: calc(100% - 24px);
+  box-shadow: var(--shadow);
+}
+
+.exp-pin-banner-name {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.diff-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}

@@ -1,7 +1,7 @@
 # 06 — Spécification Fonctionnelle Détaillée (Écrans, Parcours & UX)
 
-**Statut** : Validé v1.0 (post-Clarify)  
-**Dépendances** : [00-constitution.md](00-constitution.md), [01-data-model-and-standards.md](01-data-model-and-standards.md), [02-sources-and-pipeline.md](02-sources-and-pipeline.md), [03-mcp-ai-interface.md](03-mcp-ai-interface.md), [04-threejs-viewer-and-3d-pack.md](04-threejs-viewer-and-3d-pack.md)
+**Statut** : Validé v1.2  
+**Dépendances** : [00-constitution.md](00-constitution.md), [01-data-model-and-standards.md](01-data-model-and-standards.md), [02-sources-and-pipeline.md](02-sources-and-pipeline.md), [03-mcp-ai-interface.md](03-mcp-ai-interface.md), [04-threejs-viewer-and-3d-pack.md](04-threejs-viewer-and-3d-pack.md), [07-buildings-geocoding-moods-and-live-weather.md](07-buildings-geocoding-moods-and-live-weather.md)
 
 ---
 
@@ -35,6 +35,10 @@ Tout état de comparaison est reflété dans les paramètres URL afin d'assurer 
 | `snowline` | Altitude en mètres (`800..3500`) ou absent (inactif) | absent | Table 3D, Explore 3D, Versus |
 | `colorBy` | `difficulty` \| `slope` \| `linear_audit` \| `snowmaking` | `difficulty` | Table 3D, Explore 3D |
 | `terrain` | `alpine_topo` \| `aspect` \| `hypsometry` | `alpine_topo` | Table 3D, Explore 3D |
+| `mood` | `carto_alpine` \| `bluebird_snow` \| `alpenglow` \| `storm_powder` \| `night_ski` | `carto_alpine` | Table 3D, Explore 3D |
+| `buildings` | `0` \| `1` (bâtiments 3D OSM à la demande) | `0` | Table 3D, Explore 3D |
+| `live` | `0` \| `1` (mode Météo Live / Historique opt-in) | `0` | Table 3D, Explore 3D |
+| `liveDate` | Date ISO `YYYY-MM-DD` (archive Open-Meteo ; implique `live=1`) | absent (`Live Now`) | Table 3D, Explore 3D |
 | `preset` | `balanced_explorer` \| `vertical_and_steep` \| `snow_sure` \| `mega_domain` \| `family_cruiser` \| `custom` | `balanced_explorer` | Bible, Versus |
 | `w` | Vecteur compact de poids (ex. `surf:30,drop:25,snow:25,steep:20`) | selon `preset` | Bible, Versus |
 | `scope` | `linked_and_standalone` \| `subresorts` \| `regional_passes` \| `all` | `linked_and_standalone` | Bible |
@@ -262,6 +266,10 @@ Permettre de comparer visuellement et physiquement **2 à 4 domaines skiables c�
   2. `Exposition (Versants)` : dégradé directionnel selon la normale terrain (Nord = bleu glacier `#38bdf8`, Est/Ouest = gris neutre, Sud = terre/ambre `#f59e0b`).
   3. `Hypsométrie` : dégradé altitudinal doux (forêt vallée → alpage → roche → glacier).
 - **Toggles supplémentaires** : `Afficher remontées` (ON par défaut), `Surligner plus long dénivelé continu (DAG)` (OFF par défaut).
+- **Extensions v1.2 sur la Table 3D** *(détail normatif dans [07-buildings-geocoding-moods-and-live-weather.md](07-buildings-geocoding-moods-and-live-weather.md))* :
+  - Sélecteur des **5 Ambiances Atmosphériques** (`Carto Alpine`, `Grand Beau · Neige`, `Crépuscule · Alpenglow`, `Jour Blanc · Tempête`, `Nocturne`) coexistant avec `Exposition` et `Hypsométrie` (`REQ-MOOD-01..03`) ;
+  - Pilule **`Bâtiments 3D` / `3D Buildings`** (OFF par défaut sur `/compare-3d` pour garder la comparaison d'échelle épurée, activable à la demande sur toutes les maquettes en 1 *draw call* par domaine, `REQ-BLD-01..04`) ;
+  - Bouton opt-in **`Vue Live` / `Live View`** + sélecteur de **Date Historique** appliquant à chaque maquette sa propre limite pluie-neige, ses particules 3D neige/pluie différenciées par altitude et sa fiche météo compacte (`REQ-LIVE-01..05`).
 
 #### 4.8. Raccourcis clavier (Table 3D)
 | Touche | Action |
@@ -336,6 +344,9 @@ Offrir une exploration détaillée d'un seul massif en 3D, jusqu'au niveau indiv
   - **Double affichage ERA5-Land (`REQ-STD-07`)** : deux colonnes visuelles claires — *Mesure brute ERA5-Land* (avec altitude de la maille `era5_grid_elevation_m` et écart `elevation_bias_m`) et *Estimation ajustée à P50* (badge `Estimé`). Si `vertical_drop_m > 1000 m`, affiche le mini-tableau des 3 points de sondage (`Bas P10` / `Médian P50` / `Sommet P90`).
   - Encart neige de culture (`%` de km équipés).
 - **Naviguer dans la hiérarchie** : si le domaine est un `LinkedArea` (ex. *Les 3 Vallées*), affiche des liens rapides vers ses `SubResort` (*Val Thorens*, *Méribel*, *Courchevel*…) ; s'il est un `SubResort`, affiche le lien vers son domaine relié parent.
+- **Extensions v1.2 en Exploration Solo** *(détail normatif dans [07-buildings-geocoding-moods-and-live-weather.md](07-buildings-geocoding-moods-and-live-weather.md))* :
+  - **Recherche Adresse / Hôtel / Chalet** (Photon + repli Nominatim, sans clé API, non commercial) posant une balise 3D animée sur `heightmap.bin`, centrant la caméra, auto-activant `Bâtiments 3D` et ouvrant la **Carte d'Orientation Spatiale** (altitude exacte, piste la plus proche + badge `Ski-in / Ski-out` si `< 100 m`, gare de remontée la plus proche, position par rapport à la limite pluie-neige, `REQ-GEO-01..04`) ;
+  - **5 Ambiances Atmosphériques**, **`Bâtiments 3D`** et **`Vue Live` / Date Historique** identiques à `/compare-3d` (`REQ-BLD-04`, `REQ-MOOD-02`, `REQ-LIVE-01..04`).
 
 ---
 
@@ -386,7 +397,7 @@ Garantir une transparence totale sur les algorithmes Snowline, permettre l'inspe
      - Indicateurs qualité de données : `%` couverture polygones OSM, nombre de pistes réorientées (`was_reversed_during_norm`), écart médian MNT (`dem_reconciliation_median_delta_m`), altitude maille ERA5 (`era5_grid_elevation_m`), sources exactes et horodatages ;
      - Accordéon secondaire replié par défaut : **"Données déclaratives externes (Wikidata / tiers — informatif uniquement)"** affichant d'éventuelles valeurs déclarées et leur écart aux mesures Snowline, sans aucun impact sur les classements.
 3. **Onglet 3 — Sources, Licences & Connexion IA (MCP)** :
-   - Tableau de couverture & fraîcheur des sources (alimenté par `sources_status` dans `catalog.json` ou `/api/sources`) : OpenSkiData, AWS Terrarium DEM, Open-Meteo ERA5-Land, Wikidata — date snapshot, nb d'entités, couverture `%`, licence et texte d'attribution ;
+   - Tableau de couverture & fraîcheur des sources (alimenté par `sources_status` dans `catalog.json` ou `/api/sources`) : OpenSkiData, AWS Terrarium DEM, Open-Meteo ERA5-Land, Wikidata — date snapshot, nb d'entités, couverture `%`, licence et texte d'attribution, incluant les services contextuels v1.2 (OpenStreetMap Overpass / Photon / Nominatim `ODbL 1.0` et Open-Meteo Forecast & Archive `CC BY 4.0`) ;
    - Indicateur de mode d'exécution (`Mode Statique` vs `Serveur Local snowline serve`) ;
    - **Carte "Connecter à votre assistant IA (MCP)"** : snippet JSON de configuration `snowline mcp --transport stdio` prêt à copier + liste des 8 outils MCP disponibles.
 

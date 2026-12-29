@@ -123,6 +123,8 @@ fn make_catalog_entry(
         snowfall_mean_cm_adjusted: snow_days.map(|d| d * 3.0),
         era5_grid_elevation_m: Some(1800.0),
         hypsometry_bins: vec![],
+        centroid_lat: ORIGIN_LAT,
+        centroid_lon: ORIGIN_LON,
     }
 }
 
@@ -1065,4 +1067,40 @@ fn req_e2e_compute_domain_metrics_handles_uphill_run_and_all_standards() {
     assert!(out.metrics.surface.groomed_surface_3d_ha > 1.5);
     assert!(out.metrics.linear.effective_linear_3d_m > 700.0);
     assert!(!out.metrics.hypsometry_bins.is_empty());
+}
+
+#[test]
+fn req_geo_00_catalog_entry_centroid_serde_and_backcompat() {
+    let mut entry = make_catalog_entry(
+        "les-trois-vallees-fr",
+        1867.7,
+        753.6,
+        1524.9,
+        2186.5,
+        Some(167.0),
+        Some(96_000_000.0),
+    );
+    entry.centroid_lat = 45.351_234_567;
+    entry.centroid_lon = 6.581_234_567;
+
+    let json_val = serde_json::to_value(&entry).expect("serialize CatalogEntry");
+    assert_eq!(json_val["centroid_lat"].as_f64(), Some(45.351_234_567));
+    assert_eq!(json_val["centroid_lon"].as_f64(), Some(6.581_234_567));
+
+    let roundtrip: CatalogEntry =
+        serde_json::from_value(json_val.clone()).expect("deserialize CatalogEntry");
+    assert!((roundtrip.centroid_lat - entry.centroid_lat).abs() < 1e-12);
+    assert!((roundtrip.centroid_lon - entry.centroid_lon).abs() < 1e-12);
+
+    // Pre-v1.2 catalog.json entry without centroid_lat / centroid_lon must deserialize cleanly via #[serde(default)].
+    let mut legacy_val = json_val;
+    let obj = legacy_val.as_object_mut().expect("JSON object");
+    obj.remove("centroid_lat");
+    obj.remove("centroid_lon");
+
+    let legacy: CatalogEntry =
+        serde_json::from_value(legacy_val).expect("deserialize legacy CatalogEntry");
+    assert!(legacy.centroid_lat.abs() < 1e-12);
+    assert!(legacy.centroid_lon.abs() < 1e-12);
+    assert_eq!(legacy.slug, "les-trois-vallees-fr");
 }

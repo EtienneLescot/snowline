@@ -188,9 +188,14 @@ impl SnowlineDb {
     }
 
     /// Lists all alpine-comparable catalog entries merged with any enriched snow climatology.
+    /// Backfills `centroid_lat`/`centroid_lon` from `domains.domain_json` for pre-v1.2 rows (`REQ-GEO-00`).
     pub fn list_catalog_entries(&self) -> Result<Vec<CatalogEntry>, NormalizeError> {
         let mut stmt = self.conn.prepare(
-            "SELECT d.catalog_entry_json, s.snow_json
+            "SELECT
+                 d.catalog_entry_json,
+                 s.snow_json,
+                 json_extract(d.domain_json, '$.centroid.lat'),
+                 json_extract(d.domain_json, '$.centroid.lon')
              FROM domains d
              LEFT JOIN snow_climatology s ON s.domain_id = d.id
              WHERE d.is_alpine_comparable = 1
@@ -198,13 +203,27 @@ impl SnowlineDb {
         )?;
         let rows = stmt
             .query_map([], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Option<String>>(1)?,
+                    r.get::<_, Option<f64>>(2)?,
+                    r.get::<_, Option<f64>>(3)?,
+                ))
             })?
             .collect::<Result<Vec<_>, _>>()?;
 
         let mut out = Vec::with_capacity(rows.len());
-        for (cat_json, snow_json) in rows {
+        for (cat_json, snow_json, dom_lat, dom_lon) in rows {
             let mut entry: CatalogEntry = serde_json::from_str(&cat_json)?;
+            if entry.centroid_lat.abs() <= 1e-12
+                && entry.centroid_lon.abs() <= 1e-12
+                && let (Some(lat), Some(lon)) = (dom_lat, dom_lon)
+                && lat.is_finite()
+                && lon.is_finite()
+            {
+                entry.centroid_lat = lat;
+                entry.centroid_lon = lon;
+            }
             if let Some(sj) = snow_json
                 && let Ok(snow) = serde_json::from_str::<SnowClimatology>(&sj)
             {

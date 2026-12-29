@@ -18,18 +18,15 @@ use crate::{
 
 pub const DEFAULT_GRID_SIZE: u32 = 257;
 
-/// Builds and atomically writes `packs/<slug>/{manifest.json, heightmap.bin, vectors.json}` (`REQ-3D-02`).
-pub async fn build_domain_3d_pack(
-    domain: &SkiDomain,
-    metrics: &ComputedDomainMetrics,
+/// Computes the re-centered ENU projector and padded terrain block dimensions
+/// `(centered_proj, width_x_m, depth_z_m)` covering all runs and lifts (`REQ-3D-02`, `REQ-GEO-00`).
+#[must_use]
+pub fn compute_centered_projector(
+    centroid: GeoPoint,
     runs: &[SkiRun],
     lifts: &[SkiLift],
-    dem: &TerrariumDemClient,
-    packs_root: &Path,
-) -> Result<(PathBuf, Domain3DPackManifest), ExportError> {
-    let center_lon = domain.centroid.lon;
-    let center_lat = domain.centroid.lat;
-    let projector = EnuProjector::new(center_lon, center_lat);
+) -> (EnuProjector, f64, f64) {
+    let projector = EnuProjector::new(centroid.lon, centroid.lat);
 
     // Compute exact ENU extent covering all runs and lifts.
     let mut min_x = f64::INFINITY;
@@ -74,6 +71,22 @@ pub async fn build_domain_3d_pack(
     let margin_z = (raw_d * 0.15).max(500.0);
     let width_x_m = raw_w + 2.0 * margin_x;
     let depth_z_m = raw_d + 2.0 * margin_z;
+
+    (centered_proj, width_x_m, depth_z_m)
+}
+
+/// Builds and atomically writes `packs/<slug>/{manifest.json, heightmap.bin, vectors.json}` (`REQ-3D-02`).
+pub async fn build_domain_3d_pack(
+    domain: &SkiDomain,
+    metrics: &ComputedDomainMetrics,
+    runs: &[SkiRun],
+    lifts: &[SkiLift],
+    dem: &TerrariumDemClient,
+    packs_root: &Path,
+) -> Result<(PathBuf, Domain3DPackManifest), ExportError> {
+    let projector = EnuProjector::new(domain.centroid.lon, domain.centroid.lat);
+    let (centered_proj, width_x_m, depth_z_m) =
+        compute_centered_projector(domain.centroid, runs, lifts);
 
     let grid_x = DEFAULT_GRID_SIZE;
     let grid_z = DEFAULT_GRID_SIZE;
@@ -220,6 +233,8 @@ pub async fn build_domain_3d_pack(
         name: domain.name.clone(),
         primary_country_iso2: domain.primary_country_iso2.clone(),
         countries: domain.countries.clone(),
+        origin_lat: centered_proj.origin_lat_deg(),
+        origin_lon: centered_proj.origin_lon_deg(),
         bounds_m: BoundsMeters {
             width_x_m,
             depth_z_m,

@@ -434,6 +434,36 @@
     flex-shrink: 0;
   }
 
+  /* Compact horizontally scrollable Live / Historical Date Bar on <= 900px */
+  .live-date-bar {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    padding: 5px 10px;
+    gap: 6px;
+  }
+
+  .live-date-bar::-webkit-scrollbar {
+    display: none;
+  }
+
+  .live-date-presets {
+    flex-wrap: nowrap;
+    flex-shrink: 0;
+  }
+
+  .live-date-input {
+    flex-shrink: 0;
+    min-height: 32px;
+  }
+
+  .live-date-meta {
+    flex-shrink: 0;
+    white-space: nowrap;
+  }
+
   /* --- Versus (`<= 900px`) 1-Column Stacking --- */
   .vs-two-col,
   .vs-bars-grid,
@@ -1101,10 +1131,29 @@
     padding: 2px 6px;
     font-size: 10.5px;
     gap: 4px;
+    max-width: calc(100vw - 12px);
   }
 
   .dl-name {
     max-width: 80px;
+  }
+
+  .diorama-label.has-wx {
+    padding: 2px 5px;
+    gap: 3px;
+  }
+
+  .diorama-label.has-wx .dl-name {
+    max-width: 70px;
+  }
+
+  .diorama-label.has-wx .dl-stat {
+    display: none;
+  }
+
+  .diorama-label.has-wx .dl-wx {
+    padding: 1px 4px;
+    font-size: 9.5px;
   }
 
   .dl-btn {
@@ -1208,6 +1257,27 @@
     left: 10px;
     right: 10px;
     text-align: center;
+  }
+
+  /* v1.2 Phone refinements (`390×844` zero horizontal overflow) */
+  .hud-mood-select {
+    max-width: 156px;
+  }
+
+  .geo-search-input {
+    font-size: 16px; /* Prevents iOS Safari zoom on input focus */
+  }
+
+  .live-date-meta .live-attr-text {
+    display: none;
+  }
+
+  .exp-pin-banner {
+    top: 8px;
+    left: 8px;
+    max-width: calc(100% - 16px);
+    padding: 4px 8px;
+    font-size: 11px;
   }
 }
 

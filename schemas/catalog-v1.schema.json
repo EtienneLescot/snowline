@@ -24,6 +24,18 @@
           "type": "number",
           "format": "double"
         },
+        "centroid_lat": {
+          "description": "Canonical domain centroid WGS84 latitude in decimal degrees (`REQ-GEO-00`).",
+          "type": "number",
+          "format": "double",
+          "default": 0.0
+        },
+        "centroid_lon": {
+          "description": "Canonical domain centroid WGS84 longitude in decimal degrees (`REQ-GEO-00`).",
+          "type": "number",
+          "format": "double",
+          "default": 0.0
+        },
         "child_domain_ids": {
           "type": "array",
           "items": {

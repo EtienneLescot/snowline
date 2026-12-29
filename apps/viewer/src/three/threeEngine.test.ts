@@ -1,0 +1,454 @@
+import * as THREE from 'three';
+import { describe, expect, it } from 'vitest';
+import type {
+  AtmosphereMood,
+  BuildingFootprint3D,
+  LiveWeatherSnapshot,
+  Loaded3DPack,
+  PinMarker3D,
+} from '../types';
+import { buildMergedBuildingsGeometry, createBuildingsLayer } from './buildingsMesh';
+import { buildDiorama, WORLD_SCALE } from './dioramaBuilder';
+import { createPinBeaconSystem } from './pinBeacon';
+import {
+  atmosphereMoodToInt,
+  createAlpineTerrainMaterial,
+  getMoodScenePalette,
+  syncTerrainMaterialMood,
+} from './terrainShader';
+import { createWeatherParticlesSystem } from './weatherParticles';
+
+function makeSyntheticPack(): Loaded3DPack {
+  const gridX = 9;
+  const gridZ = 9;
+  const widthXM = 1600;
+  const depthZM = 1600;
+  const elevations = new Float32Array(gridX * gridZ);
+  // Sloped alpine terrain rising from South (z = +800 -> 1500m) to North (z = -800 -> 2300m)
+  for (let iz = 0; iz < gridZ; iz++) {
+    const fracNorth = 1 - iz / (gridZ - 1); // iz=0 is North (-depth/2)
+    for (let ix = 0; ix < gridX; ix++) {
+      elevations[iz * gridX + ix] = 1500 + fracNorth * 800 + (ix - 4) * 5;
+    }
+  }
+  return {
+    manifest: {
+      schema_version: 'domain3dpack-v1',
+      domain_id: 'test-resort',
+      slug: 'test-resort',
+      name: 'Test Alpine Resort',
+      primary_country_iso2: 'FR',
+      countries: ['FR'],
+      origin_lat: 45.33,
+      origin_lon: 6.58,
+      bounds_m: {
+        width_x_m: widthXM,
+        depth_z_m: depthZM,
+        terrain_min_y_m: 1480,
+        terrain_max_y_m: 2320,
+        skiable_min_y_m: 1550,
+        skiable_max_y_m: 2280,
+      },
+      recommended_bearing_deg: 30,
+      heightmap: {
+        file: 'heightmap.bin',
+        grid_x: gridX,
+        grid_z: gridZ,
+        encoding: 'uint16_le',
+        min_elev_m: 1480,
+        max_elev_m: 2320,
+        dem_source: 'test',
+      },
+      dem_reconciliation_median_delta_m: 0,
+      metrics: {} as Loaded3DPack['manifest']['metrics'],
+      attributions: [],
+    },
+    elevations,
+    vectors: {
+      schema_version: 'domain3dpack-v1',
+      runs: [
+        {
+          id: 'r1',
+          name: 'Black Wall',
+          ref_code: 'B1',
+          difficulty_raw: 'advanced',
+          difficulty_normalized: 't4_advanced',
+          grooming: 'classic',
+          snowmaking: true,
+          is_catwalk_suspect: false,
+          overlap_factor: 1.0,
+          length_3d_m: 1200,
+          effective_length_3d_m: 1200,
+          vertical_drop_m: 500,
+          slope_mean_deg: 24,
+          slope_p90_deg: 32,
+          slope_max_50m_deg: 38,
+          aspect_deg: 0,
+          points: [0, 2200, -400, 0, 1700, 400],
+        },
+        {
+          id: 'r2',
+          name: 'Blue Cruiser',
+          ref_code: 'BL2',
+          difficulty_raw: 'easy',
+          difficulty_normalized: 't2_easy',
+          grooming: 'classic',
+          snowmaking: false,
+          is_catwalk_suspect: false,
+          overlap_factor: 1.0,
+          length_3d_m: 900,
+          effective_length_3d_m: 900,
+          vertical_drop_m: 250,
+          slope_mean_deg: 14,
+          slope_p90_deg: 18,
+          slope_max_50m_deg: 22,
+          aspect_deg: 10,
+          points: [100, 1950, -100, 100, 1700, 300],
+        },
+      ],
+      lifts: [
+        {
+          id: 'l1',
+          name: 'Gondola Express',
+          lift_type: 'gondola',
+          detachable: true,
+          capacity_pph: 2800,
+          vertical_rise_m: 550,
+          length_3d_m: 1100,
+          points: [-50, 1650, 400, -50, 2200, -400],
+        },
+      ],
+      longest_vertical_chain: {
+        drop_m: 500,
+        start_elev_m: 2200,
+        end_elev_m: 1700,
+        run_ids: ['r1'],
+        points: [0, 2200, -400, 0, 1700, 400],
+      },
+    },
+  };
+}
+
+function makeWeather(overrides: Partial<LiveWeatherSnapshot> = {}): LiveWeatherSnapshot {
+  const base = {
+    slug: 'test-resort',
+    mode: 'live' as const,
+    dateIso: null,
+    observedAtIso: '2026-01-15T12:00',
+    fetchedAtMs: Date.now(),
+    lat: 45.33,
+    lon: 6.58,
+    gridElevM: 1800,
+    p50ElevM: 1900,
+    tempGridC: -1.5,
+    tempP50C: -2.15,
+    freezingLevelM: 2100,
+    freezingLevelSource: 'model' as const,
+    rainSnowLineM: 1850,
+    wmoCode: 73,
+    condition: 'snow' as const,
+    precipMmH: 2.0,
+    rainMmH: 0.0,
+    snowfallCmH: 1.8,
+    precipIntensity: 0.65,
+    cloudCoverPct: 85,
+    windSpeedKmh: 22,
+    snowDepthCm: 110,
+    freshSnow24hCm: 12,
+    freshSnow72hCm: 28,
+    isDay: true,
+    dailySnowfallSumCm: 18,
+    dailyRainSumMm: 0,
+    fromCache: false,
+    ...overrides,
+  };
+  return base as LiveWeatherSnapshot;
+}
+
+describe('terrainShader & atmosphere moods (REQ-MOOD-01..03)', () => {
+  const allMoods: AtmosphereMood[] = [
+    'carto_alpine',
+    'bluebird_snow',
+    'alpenglow',
+    'storm_powder',
+    'night_ski',
+  ];
+
+  it('returns distinct cohesive palettes for all 5 moods across dark & light themes', () => {
+    for (const mood of allMoods) {
+      for (const light of [false, true]) {
+        const pal = getMoodScenePalette(mood, light);
+        expect(pal.sunPos).toHaveLength(3);
+        expect(pal.sunIntensity).toBeGreaterThan(0);
+        expect(pal.ambientIntensity).toBeGreaterThan(0);
+        expect(pal.fogDensity).toBeGreaterThanOrEqual(0);
+      }
+    }
+    expect(getMoodScenePalette('carto_alpine', false).fogDensity).toBe(0);
+    expect(getMoodScenePalette('storm_powder', false).fogDensity).toBeGreaterThan(0.001);
+    expect(getMoodScenePalette('night_ski', false).backgroundHex).toBe(0x050a18);
+  });
+
+  it('creates terrain material with exag/mood/fog uniforms and syncs moods cleanly', () => {
+    const mat = createAlpineTerrainMaterial({
+      minElevM: 1480,
+      maxElevM: 2320,
+      terrainMode: 0,
+      mood: 'bluebird_snow',
+      lightTheme: false,
+      exag: 1.6,
+      snowlineEnabled: true,
+      snowlineM: 1850,
+    });
+    expect(mat.uniforms.uMood.value).toBe(atmosphereMoodToInt('bluebird_snow'));
+    expect(mat.uniforms.uExag.value).toBe(1.6);
+    expect(mat.uniforms.uFogDensity.value).toBeGreaterThan(0);
+
+    syncTerrainMaterialMood(mat, 'alpenglow', false);
+    expect(mat.uniforms.uMood.value).toBe(atmosphereMoodToInt('alpenglow'));
+    expect((mat.uniforms.uFogColor.value as THREE.Color).getHex()).toBe(
+      getMoodScenePalette('alpenglow', false).fogHex,
+    );
+    mat.dispose();
+  });
+});
+
+describe('buildingsMesh (REQ-BLD-02..03)', () => {
+  it('merges pitched & flat footprints into ONE single-draw-call BufferGeometry with -2 m foundation skirt', () => {
+    const pack = makeSyntheticPack();
+    const footprints: BuildingFootprint3D[] = [
+      {
+        id: 'way/1',
+        // Rectangular chalet on sloped ground around (0, 0) where terrain elev = 1900 m
+        polygon: [
+          [-10, -6],
+          [10, -6],
+          [10, 6],
+          [-10, 6],
+        ],
+        centroidXM: 0,
+        centroidZM: 0,
+        heightM: 8.5,
+        roofStyle: 'pitched',
+        buildingType: 'chalet',
+        areaSqM: 240,
+        hash: 0.25,
+      },
+      {
+        id: 'way/2',
+        // Large flat-roofed hotel
+        polygon: [
+          [40, 20],
+          [75, 20],
+          [75, 45],
+          [55, 45],
+          [55, 35],
+          [40, 35],
+        ],
+        centroidXM: 57,
+        centroidZM: 30,
+        heightM: 14.0,
+        roofStyle: 'flat',
+        buildingType: 'hotel',
+        areaSqM: 700,
+        hash: 0.72,
+      },
+    ];
+
+    const { geometry, count } = buildMergedBuildingsGeometry(footprints, pack);
+    expect(count).toBe(2);
+
+    const pos = geometry.attributes.position as THREE.BufferAttribute;
+    const norm = geometry.attributes.normal as THREE.BufferAttribute;
+    const anchors = geometry.attributes.aElevAnchor as THREE.BufferAttribute;
+    const data = geometry.attributes.aBuildingData as THREE.BufferAttribute;
+    expect(pos.count).toBeGreaterThan(30);
+
+    // Every roof vertex must have upward-facing normal (+Y > 0)
+    let roofVerts = 0;
+    let wallBaseVerts = 0;
+    let minAnchorElev = Infinity;
+    for (let i = 0; i < pos.count; i++) {
+      const isRoof = data.getX(i);
+      const anchorM = anchors.getX(i);
+      const archOffsetM = anchors.getY(i);
+      if (isRoof > 0.5) {
+        roofVerts++;
+        expect(norm.getY(i)).toBeGreaterThan(0);
+      } else if (archOffsetM === 0) {
+        wallBaseVerts++;
+        if (anchorM < minAnchorElev) minAnchorElev = anchorM;
+      }
+    }
+    expect(roofVerts).toBeGreaterThan(0);
+    expect(wallBaseVerts).toBeGreaterThan(0);
+    // For building 2 at z=45 (South), terrain drops ~22.5 m below 1900 -> yMin ~ 1877.5; skirt is -2 m below yMin
+    expect(minAnchorElev).toBeLessThan(1885);
+
+    const layer = createBuildingsLayer(footprints, pack, {
+      exag: 1.0,
+      mood: 'carto_alpine',
+      lightTheme: false,
+      snowlineEnabled: false,
+      snowlineM: 2000,
+    });
+    expect(layer.mesh).toBeInstanceOf(THREE.Mesh);
+    expect(layer.buildingCount).toBe(2);
+    const mat = layer.mesh.material as THREE.ShaderMaterial;
+    expect(mat.uniforms.uEmissiveStrength.value).toBe(0);
+
+    layer.updateMood('alpenglow', false);
+    expect(mat.uniforms.uEmissiveStrength.value).toBeCloseTo(0.55);
+
+    layer.updateMood('night_ski', false);
+    expect(mat.uniforms.uEmissiveStrength.value).toBeCloseTo(0.95);
+
+    layer.updateExag(2.0);
+    expect(mat.uniforms.uExag.value).toBe(2.0);
+
+    layer.dispose();
+    geometry.dispose();
+  });
+});
+
+describe('weatherParticles (REQ-LIVE-04)', () => {
+  it('hides on clear weather, shows mist on fog, splits snow above & rain below rainSnowLineM', () => {
+    const wx = createWeatherParticlesSystem({
+      widthWorld: 16,
+      depthWorld: 16,
+      terrainMinYM: 1480,
+      terrainMaxYM: 2320,
+      exag: 1.2,
+    });
+
+    wx.setWeather(makeWeather({ condition: 'clear', precipIntensity: 0, snowfallCmH: 0, rainMmH: 0 }), 1.2);
+    expect(wx.group.visible).toBe(false);
+
+    wx.setWeather(makeWeather({ condition: 'fog', precipIntensity: 0, snowfallCmH: 0, rainMmH: 0 }), 1.2);
+    expect(wx.group.visible).toBe(true);
+    const mistMesh = wx.group.children.find((c) => c instanceof THREE.Mesh)!;
+    expect(mistMesh.visible).toBe(true);
+
+    // Mixed elevation mountain (1480..2320 m) with rainSnowLineM = 1850 m -> BOTH snow above & rain below!
+    wx.setWeather(makeWeather({ condition: 'rain', rainMmH: 3.5, precipIntensity: 0.7, rainSnowLineM: 1850 }), 1.5);
+    const snowPts = wx.group.children.find((c) => c instanceof THREE.Points) as THREE.Points;
+    const rainLines = wx.group.children.find((c) => c instanceof THREE.LineSegments) as THREE.LineSegments;
+    expect(snowPts.visible).toBe(true);
+    expect(rainLines.visible).toBe(true);
+    expect(snowPts.geometry.drawRange.count).toBeGreaterThanOrEqual(300);
+    expect(rainLines.geometry.drawRange.count).toBeGreaterThanOrEqual(300);
+    const snowMat = snowPts.material as THREE.ShaderMaterial;
+    const rainMat = rainLines.material as THREE.ShaderMaterial;
+    expect(snowMat.uniforms.uSnowBotM.value).toBe(1850);
+    expect(rainMat.uniforms.uRainTopM.value).toBe(1850);
+    expect(snowMat.uniforms.uExag.value).toBe(1.5);
+
+    wx.update(0.016);
+    expect(snowMat.uniforms.uTime.value).toBeCloseTo(0.016);
+
+    wx.setWeather(null, 1.5);
+    expect(wx.group.visible).toBe(false);
+    wx.dispose();
+  });
+});
+
+describe('pinBeacon (REQ-GEO-02) & BuiltDiorama integration', () => {
+  it('mounts buildings, weather, pin, and local snowline inside contentGroup and adapts black run contrast', () => {
+    const pack = makeSyntheticPack();
+    const diorama = buildDiorama(pack, '#38bdf8', {
+      exag: 1.0,
+      floorYWorld: 14.0,
+      colorBy: 'difficulty',
+      terrainMode: 'alpine_topo',
+      mood: 'carto_alpine',
+      lightTheme: false,
+      snowlineEnabled: false,
+      snowlineM: 2000,
+    });
+
+    // Black run r1 on dark carto_alpine should be crisp silver-white (> 0.8)
+    const runCol = diorama.runsLines.geometry.attributes.color as THREE.BufferAttribute;
+    expect(runCol.getX(0)).toBeGreaterThan(0.8);
+
+    // Switching to bright bluebird_snow flips black runs to crisp obsidian slate (< 0.15)
+    diorama.setMood('bluebird_snow', false);
+    expect(runCol.getX(0)).toBeLessThan(0.15);
+
+    // Switching to night_ski gives black runs bright glowing contrast (> 0.9)
+    diorama.setMood('night_ski', false);
+    expect(runCol.getX(0)).toBeGreaterThan(0.9);
+
+    // Independent per-diorama snowline for Vue Live
+    diorama.setSnowline(true, 1900, true);
+    expect(diorama.localSnowPlane.visible).toBe(true);
+    expect(diorama.localSnowPlane.position.y).toBeCloseTo(1900 * WORLD_SCALE);
+
+    // Pin beacon rotates accurately with contentGroup
+    diorama.contentGroup.rotation.y = Math.PI / 2;
+    const pin: PinMarker3D = {
+      name: 'Hôtel des Neiges',
+      xM: 100,
+      zM: 0,
+      groundElevM: 1900,
+      lat: 45.33,
+      lon: 6.581,
+    };
+    diorama.setPin(pin, {
+      pointXM: 120,
+      pointZM: 15,
+      pointGroundElevM: 1905,
+      isSkiInSkiOut: true,
+    });
+    const worldPos = diorama.getPinWorldPosition(new THREE.Vector3());
+    expect(worldPos).not.toBeNull();
+    // Rotating (1, 19, 0) by +90 deg around Y maps to (0, 19, -1)
+    expect(worldPos!.x).toBeCloseTo(0, 4);
+    expect(worldPos!.z).toBeCloseTo(-1, 4);
+
+    // Buildings & weather inside contentGroup + tickEffects & exag sync
+    diorama.setBuildings([
+      {
+        id: 'way/99',
+        polygon: [
+          [-5, -5],
+          [5, -5],
+          [5, 5],
+          [-5, 5],
+        ],
+        centroidXM: 0,
+        centroidZM: 0,
+        heightM: 7.5,
+        roofStyle: 'pitched',
+        buildingType: 'chalet',
+        areaSqM: 100,
+        hash: 0.5,
+      },
+    ]);
+    expect(diorama.getBuildingCount()).toBe(1);
+    diorama.setWeather(makeWeather());
+    diorama.updateVerticalExaggeration(1.8, 14.0 * 1.8);
+    expect(diorama.terrainMat.uniforms.uExag.value).toBe(1.8);
+    expect(diorama.localSnowPlane.position.y).toBeCloseTo(1900 * WORLD_SCALE * 1.8);
+
+    diorama.tickEffects(0.016, 1.25);
+    diorama.dispose();
+  });
+
+  it('pinBeacon clears cleanly when setPin(null) is called', () => {
+    const beacon = createPinBeaconSystem(1.0);
+    beacon.setPin({
+      name: 'Chalet Blanc',
+      xM: 10,
+      zM: 20,
+      groundElevM: 1800,
+      lat: 45.33,
+      lon: 6.58,
+    });
+    expect(beacon.group.visible).toBe(true);
+    beacon.update(2.0);
+    beacon.setPin(null);
+    expect(beacon.group.visible).toBe(false);
+    expect(beacon.getPinWorldPosition(new THREE.Vector3())).toBeNull();
+    beacon.dispose();
+  });
+});

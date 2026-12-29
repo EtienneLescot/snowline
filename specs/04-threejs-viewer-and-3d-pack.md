@@ -1,8 +1,8 @@
 # 04 — Format `Domain3DPack v1` & Viewer Three.js 1:1
 
-**Statut** : Validé v1.1 (post-Clarify)  
-**Version du contrat 3D** : `domain3dpack-v1`  
-**Dépendances** : [00-constitution.md](00-constitution.md), [01-data-model-and-standards.md](01-data-model-and-standards.md), [06-functional-screens-and-ux.md](06-functional-screens-and-ux.md)
+**Statut** : Validé v1.2  
+**Version du contrat 3D** : `domain3dpack-v1` (extension additive v1.2 `origin_lat`/`origin_lon`)  
+**Dépendances** : [00-constitution.md](00-constitution.md), [01-data-model-and-standards.md](01-data-model-and-standards.md), [06-functional-screens-and-ux.md](06-functional-screens-and-ux.md), [07-buildings-geocoding-moods-and-live-weather.md](07-buildings-geocoding-moods-and-live-weather.md)
 
 ---
 
@@ -44,6 +44,8 @@ Chaque domaine est exporté dans son propre repère **East-North-Up (ENU) en mè
   "name": "Les 3 Vallées",
   "primary_country_iso2": "FR",
   "countries": ["FR"],
+  "origin_lat": 45.324812,
+  "origin_lon": 6.578421,
   "bounds_m": {
     "width_x_m": 24800.0,
     "depth_z_m": 21400.0,
@@ -66,6 +68,8 @@ Chaque domaine est exporté dans son propre repère **East-North-Up (ENU) en mè
   "attributions": ["© OpenStreetMap contributors (ODbL)", "OpenSkiData / Skimap.org", "AWS Open Data Terrarium DEM", "Open-Meteo ERA5-Land"]
 }
 ```
+
+> **Extension géoréférencement v1.2 (`REQ-GEO-00`)** : `origin_lat` et `origin_lon` (additifs et rétrocompatibles via `#[serde(default)]`) consignent l'origine WGS84 exacte du repère ENU centré `centered_proj` (et `centroid_lat`/`centroid_lon` sont ajoutés en parallèle à `CatalogEntry`). Le contrat mathématique partagé WGS84 ↔ ENU (précision `< 0.5 m` sur 35 km) est normé dans [07-buildings-geocoding-moods-and-live-weather.md](07-buildings-geocoding-moods-and-live-weather.md).
 
 ### 2.3. Décodage du `heightmap.bin`
 Pour chaque échantillon `u16` ($v \in [0, 65535]$), l'altitude réelle en mètres est :
@@ -121,7 +125,8 @@ Résumé des 5 écrans :
   - Fond studio sobre (sombre ardoise profond `#0d1219` par défaut + option mode papier cartographique clair `#f4f3ee`), faisant ressortir les courbes de niveau, la neige et le codage couleur des pistes.
   - Socle biseauté propre sous chaque bloc terrain (jupes latérales fermées jusqu'à la base de la maquette, donnant un vrai rendu "bloc sculpté" plutôt qu'une nappe flottante).
   - Typographie géométrique ultra-lisible pour les chiffres (`tabular-nums` systématique sur toutes les cotes, altitudes, pourcentages et ratios).
-- **Deep-linking URL** : tout état de comparaison (`mode`, `domains`, `align`, `exag`, `snowline`, `colorBy`, `weights`) est sérialisé dans les query params afin que le serveur MCP ou un utilisateur puisse partager une vue exacte.
+- **Deep-linking URL** : tout état de comparaison (`mode`, `domains`, `align`, `exag`, `snowline`, `colorBy`, `weights`, ainsi que les paramètres v1.2 `mood`, `buildings`, `live`, `liveDate`) est sérialisé dans les query params afin que le serveur MCP ou un utilisateur puisse partager une vue exacte.
+- **Extensions immersives v1.2** : les textures procédurales GLSL (neige FBM, roche `> 36°–40°`, ceinture forestière) et 5 ambiances atmosphériques (`REQ-MOOD-01..03`), les bâtiments 3D villages en 1 *draw call* (`REQ-BLD-01..04`), la balise géocodée adresse/hôtel (`REQ-GEO-01..04`) et les particules météo 3D neige/pluie par maquette (`REQ-LIVE-01..05`) sont spécifiés dans [07-buildings-geocoding-moods-and-live-weather.md](07-buildings-geocoding-moods-and-live-weather.md).
 
 ---
 

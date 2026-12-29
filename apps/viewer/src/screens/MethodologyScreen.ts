@@ -122,6 +122,17 @@ export class MethodologyScreen {
               <li>Affichage systématique de l'<strong>altitude de la maille ERA5</strong> et du biais topographique, accompagné d'une estimation ajustée à l'altitude <code>P50</code> (gradient <code>${lapse}</code>) et de 3 sondages <code>bas / milieu / sommet</code> si dénivelé &gt; ${fmtElevM(1000, s.units, s.lang)}.</li>
             </ul>
           </article>
+
+          <article class="vs-card">
+            <span class="badge-cert cert-measured">v1.2 · Couches 3D &amp; Live</span>
+            <h3>Bâtiments 3D, Géocodage &amp; Météo Live / Historique</h3>
+            <ul>
+              <li><strong>Géoréférencement WGS84 ↔ ENU</strong> : chaque pack 3D stocke l'origine exacte <code>(origin_lat, origin_lon)</code> du repère local ENU garantissant un co-enregistrement <code>&lt; 0,5 m</code> sur 35 km entre relief, pistes, bâtiments et repères.</li>
+              <li><strong>Bâtiments 3D OSM</strong> : empreintes <code>way["building"]</code> chargées à la demande via <strong>Overpass API</strong>, fusionnées en 1 seul <em>draw call</em> (plafond 2 500 bâtiments, jupe de fondation <code>-2 m</code>).</li>
+              <li><strong>Orientation Spatiale non commerciale</strong> : recherche d'hôtels, chalets et adresses via <strong>Photon (Komoot)</strong> + repli <strong>Nominatim</strong>, calcul exact 2D piste/remontée et qualification objective <em>Ski-in / Ski-out</em> (<code>≤ 100 m</code>).</li>
+              <li><strong>Vue Live &amp; Archive Météo</strong> : flux temps réel et historique journalier <strong>Open-Meteo</strong> (<code>isotherme 0 °C − 250 m</code> ou gradient adiabatique <code>${lapse}</code>), limite pluie-neige et particules 3D neige/pluie indépendantes par maquette. Ces couches contextuelles ne modifient jamais les classements canoniques.</li>
+            </ul>
+          </article>
         </div>
       `
         : `
@@ -163,6 +174,17 @@ export class MethodologyScreen {
             <ul>
               <li>Global <strong>ECMWF ERA5-Land</strong> reanalysis (~11 km resolution, natural snow only — excluding snowmaking) across 10 complete winter seasons (Northern &amp; Southern Hemispheres).</li>
               <li>Always reports the raw <strong>ERA5 grid elevation</strong> and elevation bias alongside a lapse-rate adjusted estimate at median elevation <code>P50</code> (<code>${lapse}</code>), plus 3 elevation probes (<code>base / mid / summit</code>) whenever vertical span exceeds ${fmtElevM(1000, s.units, s.lang)}.</li>
+            </ul>
+          </article>
+
+          <article class="vs-card">
+            <span class="badge-cert cert-measured">v1.2 · 3D &amp; Live Layers</span>
+            <h3>3D Buildings, Spatial Geocoding &amp; Live / Historical Weather</h3>
+            <ul>
+              <li><strong>Exact WGS84 ↔ ENU Georeferencing</strong>: each 3D pack records its exact <code>(origin_lat, origin_lon)</code> ENU frame midpoint, ensuring <code>&lt; 0.5 m</code> co-registration over 35 km between terrain, runs, village buildings, and address pins.</li>
+              <li><strong>OSM 3D Village Buildings</strong>: <code>way["building"]</code> footprints fetched on demand via <strong>Overpass API</strong> and merged into a single draw call (capped at 2,500 buildings, <code>-2 m</code> slope-safe foundation skirt).</li>
+              <li><strong>Non-Commercial Spatial Orientation</strong>: hotel, chalet, and street lookup via <strong>Photon (Komoot)</strong> with <strong>Nominatim</strong> fallback, computing exact 2D run/lift proximity and an objective <em>Ski-in / Ski-out</em> badge (<code>≤ 100 m</code>).</li>
+              <li><strong>Live &amp; Historical Weather View</strong>: real-time and archive weather from <strong>Open-Meteo</strong> (<code>freezing level − 250 m</code> or adiabatic lapse rate <code>${lapse}</code>), driving per-mountain rain-snow cuts and 3D snow/rain particles. Ephemeral contextual layers never alter canonical rankings.</li>
             </ul>
           </article>
         </div>
@@ -305,12 +327,33 @@ export class MethodologyScreen {
                 `,
                   )
                   .join('')}
+                <tr>
+                  <td><strong>Overpass API / OSM Buildings</strong></td>
+                  <td>${fr ? 'À la demande (cache 7 j)' : 'On-demand (7d cache)'}</td>
+                  <td>—</td>
+                  <td>ODbL 1.0</td>
+                </tr>
+                <tr>
+                  <td><strong>Photon / Komoot &amp; Nominatim</strong></td>
+                  <td>${fr ? 'Géocodage OSM live' : 'Live OSM Geocoding'}</td>
+                  <td>—</td>
+                  <td>ODbL 1.0</td>
+                </tr>
+                <tr>
+                  <td><strong>Open-Meteo Forecast &amp; Archive</strong></td>
+                  <td>${fr ? 'Live (15 min) &amp; Archive' : 'Live (15m) &amp; Archive'}</td>
+                  <td>—</td>
+                  <td>CC BY 4.0</td>
+                </tr>
               </tbody>
             </table>
             <div class="attributions-box">
               <strong>${fr ? 'Attributions obligatoires :' : 'Required attributions:'}</strong>
               <ul>
                 ${s.sources.map((r) => `<li>${r.attribution}</li>`).join('')}
+                <li><strong>Overpass API / OSM Buildings</strong> — © OpenStreetMap contributors (ODbL)</li>
+                <li><strong>Photon / Komoot &amp; Nominatim (OSM Geocoding)</strong> — © OpenStreetMap contributors (ODbL) · Photon by Komoot</li>
+                <li><strong>Open-Meteo Forecast &amp; Archive</strong> — Weather data by Open-Meteo.com (CC BY 4.0)</li>
               </ul>
             </div>
           </div>

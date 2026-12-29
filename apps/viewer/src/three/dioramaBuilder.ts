@@ -1,12 +1,32 @@
-// Sculpted 1:1 Metric 3D Diorama Builder (`REQ-3D-03`, `REQ-3D-05`, `REQ-3D-06`).
+// Sculpted 1:1 Metric 3D Diorama Builder (`REQ-3D-03`, `REQ-3D-05`, `REQ-3D-06`, SDD v1.2).
 // Strict global constant: 1 Three.js unit = 100 real meters (`WORLD_SCALE = 0.01`).
+// Invariant: terrain, skirts, runs, lifts, DAG chain, 3D buildings, weather particles,
+// geocoded pin beacon, and per-diorama live snowline plane ALL live inside `contentGroup`
+// so they rotate cleanly with `recommended_bearing_deg` and scale accurately with `exag` & `align`.
 
 import * as THREE from 'three';
 import type { PisteColorMode, TerrainRenderMode } from '../state';
-import type { Loaded3DPack, VectorRun3D } from '../types';
-import { createAlpineTerrainMaterial } from './terrainShader';
+import type {
+  AtmosphereMood,
+  BuildingFootprint3D,
+  LiveWeatherSnapshot,
+  Loaded3DPack,
+  PinMarker3D,
+  VectorRun3D,
+} from '../types';
+import { createBuildingsLayer, type BuildingsLayer } from './buildingsMesh';
+import { createPinBeaconSystem, type PinConnectorTarget } from './pinBeacon';
+import {
+  createAlpineTerrainMaterial,
+  syncTerrainMaterialMood,
+} from './terrainShader';
+import { createWeatherParticlesSystem } from './weatherParticles';
 
 export const WORLD_SCALE = 0.01; // 1 unit = 100 m strictly on X, Y, Z!
+
+export type { PinConnectorTarget } from './pinBeacon';
+export type { MoodScenePalette } from './terrainShader';
+export { getMoodScenePalette } from './terrainShader';
 
 export interface BuiltDiorama {
   slug: string;
@@ -20,6 +40,7 @@ export interface BuiltDiorama {
   runsLines: THREE.LineSegments;
   liftsLines: THREE.LineSegments;
   dagLine: THREE.Line | null;
+  localSnowPlane: THREE.Mesh;
   widthWorld: number;
   depthWorld: number;
   updateVerticalExaggeration: (exag: number, floorYWorld: number) => void;
@@ -29,8 +50,17 @@ export interface BuiltDiorama {
     lightTheme: boolean,
     snowlineEnabled: boolean,
     snowlineM: number,
+    mood?: AtmosphereMood,
   ) => void;
   setHypsometryHighlight: (minM: number | null, maxM: number | null) => void;
+  setMood: (mood: AtmosphereMood, lightTheme: boolean) => void;
+  setSnowline: (enabled: boolean, snowlineM: number, showLocalPlane?: boolean) => void;
+  setBuildings: (footprints: BuildingFootprint3D[] | null) => void;
+  getBuildingCount: () => number;
+  setWeather: (snapshot: LiveWeatherSnapshot | null) => void;
+  setPin: (pin: PinMarker3D | null, nearestRunEnu?: PinConnectorTarget | null) => void;
+  getPinWorldPosition: (out: THREE.Vector3) => THREE.Vector3 | null;
+  tickEffects: (dt: number, elapsedSec: number) => void;
   dispose: () => void;
 }
 
@@ -40,21 +70,38 @@ export function terrainModeToInt(mode: TerrainRenderMode): number {
   return 0;
 }
 
-function difficultyColor(run: VectorRun3D): [number, number, number] {
+function isBrightTerrainSurface(
+  mood: AtmosphereMood,
+  lightTheme: boolean,
+  terrainMode: TerrainRenderMode,
+): boolean {
+  if (terrainMode === 'aspect' || terrainMode === 'hypsometry') {
+    return lightTheme;
+  }
+  if (mood === 'bluebird_snow' || mood === 'storm_powder') return true;
+  if (mood === 'carto_alpine') return lightTheme;
+  return false;
+}
+
+function difficultyColor(
+  run: VectorRun3D,
+  brightSurface: boolean,
+): [number, number, number] {
   switch (run.difficulty_normalized) {
     case 't1_beginner':
-      return [0.13, 0.77, 0.37]; // Green #22c55e
+      return brightSurface ? [0.08, 0.56, 0.25] : [0.13, 0.77, 0.37]; // Crisp alpine green
     case 't2_easy':
-      return [0.23, 0.51, 0.96]; // Blue #3b82f6
+      return brightSurface ? [0.11, 0.34, 0.86] : [0.23, 0.51, 0.96]; // Crisp cobalt/azure blue
     case 't3_intermediate':
-      return [0.94, 0.27, 0.27]; // Red #ef4444
+      return brightSurface ? [0.84, 0.14, 0.16] : [0.94, 0.27, 0.27]; // Crisp vermilion red
     case 't4_advanced':
     case 't5_expert':
-      return [0.88, 0.91, 0.96]; // High-contrast crisp silver-white on dark for black runs
+      // Deep obsidian slate on bright snow/paper; crisp silver-white on dark alpine/night
+      return brightSurface ? [0.06, 0.09, 0.16] : [0.90, 0.93, 0.98];
     case 't6_extreme':
-      return [0.92, 0.70, 0.03]; // Freeride gold #eab308
+      return brightSurface ? [0.76, 0.48, 0.02] : [0.92, 0.70, 0.03]; // Freeride gold
     default:
-      return [0.58, 0.64, 0.72];
+      return brightSurface ? [0.32, 0.38, 0.46] : [0.58, 0.64, 0.72];
   }
 }
 
@@ -67,17 +114,56 @@ function slopeHeatmapColor(slopeDeg: number): [number, number, number] {
   return [0.93, 0.28, 0.60];
 }
 
-function runColorForMode(run: VectorRun3D, mode: PisteColorMode): [number, number, number] {
+function runColorForMode(
+  run: VectorRun3D,
+  mode: PisteColorMode,
+  brightSurface: boolean,
+): [number, number, number] {
   if (mode === 'slope') return slopeHeatmapColor(run.slope_p90_deg);
   if (mode === 'linear_audit') {
     if (run.is_catwalk_suspect) return [0.96, 0.62, 0.04]; // Amber catwalks
     if (run.overlap_factor < 0.85) return [0.66, 0.33, 0.97]; // Violet deduplicated overlaps
-    return [0.22, 0.78, 0.97]; // Clean 100% effective cyan
+    return brightSurface ? [0.02, 0.56, 0.82] : [0.22, 0.78, 0.97]; // Clean 100% effective cyan
   }
   if (mode === 'snowmaking') {
-    return run.snowmaking ? [0.22, 0.84, 1.0] : [0.42, 0.47, 0.54];
+    return run.snowmaking
+      ? brightSurface
+        ? [0.02, 0.58, 0.84]
+        : [0.22, 0.84, 1.0]
+      : [0.42, 0.47, 0.54];
   }
-  return difficultyColor(run);
+  return difficultyColor(run, brightSurface);
+}
+
+function skirtHexForMood(mood: AtmosphereMood, lightTheme: boolean): number {
+  switch (mood) {
+    case 'bluebird_snow':
+      return lightTheme ? 0xc5d0dc : 0x243447;
+    case 'alpenglow':
+      return 0x1e1e38;
+    case 'storm_powder':
+      return 0x2f3b4a;
+    case 'night_ski':
+      return 0x0a1224;
+    case 'carto_alpine':
+    default:
+      return lightTheme ? 0xd0d5dd : 0x161f2c;
+  }
+}
+
+function liftHexForMood(mood: AtmosphereMood, lightTheme: boolean): number {
+  switch (mood) {
+    case 'bluebird_snow':
+    case 'storm_powder':
+      return 0x334155;
+    case 'alpenglow':
+      return 0xa5b4fc;
+    case 'night_ski':
+      return 0x7dd3fc;
+    case 'carto_alpine':
+    default:
+      return lightTheme ? 0x334155 : 0x94a3b8;
+  }
 }
 
 function buildSkirtGeometry(
@@ -162,6 +248,7 @@ export function buildDiorama(
     floorYWorld: number;
     colorBy: PisteColorMode;
     terrainMode: TerrainRenderMode;
+    mood?: AtmosphereMood;
     lightTheme: boolean;
     snowlineEnabled: boolean;
     snowlineM: number;
@@ -172,6 +259,15 @@ export function buildDiorama(
   const gridZ = manifest.heightmap.grid_z;
   const widthWorld = manifest.bounds_m.width_x_m * WORLD_SCALE;
   const depthWorld = manifest.bounds_m.depth_z_m * WORLD_SCALE;
+
+  let currentExag = opts.exag;
+  let currentColorBy: PisteColorMode = opts.colorBy;
+  let currentTerrainMode: TerrainRenderMode = opts.terrainMode;
+  let currentMood: AtmosphereMood = opts.mood ?? 'carto_alpine';
+  let currentLightTheme = opts.lightTheme;
+  let currentSnowlineEnabled = opts.snowlineEnabled;
+  let currentSnowlineM = opts.snowlineM;
+  let showLocalSnowPlane = false;
 
   const root = new THREE.Group();
   root.name = `diorama:${manifest.slug}`;
@@ -186,7 +282,7 @@ export function buildDiorama(
   for (let i = 0; i < posAttr.count; i++) {
     const e = elevations[i] ?? manifest.heightmap.min_elev_m;
     elevAttr[i] = e;
-    posAttr.setY(i, e * WORLD_SCALE * opts.exag);
+    posAttr.setY(i, e * WORLD_SCALE * currentExag);
   }
   terrainGeo.setAttribute('aElevM', new THREE.BufferAttribute(elevAttr, 1));
   terrainGeo.computeVertexNormals();
@@ -194,10 +290,12 @@ export function buildDiorama(
   const terrainMat = createAlpineTerrainMaterial({
     minElevM: manifest.bounds_m.terrain_min_y_m,
     maxElevM: manifest.bounds_m.terrain_max_y_m,
-    terrainMode: terrainModeToInt(opts.terrainMode),
-    lightTheme: opts.lightTheme,
-    snowlineEnabled: opts.snowlineEnabled,
-    snowlineM: opts.snowlineM,
+    terrainMode: terrainModeToInt(currentTerrainMode),
+    mood: currentMood,
+    lightTheme: currentLightTheme,
+    exag: currentExag,
+    snowlineEnabled: currentSnowlineEnabled,
+    snowlineM: currentSnowlineM,
   });
   const terrainMesh = new THREE.Mesh(terrainGeo, terrainMat);
   contentGroup.add(terrainMesh);
@@ -209,11 +307,11 @@ export function buildDiorama(
     gridZ,
     widthWorld,
     depthWorld,
-    opts.exag,
+    currentExag,
     opts.floorYWorld,
   );
   const skirtMat = new THREE.MeshStandardMaterial({
-    color: opts.lightTheme ? 0xd0d5dd : 0x161f2c,
+    color: skirtHexForMood(currentMood, currentLightTheme),
     roughness: 0.9,
     metalness: 0.05,
   });
@@ -254,7 +352,7 @@ export function buildDiorama(
         const yM = pts[k * 3 + 1];
         const z = pts[k * 3 + 2] * WORLD_SCALE;
         runPositions[cursor * 3] = x;
-        runPositions[cursor * 3 + 1] = yM * WORLD_SCALE * opts.exag;
+        runPositions[cursor * 3 + 1] = yM * WORLD_SCALE * currentExag;
         runPositions[cursor * 3 + 2] = z;
         runElevsM[cursor] = yM;
         runSegmentRunIdx[cursor] = ri;
@@ -266,7 +364,11 @@ export function buildDiorama(
   const runsGeo = new THREE.BufferGeometry();
   runsGeo.setAttribute('position', new THREE.BufferAttribute(runPositions, 3));
   runsGeo.setAttribute('color', new THREE.BufferAttribute(runColors, 3));
-  const runsMat = new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.95 });
+  const runsMat = new THREE.LineBasicMaterial({
+    vertexColors: true,
+    transparent: true,
+    opacity: 0.95,
+  });
   const runsLines = new THREE.LineSegments(runsGeo, runsMat);
   contentGroup.add(runsLines);
 
@@ -285,7 +387,7 @@ export function buildDiorama(
     for (let i = 0; i < nPts - 1; i++) {
       for (const k of [i, i + 1]) {
         liftPositions[lCursor * 3] = pts[k * 3] * WORLD_SCALE;
-        liftPositions[lCursor * 3 + 1] = pts[k * 3 + 1] * WORLD_SCALE * opts.exag;
+        liftPositions[lCursor * 3 + 1] = pts[k * 3 + 1] * WORLD_SCALE * currentExag;
         liftPositions[lCursor * 3 + 2] = pts[k * 3 + 2] * WORLD_SCALE;
         liftElevsM[lCursor] = pts[k * 3 + 1];
         lCursor++;
@@ -295,7 +397,7 @@ export function buildDiorama(
   const liftsGeo = new THREE.BufferGeometry();
   liftsGeo.setAttribute('position', new THREE.BufferAttribute(liftPositions, 3));
   const liftsMat = new THREE.LineBasicMaterial({
-    color: opts.lightTheme ? 0x334155 : 0x94a3b8,
+    color: liftHexForMood(currentMood, currentLightTheme),
     transparent: true,
     opacity: 0.65,
   });
@@ -312,7 +414,7 @@ export function buildDiorama(
     dagElevsM = new Float32Array(n);
     for (let i = 0; i < n; i++) {
       pos[i * 3] = dagPts[i * 3] * WORLD_SCALE;
-      pos[i * 3 + 1] = (dagPts[i * 3 + 1] + 4.0) * WORLD_SCALE * opts.exag;
+      pos[i * 3 + 1] = (dagPts[i * 3 + 1] + 4.0) * WORLD_SCALE * currentExag;
       pos[i * 3 + 2] = dagPts[i * 3 + 2] * WORLD_SCALE;
       dagElevsM[i] = dagPts[i * 3 + 1] + 4.0;
     }
@@ -324,29 +426,98 @@ export function buildDiorama(
     contentGroup.add(dagLine);
   }
 
-  const updateRunColors = (mode: PisteColorMode, snowlineEnabled: boolean, snowlineM: number) => {
+  // 7. Per-Diorama Local Snowline Cutting Plane (for independent rain-snow lines in `Vue Live`)
+  const localSnowGeo = new THREE.PlaneGeometry(widthWorld + 4, depthWorld + 4);
+  localSnowGeo.rotateX(-Math.PI / 2);
+  const localSnowMat = new THREE.MeshBasicMaterial({
+    color: currentLightTheme ? 0x0284c7 : 0x38bdf8,
+    transparent: true,
+    opacity: currentLightTheme ? 0.2 : 0.16,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const localSnowPlane = new THREE.Mesh(localSnowGeo, localSnowMat);
+  localSnowPlane.position.y = currentSnowlineM * WORLD_SCALE * currentExag;
+  localSnowPlane.visible = false;
+  contentGroup.add(localSnowPlane);
+
+  // 8. SDD v1.2 Modules mounted inside `contentGroup` (strictly rotating & scaling with terrain!)
+  let buildingsLayer: BuildingsLayer | null = null;
+
+  const weatherParticles = createWeatherParticlesSystem({
+    widthWorld,
+    depthWorld,
+    terrainMinYM: manifest.bounds_m.terrain_min_y_m,
+    terrainMaxYM: manifest.bounds_m.terrain_max_y_m,
+    exag: currentExag,
+  });
+  contentGroup.add(weatherParticles.group);
+
+  const pinBeacon = createPinBeaconSystem(currentExag);
+  contentGroup.add(pinBeacon.group);
+
+  // Helper: refresh merged run vertex colors with mood-adaptive obsidian/night-glow contrast
+  const refreshRunColors = () => {
     const colAttr = runsGeo.attributes.color as THREE.BufferAttribute;
+    const brightSurface = isBrightTerrainSurface(
+      currentMood,
+      currentLightTheme,
+      currentTerrainMode,
+    );
+    const nightGlow = currentMood === 'night_ski' && currentTerrainMode === 'alpine_topo';
+
     for (let v = 0; v < totalRunSegVerts; v++) {
       const run = vectors.runs[runSegmentRunIdx[v]];
-      let [r, g, b] = runColorForMode(run, mode);
-      if (snowlineEnabled && runElevsM[v] < snowlineM) {
-        r *= 0.35;
-        g *= 0.35;
-        b *= 0.35;
+      let [r, g, b] = runColorForMode(run, currentColorBy, brightSurface);
+
+      if (nightGlow) {
+        // Gentle illuminated night-ski glow across moonlit indigo terrain (`REQ-MOOD-02`)
+        r = Math.min(1.0, r * 1.18 + 0.12);
+        g = Math.min(1.0, g * 1.18 + 0.12);
+        b = Math.min(1.0, b * 1.18 + 0.14);
+      }
+
+      if (currentSnowlineEnabled && runElevsM[v] < currentSnowlineM) {
+        const dim = brightSurface ? 0.42 : 0.35;
+        r *= dim;
+        g *= dim;
+        b *= dim;
       }
       colAttr.setXYZ(v, r, g, b);
     }
     colAttr.needsUpdate = true;
   };
-  updateRunColors(opts.colorBy, opts.snowlineEnabled, opts.snowlineM);
+  refreshRunColors();
+
+  const syncLocalSnowPlaneVisual = () => {
+    localSnowPlane.visible = currentSnowlineEnabled && showLocalSnowPlane;
+    localSnowPlane.position.y = currentSnowlineM * WORLD_SCALE * currentExag;
+    const bright = isBrightTerrainSurface(currentMood, currentLightTheme, currentTerrainMode);
+    localSnowMat.color.setHex(bright ? 0x0284c7 : 0x38bdf8);
+    localSnowMat.opacity = bright ? 0.2 : 0.16;
+  };
+
+  const updateRunColors = (
+    mode: PisteColorMode,
+    snowlineEnabled: boolean,
+    snowlineM: number,
+  ) => {
+    currentColorBy = mode;
+    currentSnowlineEnabled = snowlineEnabled;
+    currentSnowlineM = snowlineM;
+    refreshRunColors();
+  };
 
   const updateVerticalExaggeration = (exag: number, floorYWorld: number) => {
+    currentExag = exag;
+
     const tPos = terrainGeo.attributes.position as THREE.BufferAttribute;
     for (let i = 0; i < tPos.count; i++) {
       tPos.setY(i, elevAttr[i] * WORLD_SCALE * exag);
     }
     tPos.needsUpdate = true;
     terrainGeo.computeVertexNormals();
+    terrainMat.uniforms.uExag.value = exag;
 
     const rPos = runsGeo.attributes.position as THREE.BufferAttribute;
     for (let i = 0; i < totalRunSegVerts; i++) {
@@ -382,6 +553,37 @@ export function buildDiorama(
     const rimPos = rimLine.geometry.attributes.position as THREE.BufferAttribute;
     for (let i = 0; i < rimPos.count; i++) rimPos.setY(i, floorYWorld);
     rimPos.needsUpdate = true;
+
+    // Synchronize all v1.2 layers cleanly with `exag`
+    localSnowPlane.position.y = currentSnowlineM * WORLD_SCALE * exag;
+    buildingsLayer?.updateExag(exag);
+    weatherParticles.updateExag(exag);
+    pinBeacon.updateExag(exag);
+  };
+
+  const setMood = (mood: AtmosphereMood, lightTheme: boolean) => {
+    currentMood = mood;
+    currentLightTheme = lightTheme;
+    syncTerrainMaterialMood(terrainMat, mood, lightTheme);
+    skirtMat.color.setHex(skirtHexForMood(mood, lightTheme));
+    liftsMat.color.setHex(liftHexForMood(mood, lightTheme));
+    liftsMat.opacity = mood === 'night_ski' ? 0.52 : mood === 'bluebird_snow' ? 0.72 : 0.65;
+    buildingsLayer?.updateMood(mood, lightTheme);
+    syncLocalSnowPlaneVisual();
+    refreshRunColors();
+  };
+
+  const setSnowline = (enabled: boolean, snowlineM: number, showLocalPlane?: boolean) => {
+    currentSnowlineEnabled = enabled;
+    currentSnowlineM = snowlineM;
+    if (showLocalPlane !== undefined) {
+      showLocalSnowPlane = showLocalPlane;
+    }
+    terrainMat.uniforms.uSnowlineEnabled.value = enabled ? 1 : 0;
+    terrainMat.uniforms.uSnowlineM.value = snowlineM;
+    buildingsLayer?.updateSnowline(enabled, snowlineM);
+    syncLocalSnowPlaneVisual();
+    refreshRunColors();
   };
 
   const updateTerrainStyle = (
@@ -389,18 +591,68 @@ export function buildDiorama(
     lightTheme: boolean,
     snowlineEnabled: boolean,
     snowlineM: number,
+    mood?: AtmosphereMood,
   ) => {
+    currentTerrainMode = mode;
+    currentLightTheme = lightTheme;
+    currentSnowlineEnabled = snowlineEnabled;
+    currentSnowlineM = snowlineM;
+    if (mood !== undefined) {
+      currentMood = mood;
+    }
+
     terrainMat.uniforms.uTerrainMode.value = terrainModeToInt(mode);
-    terrainMat.uniforms.uLightTheme.value = lightTheme ? 1 : 0;
+    syncTerrainMaterialMood(terrainMat, currentMood, lightTheme);
     terrainMat.uniforms.uSnowlineEnabled.value = snowlineEnabled ? 1 : 0;
     terrainMat.uniforms.uSnowlineM.value = snowlineM;
-    skirtMat.color.setHex(lightTheme ? 0xd0d5dd : 0x161f2c);
-    liftsMat.color.setHex(lightTheme ? 0x334155 : 0x94a3b8);
+
+    skirtMat.color.setHex(skirtHexForMood(currentMood, lightTheme));
+    liftsMat.color.setHex(liftHexForMood(currentMood, lightTheme));
+    buildingsLayer?.updateMood(currentMood, lightTheme);
+    buildingsLayer?.updateSnowline(snowlineEnabled, snowlineM);
+    syncLocalSnowPlaneVisual();
+    refreshRunColors();
   };
 
   const setHypsometryHighlight = (minM: number | null, maxM: number | null) => {
     terrainMat.uniforms.uBandMin.value = minM ?? -99999.0;
     terrainMat.uniforms.uBandMax.value = maxM ?? -99999.0;
+  };
+
+  const setBuildings = (footprints: BuildingFootprint3D[] | null) => {
+    if (buildingsLayer) {
+      contentGroup.remove(buildingsLayer.mesh);
+      buildingsLayer.dispose();
+      buildingsLayer = null;
+    }
+    if (!footprints || footprints.length === 0) return;
+
+    buildingsLayer = createBuildingsLayer(footprints, pack, {
+      exag: currentExag,
+      mood: currentMood,
+      lightTheme: currentLightTheme,
+      snowlineEnabled: currentSnowlineEnabled,
+      snowlineM: currentSnowlineM,
+    });
+    contentGroup.add(buildingsLayer.mesh);
+  };
+
+  const getBuildingCount = (): number => buildingsLayer?.buildingCount ?? 0;
+
+  const setWeather = (snapshot: LiveWeatherSnapshot | null) => {
+    weatherParticles.setWeather(snapshot, currentExag);
+  };
+
+  const setPin = (pin: PinMarker3D | null, nearestRunEnu?: PinConnectorTarget | null) => {
+    pinBeacon.setPin(pin, nearestRunEnu);
+  };
+
+  const getPinWorldPosition = (out: THREE.Vector3): THREE.Vector3 | null =>
+    pinBeacon.getPinWorldPosition(out);
+
+  const tickEffects = (dt: number, elapsedSec: number) => {
+    weatherParticles.update(dt);
+    pinBeacon.update(elapsedSec);
   };
 
   const dispose = () => {
@@ -414,10 +666,19 @@ export function buildDiorama(
     runsMat.dispose();
     liftsGeo.dispose();
     liftsMat.dispose();
+    localSnowGeo.dispose();
+    localSnowMat.dispose();
     if (dagLine) {
       dagLine.geometry.dispose();
       (dagLine.material as THREE.Material).dispose();
     }
+    if (buildingsLayer) {
+      contentGroup.remove(buildingsLayer.mesh);
+      buildingsLayer.dispose();
+      buildingsLayer = null;
+    }
+    weatherParticles.dispose();
+    pinBeacon.dispose();
   };
 
   return {
@@ -432,12 +693,21 @@ export function buildDiorama(
     runsLines,
     liftsLines,
     dagLine,
+    localSnowPlane,
     widthWorld,
     depthWorld,
     updateVerticalExaggeration,
     updateRunColors,
     updateTerrainStyle,
     setHypsometryHighlight,
+    setMood,
+    setSnowline,
+    setBuildings,
+    getBuildingCount,
+    setWeather,
+    setPin,
+    getPinWorldPosition,
+    tickEffects,
     dispose,
   };
 }

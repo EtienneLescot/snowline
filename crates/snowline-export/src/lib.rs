@@ -55,7 +55,7 @@ pub struct HeightmapMeta {
     pub dem_source: String,
 }
 
-/// Top-level `manifest.json` inside `packs/<domain_slug>/` (`REQ-3D-02`).
+/// Top-level `manifest.json` inside `packs/<domain_slug>/` (`REQ-3D-02`, `REQ-GEO-00`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Domain3DPackManifest {
     pub schema_version: String,
@@ -64,6 +64,12 @@ pub struct Domain3DPackManifest {
     pub name: String,
     pub primary_country_iso2: Option<String>,
     pub countries: Vec<String>,
+    /// Exact WGS84 latitude (decimal degrees) of the `centered_proj` ENU origin `(X=0, Z=0)`.
+    #[serde(default)]
+    pub origin_lat: f64,
+    /// Exact WGS84 longitude (decimal degrees) of the `centered_proj` ENU origin `(X=0, Z=0)`.
+    #[serde(default)]
+    pub origin_lon: f64,
     pub bounds_m: BoundsMeters,
     pub recommended_bearing_deg: f64,
     pub heightmap: HeightmapMeta,

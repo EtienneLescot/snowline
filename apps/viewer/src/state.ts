@@ -8,7 +8,7 @@ import {
   type NormMethod,
   type ScoringPreset,
 } from './scoring';
-import type { CatalogEntry, HealthInfo, SourceStatusRow } from './types';
+import type { AtmosphereMood, CatalogEntry, HealthInfo, SourceStatusRow } from './types';
 import type { UnitSystem } from './units';
 
 export type ScreenRoute = 'bible' | 'compare-3d' | 'explore' | 'versus' | 'methodology';
@@ -37,6 +37,10 @@ export interface AppState {
   snowlineM: number;
   colorBy: PisteColorMode;
   terrainMode: TerrainRenderMode;
+  mood: AtmosphereMood;
+  showBuildings: boolean;
+  liveWeatherEnabled: boolean;
+  liveWeatherDate: string | null;
   showLifts: boolean;
   showDagChain: boolean;
   // Bible & Scoring Controls
@@ -145,6 +149,10 @@ class Store {
       snowlineM: 2000,
       colorBy: 'difficulty',
       terrainMode: 'alpine_topo',
+      mood: 'carto_alpine',
+      showBuildings: false,
+      liveWeatherEnabled: false,
+      liveWeatherDate: null,
       showLifts: true,
       showDagChain: false,
       preset: 'balanced_explorer',
@@ -287,6 +295,41 @@ class Store {
     if (tm === 'alpine_topo' || tm === 'aspect' || tm === 'hypsometry') {
       this.state.terrainMode = tm;
     }
+    const moodParam = qs.get('mood');
+    if (
+      moodParam === 'carto_alpine' ||
+      moodParam === 'bluebird_snow' ||
+      moodParam === 'alpenglow' ||
+      moodParam === 'storm_powder' ||
+      moodParam === 'night_ski'
+    ) {
+      this.state.mood = moodParam;
+    }
+    const bldRaw = qs.get('buildings');
+    if (bldRaw !== null) {
+      const low = bldRaw.trim().toLowerCase();
+      if (low === '1' || low === 'true' || low === 'on') this.state.showBuildings = true;
+      else if (low === '0' || low === 'false' || low === 'off') this.state.showBuildings = false;
+    }
+    const liveRaw = qs.get('live');
+    if (liveRaw !== null) {
+      const low = liveRaw.trim().toLowerCase();
+      if (low === '1' || low === 'true' || low === 'on') {
+        this.state.liveWeatherEnabled = true;
+        this.state.liveWeatherDate = null;
+      } else if (low === '0' || low === 'false' || low === 'off') {
+        this.state.liveWeatherEnabled = false;
+        this.state.liveWeatherDate = null;
+      }
+    }
+    const liveDateRaw = qs.get('liveDate');
+    if (liveDateRaw && /^\d{4}-\d{2}-\d{2}$/.test(liveDateRaw.trim())) {
+      this.state.liveWeatherDate = liveDateRaw.trim();
+      this.state.liveWeatherEnabled = true;
+    }
+    if (this.state.liveWeatherEnabled && this.state.route === 'compare-3d') {
+      this.state.align = 'absolute';
+    }
     const preset = qs.get('preset');
     if (
       preset === 'balanced_explorer' ||
@@ -336,6 +379,10 @@ class Store {
       if (s.snowlineEnabled) qs.set('snowline', String(Math.round(s.snowlineM)));
       if (s.colorBy !== 'difficulty') qs.set('colorBy', s.colorBy);
       if (s.terrainMode !== 'alpine_topo') qs.set('terrain', s.terrainMode);
+      if (s.mood !== 'carto_alpine') qs.set('mood', s.mood);
+      if (s.showBuildings) qs.set('buildings', '1');
+      if (s.liveWeatherEnabled) qs.set('live', '1');
+      if (s.liveWeatherEnabled && s.liveWeatherDate) qs.set('liveDate', s.liveWeatherDate);
     }
     if (s.route === 'bible' || s.route === 'versus') {
       if (s.preset !== 'balanced_explorer') qs.set('preset', s.preset);

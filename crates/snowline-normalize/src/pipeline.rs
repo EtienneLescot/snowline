@@ -956,6 +956,8 @@ pub fn normalize_openskidata_gpkg(
                 snowfall_mean_cm_adjusted: None,
                 era5_grid_elevation_m: None,
                 hypsometry_bins: m.hypsometry_bins.clone(),
+                centroid_lat: center_lat,
+                centroid_lon: center_lon,
             };
 
             Some(NormalizedBundle {

@@ -564,4 +564,10 @@ pub struct CatalogEntry {
     pub snowfall_mean_cm_adjusted: Option<f64>,
     pub era5_grid_elevation_m: Option<f64>,
     pub hypsometry_bins: Vec<HypsometryBin>,
+    /// Canonical domain centroid WGS84 latitude in decimal degrees (`REQ-GEO-00`).
+    #[serde(default)]
+    pub centroid_lat: f64,
+    /// Canonical domain centroid WGS84 longitude in decimal degrees (`REQ-GEO-00`).
+    #[serde(default)]
+    pub centroid_lon: f64,
 }

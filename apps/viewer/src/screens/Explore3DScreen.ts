@@ -1,20 +1,55 @@
-// Screen 3: `/explore/:slug` — Solo 3D Explorer, Run Picking & Bidirectional 2D↔3D Profile (`REQ-UX-06`).
+// Screen 3: `/explore/:slug` — Solo 3D Explorer, Run Picking, Bidirectional 2D↔3D Profile,
+// 3D Village Buildings, Address/Hotel Geocoding & Ski-in/Ski-out Orientation, 5 Alpine Moods,
+// and Live / Historical Weather (`REQ-UX-06`, `REQ-BLD-04`, `REQ-GEO-01..04`, `REQ-MOOD-01..03`, `REQ-LIVE-01..05`).
 
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { load3DPack } from '../api';
-import { countryFlag, fmtDifficultyRaw, t, type Lang } from '../i18n';
+import {
+  geoToEnu,
+  hasValidGeoOrigin,
+  isInsideDomainBounds,
+  resolveDomainGeoCoords,
+  sampleHeightmapBilinear,
+} from '../geo/enu';
+import { computePinProximity } from '../geo/proximity';
+import { countryFlag, fmtDifficultyRaw, fmtLiftType, t, type Lang } from '../i18n';
 import { computeAboveSnowline } from '../scoring';
+import { fetchDomainBuildings, OVERPASS_ATTRIBUTION } from '../services/buildingsApi';
+import { GEOCODER_ATTRIBUTION, searchResortPlaces } from '../services/geocoderApi';
+import {
+  fetchDomainWeather,
+  getMostRecentPastDateIso,
+  inferMoodFromWeather,
+  OPEN_METEO_ATTRIBUTION,
+} from '../services/weatherApi';
 import {
   PRESET_DUELS,
   store,
   type PisteColorMode,
   type TerrainRenderMode,
 } from '../state';
-import { buildDiorama, WORLD_SCALE, type BuiltDiorama } from '../three/dioramaBuilder';
-import type { Loaded3DPack, VectorRun3D } from '../types';
+import {
+  buildDiorama,
+  getMoodScenePalette,
+  WORLD_SCALE,
+  type BuiltDiorama,
+} from '../three/dioramaBuilder';
+import type {
+  AtmosphereMood,
+  DifficultyTier,
+  GeocodedPlace,
+  GeocodedPlaceCategory,
+  LiveWeatherSnapshot,
+  Loaded3DPack,
+  PinMarker3D,
+  PinProximityReport,
+  VectorRun3D,
+} from '../types';
 import {
   FEET_PER_METER,
+  INCHES_PER_CM,
+  MILES_PER_KM,
   fmtAreaHa,
   fmtDays,
   fmtElevM,
@@ -29,7 +64,15 @@ import {
   fmtSnowThresholdCm,
   fmtTempC,
   fmtVtmh,
+  type UnitSystem,
 } from '../units';
+
+interface SavedManualState {
+  snowlineEnabled: boolean;
+  snowlineM: number;
+  mood: AtmosphereMood;
+  terrainMode: TerrainRenderMode;
+}
 
 export class Explore3DScreen {
   private root: HTMLElement;
@@ -37,6 +80,9 @@ export class Explore3DScreen {
   private scene = new THREE.Scene();
   private camera: THREE.PerspectiveCamera | null = null;
   private controls: OrbitControls | null = null;
+  private ambientLight: THREE.AmbientLight | null = null;
+  private dirLight: THREE.DirectionalLight | null = null;
+  private hemiLight: THREE.HemisphereLight | null = null;
   private diorama: BuiltDiorama | null = null;
   private selectedRunLine: THREE.Line | null = null;
   private cursorBeacon: THREE.Mesh | null = null;
@@ -48,10 +94,52 @@ export class Explore3DScreen {
   private currentSlug = '';
   private loadErrorSlug: string | null = null;
   private hudMounted = false;
+  private liveBarMounted = false;
+  private geoSearchMounted = false;
   private rafId = 0;
+  private lastFrameMs = 0;
+  private elapsedSec = 0;
   private pointerDownPos = { x: 0, y: 0 };
+  private cameraAnim: {
+    startPos: THREE.Vector3;
+    endPos: THREE.Vector3;
+    startTarget: THREE.Vector3;
+    endTarget: THREE.Vector3;
+    t0: number;
+    dur: number;
+  } | null = null;
+
+  // v1.2 Buildings state
+  private buildingsLoadedForSlug: string | null = null;
+  private buildingsLoading = false;
+  private buildingsCount = 0;
+  private buildingsAbort: AbortController | null = null;
+
+  // v1.2 Live / Historical Weather state
+  private liveWeather: LiveWeatherSnapshot | null = null;
+  private weatherLoadedKey = '';
+  private weatherLoading = false;
+  private weatherError: string | null = null;
+  private weatherAbort: AbortController | null = null;
+  private savedBeforeLive: SavedManualState | null = null;
+  private liveMoodOverridden = false;
+  private lastLiveEnabled = false;
+
+  // v1.2 Address / Hotel Geocoding & Pin state
+  private geoQuery = '';
+  private geoResults: GeocodedPlace[] = [];
+  private geoSearching = false;
+  private geoDropdownOpen = false;
+  private geoError: string | null = null;
+  private geoDebounceTimer: number | null = null;
+  private geoAbort: AbortController | null = null;
+  private activePin: PinMarker3D | null = null;
+  private pinProximity: PinProximityReport | null = null;
+
   private unsub: (() => void) | null = null;
   private onResizeBound = () => this.handleResize();
+  private onKeyBound = (e: KeyboardEvent) => this.handleKey(e);
+  private onDocClickBound = (e: MouseEvent) => this.handleDocClick(e);
 
   constructor(root: HTMLElement) {
     this.root = root;
@@ -64,6 +152,8 @@ export class Explore3DScreen {
       }
     });
     window.addEventListener('resize', this.onResizeBound);
+    window.addEventListener('keydown', this.onKeyBound);
+    document.addEventListener('click', this.onDocClickBound);
   }
 
   private mountLayout(): void {
@@ -71,14 +161,21 @@ export class Explore3DScreen {
       <div class="explore-layout">
         <div class="explore-left">
           <div class="hud-top" id="exp-hud"></div>
+          <div class="live-date-bar hidden" id="exp-live-bar"></div>
           <div class="exp-canvas-host" id="exp-canvas-host">
             <div class="c3d-loading-banner" id="exp-loading"></div>
             <div class="c3d-overlay-empty" id="exp-error"></div>
+            <div class="exp-pin-banner hidden" id="exp-pin-banner"></div>
             <div class="exp-pick-hint hidden" id="exp-pick-hint"></div>
           </div>
           <div class="profile-drawer hidden" id="exp-profile-drawer"></div>
         </div>
-        <aside class="explore-inspector" id="exp-inspector"></aside>
+        <aside class="explore-inspector" id="exp-inspector">
+          <div id="exp-geo-search-slot"></div>
+          <div id="exp-pin-card-slot"></div>
+          <div id="exp-live-wx-slot"></div>
+          <div id="exp-inspector-tabs-slot"></div>
+        </aside>
       </div>
     `;
   }
@@ -114,10 +211,13 @@ export class Explore3DScreen {
     this.controls.dampingFactor = 0.08;
     this.controls.maxPolarAngle = Math.PI * 0.49;
 
-    this.scene.add(new THREE.AmbientLight(0xffffff, 0.78));
-    const dir = new THREE.DirectionalLight(0xffffff, 0.92);
-    dir.position.set(160, 300, 140);
-    this.scene.add(dir);
+    this.ambientLight = new THREE.AmbientLight(0xffffff, 0.75);
+    this.scene.add(this.ambientLight);
+    this.dirLight = new THREE.DirectionalLight(0xffffff, 0.92);
+    this.dirLight.position.set(160, 300, 140);
+    this.scene.add(this.dirLight);
+    this.hemiLight = new THREE.HemisphereLight(0xcbd5e1, 0x1e293b, 0.35);
+    this.scene.add(this.hemiLight);
 
     // 3D glowing beacon synchronized with 2D elevation profile hover
     this.cursorBeacon = new THREE.Mesh(
@@ -127,7 +227,7 @@ export class Explore3DScreen {
     this.cursorBeacon.visible = false;
     this.scene.add(this.cursorBeacon);
 
-    // Unit snowline plane dynamically scaled tightly to diorama bounds
+    // Unit manual snowline plane dynamically scaled tightly to diorama bounds
     const pGeo = new THREE.PlaneGeometry(1, 1);
     pGeo.rotateX(-Math.PI / 2);
     this.snowPlane = new THREE.Mesh(
@@ -155,8 +255,27 @@ export class Explore3DScreen {
       if (dist < 6) this.pickRunAtClientXY(e.clientX, e.clientY);
     });
 
+    this.lastFrameMs = performance.now();
     const tick = () => {
       this.rafId = requestAnimationFrame(tick);
+      const now = performance.now();
+      const dt = Math.min(0.05, Math.max(0, (now - this.lastFrameMs) * 0.001));
+      this.lastFrameMs = now;
+      this.elapsedSec += dt;
+
+      if (this.cameraAnim && this.camera && this.controls) {
+        const p = Math.min(1, (now - this.cameraAnim.t0) / this.cameraAnim.dur);
+        const ease = 1 - Math.pow(1 - p, 3);
+        this.camera.position.lerpVectors(this.cameraAnim.startPos, this.cameraAnim.endPos, ease);
+        this.controls.target.lerpVectors(
+          this.cameraAnim.startTarget,
+          this.cameraAnim.endTarget,
+          ease,
+        );
+        if (p >= 1) this.cameraAnim = null;
+      }
+
+      this.diorama?.tickEffects(dt, this.elapsedSec);
       this.controls?.update();
       if (this.renderer && this.camera) {
         this.renderer.render(this.scene, this.camera);
@@ -175,24 +294,142 @@ export class Explore3DScreen {
     this.renderer.setSize(w, h);
   }
 
+  private handleKey(e: KeyboardEvent): void {
+    if (store.state.route !== 'explore' || store.state.commandPaletteOpen) return;
+    if (e.key === 'Escape') {
+      if (this.geoDropdownOpen) {
+        this.geoDropdownOpen = false;
+        this.renderGeoDropdown();
+        return;
+      }
+      if (this.activePin) {
+        this.clearPin();
+      }
+    }
+  }
+
+  private handleDocClick(e: MouseEvent): void {
+    if (!this.geoDropdownOpen) return;
+    const target = e.target as HTMLElement | null;
+    if (target && !target.closest('#exp-geo-search-slot')) {
+      this.geoDropdownOpen = false;
+      this.renderGeoDropdown();
+    }
+  }
+
+  private getEffectiveMood(): AtmosphereMood {
+    const s = store.state;
+    if (s.terrainMode !== 'alpine_topo') {
+      return 'carto_alpine';
+    }
+    if (s.liveWeatherEnabled && this.liveWeather && !this.liveMoodOverridden) {
+      return inferMoodFromWeather(this.liveWeather);
+    }
+    return s.mood;
+  }
+
+  private getActiveSnowlineM(): number | null {
+    const s = store.state;
+    if (s.liveWeatherEnabled) {
+      return this.liveWeather ? this.liveWeather.rainSnowLineM : null;
+    }
+    return s.snowlineEnabled ? s.snowlineM : null;
+  }
+
+  private applyScenePalette(): void {
+    const s = store.state;
+    const light = s.theme === 'topo_light';
+    const effectiveMood = this.getEffectiveMood();
+    const palette = getMoodScenePalette(effectiveMood, light);
+
+    this.scene.background = new THREE.Color(palette.backgroundHex);
+    this.scene.fog =
+      palette.fogDensity > 0 ? new THREE.FogExp2(palette.fogHex, palette.fogDensity) : null;
+
+    if (this.ambientLight) {
+      this.ambientLight.color.setHex(palette.ambientHex);
+      this.ambientLight.intensity = palette.ambientIntensity;
+    }
+    if (this.dirLight) {
+      this.dirLight.color.setHex(palette.sunColorHex);
+      this.dirLight.intensity = palette.sunIntensity;
+      this.dirLight.position.set(palette.sunPos[0], palette.sunPos[1], palette.sunPos[2]);
+    }
+    if (this.hemiLight) {
+      this.hemiLight.color.setHex(palette.hemiSkyHex);
+      this.hemiLight.groundColor.setHex(palette.hemiGroundHex);
+    }
+  }
+
   private syncFromStore(force: boolean): void {
     const s = store.state;
-    this.scene.background = new THREE.Color(s.theme === 'topo_light' ? 0xf1f0ea : 0x0b1017);
+    const liveVisChanged = s.liveWeatherEnabled !== this.lastLiveEnabled;
+    this.lastLiveEnabled = s.liveWeatherEnabled;
+
+    this.applyScenePalette();
     this.renderHud();
+    this.renderLiveDateBar();
+    this.renderGeoSearchBox();
+
+    if (liveVisChanged) {
+      window.setTimeout(() => this.handleResize(), 20);
+    }
+
     if (force || s.exploreSlug !== this.currentSlug) {
       this.currentSlug = s.exploreSlug;
       this.selectedRun = null;
       this.loadErrorSlug = null;
+      this.resetPerDomainState();
       void this.loadSoloPack(s.exploreSlug);
     } else if (this.diorama && this.pack) {
+      this.syncBuildingsState();
+      this.syncLiveWeatherState();
+      this.recomputeActivePinProximity();
       this.applyVisuals();
       this.updatePickHint();
-      this.renderInspector();
+      this.renderPinViews();
+      this.renderLiveWeatherCard();
+      this.renderInspectorTabs();
       this.renderProfileDrawer();
     } else if (this.loadErrorSlug) {
       this.renderLoadError(this.loadErrorSlug);
-      this.renderInspector();
+      this.renderLiveWeatherCard();
+      this.renderInspectorTabs();
     }
+  }
+
+  private resetPerDomainState(): void {
+    this.buildingsAbort?.abort();
+    this.buildingsAbort = null;
+    this.buildingsLoadedForSlug = null;
+    this.buildingsLoading = false;
+    this.buildingsCount = 0;
+
+    this.weatherAbort?.abort();
+    this.weatherAbort = null;
+    this.liveWeather = null;
+    this.weatherLoadedKey = '';
+    this.weatherLoading = false;
+    this.weatherError = null;
+
+    this.geoAbort?.abort();
+    this.geoAbort = null;
+    if (this.geoDebounceTimer !== null) {
+      window.clearTimeout(this.geoDebounceTimer);
+      this.geoDebounceTimer = null;
+    }
+    this.geoQuery = '';
+    this.geoResults = [];
+    this.geoSearching = false;
+    this.geoDropdownOpen = false;
+    this.geoError = null;
+    this.activePin = null;
+    this.pinProximity = null;
+
+    const input = this.root.querySelector<HTMLInputElement>('#exp-geo-input');
+    if (input) input.value = '';
+    this.renderGeoDropdown();
+    this.renderPinViews();
   }
 
   private updatePickHint(): void {
@@ -233,7 +470,8 @@ export class Explore3DScreen {
         ? `Chargement maquette 3D : ${displayName}…`
         : `Loading 3D diorama: ${displayName}…`
     }</div>`;
-    this.renderInspector();
+    this.renderLiveWeatherCard();
+    this.renderInspectorTabs();
 
     try {
       const pack = await load3DPack(slug, store.state.health);
@@ -249,6 +487,7 @@ export class Explore3DScreen {
         floorYWorld: floorM * WORLD_SCALE * cur.exag,
         colorBy: cur.colorBy,
         terrainMode: cur.terrainMode,
+        mood: this.getEffectiveMood(),
         lightTheme: light,
         snowlineEnabled: cur.snowlineEnabled,
         snowlineM: cur.snowlineM,
@@ -266,16 +505,385 @@ export class Explore3DScreen {
         this.controls.update();
       }
 
+      this.syncBuildingsState();
+      this.syncLiveWeatherState();
       this.updatePickHint();
       this.renderHud();
-      this.renderInspector();
+      this.renderGeoSearchBox();
+      this.renderLiveWeatherCard();
+      this.renderInspectorTabs();
     } catch {
       if (store.state.exploreSlug !== slug) return;
       loadEl.innerHTML = '';
       this.loadErrorSlug = slug;
       this.renderLoadError(slug);
-      this.renderInspector();
+      this.renderLiveWeatherCard();
+      this.renderInspectorTabs();
     }
+  }
+
+  // ---------- v1.2 3D Buildings Lazy Fetch ----------
+  private syncBuildingsState(): void {
+    const s = store.state;
+    if (!this.diorama || !this.pack) return;
+
+    if (!s.showBuildings) {
+      if (this.buildingsAbort) {
+        this.buildingsAbort.abort();
+        this.buildingsAbort = null;
+      }
+      if (this.buildingsLoadedForSlug !== null || this.buildingsLoading || this.buildingsCount > 0) {
+        this.diorama.setBuildings(null);
+        this.buildingsLoadedForSlug = null;
+        this.buildingsLoading = false;
+        this.buildingsCount = 0;
+        this.renderHud();
+      }
+      return;
+    }
+
+    if (this.buildingsLoadedForSlug === this.currentSlug || this.buildingsLoading) {
+      return;
+    }
+
+    if (!hasValidGeoOrigin(this.pack.manifest)) {
+      this.buildingsLoadedForSlug = this.currentSlug;
+      store.showToast(t(s.lang, 'buildings_unavailable'));
+      this.renderHud();
+      return;
+    }
+
+    void this.loadBuildingsForCurrentPack();
+  }
+
+  private async loadBuildingsForCurrentPack(): Promise<void> {
+    if (!this.pack || !this.diorama) return;
+    const slug = this.currentSlug;
+    this.buildingsAbort?.abort();
+    const ctrl = new AbortController();
+    this.buildingsAbort = ctrl;
+    this.buildingsLoading = true;
+    this.renderHud();
+
+    try {
+      const res = await fetchDomainBuildings(this.pack, ctrl.signal);
+      if (ctrl.signal.aborted || this.currentSlug !== slug || !store.state.showBuildings || !this.diorama) {
+        return;
+      }
+      this.diorama.setBuildings(res.buildings);
+      this.buildingsCount = this.diorama.getBuildingCount();
+      this.buildingsLoadedForSlug = slug;
+      this.buildingsLoading = false;
+      if (this.buildingsCount === 0) {
+        store.showToast(t(store.state.lang, 'buildings_empty'));
+      }
+      this.renderHud();
+    } catch (err) {
+      if (ctrl.signal.aborted || this.currentSlug !== slug) return;
+      this.buildingsLoading = false;
+      this.buildingsLoadedForSlug = slug;
+      const msg =
+        err instanceof Error && err.message === 'PACK_MISSING_GEO_ORIGIN'
+          ? t(store.state.lang, 'buildings_unavailable')
+          : t(store.state.lang, 'buildings_error');
+      store.showToast(msg);
+      this.renderHud();
+    }
+  }
+
+  // ---------- v1.2 Live / Historical Weather ----------
+  private toggleLiveWeather(enable: boolean): void {
+    const s = store.state;
+    if (enable) {
+      if (!s.liveWeatherEnabled) {
+        this.savedBeforeLive = {
+          snowlineEnabled: s.snowlineEnabled,
+          snowlineM: s.snowlineM,
+          mood: s.mood,
+          terrainMode: s.terrainMode,
+        };
+        this.liveMoodOverridden = false;
+      }
+      store.update({ liveWeatherEnabled: true });
+    } else {
+      this.weatherAbort?.abort();
+      this.weatherAbort = null;
+      this.liveWeather = null;
+      this.weatherLoadedKey = '';
+      this.weatherLoading = false;
+      this.weatherError = null;
+      this.liveMoodOverridden = false;
+      this.diorama?.setWeather(null);
+
+      const patch: Partial<typeof store.state> = {
+        liveWeatherEnabled: false,
+        liveWeatherDate: null,
+      };
+      if (this.savedBeforeLive) {
+        patch.snowlineEnabled = this.savedBeforeLive.snowlineEnabled;
+        patch.snowlineM = this.savedBeforeLive.snowlineM;
+        patch.mood = this.savedBeforeLive.mood;
+        patch.terrainMode = this.savedBeforeLive.terrainMode;
+        this.savedBeforeLive = null;
+      }
+      store.update(patch);
+    }
+  }
+
+  private syncLiveWeatherState(): void {
+    const s = store.state;
+    if (!s.liveWeatherEnabled) {
+      if (this.weatherAbort) {
+        this.weatherAbort.abort();
+        this.weatherAbort = null;
+      }
+      if (this.liveWeather || this.weatherError || this.weatherLoading) {
+        this.liveWeather = null;
+        this.weatherError = null;
+        this.weatherLoading = false;
+        this.weatherLoadedKey = '';
+        this.diorama?.setWeather(null);
+      }
+      return;
+    }
+
+    if (!this.pack || !this.diorama) return;
+    const key = `${this.currentSlug}|${s.liveWeatherDate ?? 'live'}`;
+    if (key === this.weatherLoadedKey || this.weatherLoading) return;
+    void this.loadLiveWeather(false);
+  }
+
+  private async loadLiveWeather(forceRetry: boolean): Promise<void> {
+    if (!this.pack || !this.diorama) return;
+    const s = store.state;
+    const slug = this.currentSlug;
+    const dateIso = s.liveWeatherDate;
+    const key = `${slug}|${dateIso ?? 'live'}`;
+
+    const coords = resolveDomainGeoCoords(this.pack.manifest, s.catalogBySlug.get(slug));
+    if (!coords) {
+      this.weatherLoadedKey = key;
+      this.weatherError = t(s.lang, 'live_unavailable');
+      this.liveWeather = null;
+      this.renderLiveWeatherCard();
+      return;
+    }
+
+    this.weatherAbort?.abort();
+    const ctrl = new AbortController();
+    this.weatherAbort = ctrl;
+    this.weatherLoading = true;
+    this.weatherError = null;
+    if (forceRetry) this.weatherLoadedKey = '';
+    this.renderLiveDateBar();
+    this.renderLiveWeatherCard();
+
+    try {
+      const snap = await fetchDomainWeather(
+        slug,
+        coords.lat,
+        coords.lon,
+        this.pack.manifest.metrics.elevation_p50_m,
+        dateIso,
+        ctrl.signal,
+      );
+      if (
+        ctrl.signal.aborted ||
+        this.currentSlug !== slug ||
+        !store.state.liveWeatherEnabled ||
+        store.state.liveWeatherDate !== dateIso
+      ) {
+        return;
+      }
+      this.liveWeather = snap;
+      this.weatherLoadedKey = key;
+      this.weatherLoading = false;
+      this.weatherError = null;
+
+      this.recomputeActivePinProximity();
+      this.applyScenePalette();
+      this.applyVisuals();
+      this.renderHud();
+      this.renderLiveDateBar();
+      this.renderLiveWeatherCard();
+      this.renderPinViews();
+      this.renderInspectorTabs();
+    } catch {
+      if (ctrl.signal.aborted || this.currentSlug !== slug) return;
+      this.weatherLoading = false;
+      this.weatherLoadedKey = key;
+      this.liveWeather = null;
+      this.weatherError = t(store.state.lang, 'live_unavailable');
+      this.diorama?.setWeather(null);
+      this.applyVisuals();
+      this.renderLiveDateBar();
+      this.renderLiveWeatherCard();
+    }
+  }
+
+  // ---------- v1.2 Address / Hotel Search & Spatial Orientation ----------
+  private triggerGeoSearch(query: string, allowNominatimFallback: boolean): void {
+    const trimmed = query.trim();
+    this.geoAbort?.abort();
+    this.geoAbort = null;
+
+    if (trimmed.length < 3) {
+      this.geoResults = [];
+      this.geoSearching = false;
+      this.geoError = null;
+      this.geoDropdownOpen = false;
+      this.renderGeoDropdown();
+      return;
+    }
+
+    if (!this.pack || !hasValidGeoOrigin(this.pack.manifest)) {
+      this.geoResults = [];
+      this.geoSearching = false;
+      this.geoError = t(store.state.lang, 'geo_pack_no_origin');
+      this.geoDropdownOpen = true;
+      this.renderGeoDropdown();
+      return;
+    }
+
+    const ctrl = new AbortController();
+    this.geoAbort = ctrl;
+    this.geoSearching = true;
+    this.geoError = null;
+    this.geoDropdownOpen = true;
+    this.renderGeoDropdown();
+
+    const man = this.pack.manifest;
+    const slug = this.currentSlug;
+    void searchResortPlaces(
+      trimmed,
+      man.origin_lat!,
+      man.origin_lon!,
+      man.bounds_m.width_x_m,
+      man.bounds_m.depth_z_m,
+      {
+        lang: store.state.lang,
+        limit: 6,
+        allowNominatimFallback,
+        signal: ctrl.signal,
+      },
+    )
+      .then((places) => {
+        if (ctrl.signal.aborted || this.currentSlug !== slug) return;
+        this.geoResults = places;
+        this.geoSearching = false;
+        this.geoError = null;
+        this.geoDropdownOpen = true;
+        this.renderGeoDropdown();
+      })
+      .catch(() => {
+        if (ctrl.signal.aborted || this.currentSlug !== slug) return;
+        this.geoResults = [];
+        this.geoSearching = false;
+        this.geoError =
+          store.state.lang === 'fr'
+            ? 'Service de géocodage OSM temporairement indisponible.'
+            : 'OSM geocoding service temporarily unavailable.';
+        this.geoDropdownOpen = true;
+        this.renderGeoDropdown();
+      });
+  }
+
+  private selectGeocodedPlace(place: GeocodedPlace): void {
+    if (!this.pack || !this.diorama || !hasValidGeoOrigin(this.pack.manifest)) return;
+    const s = store.state;
+    const man = this.pack.manifest;
+    const enu = geoToEnu(man.origin_lat!, man.origin_lon!, place.lat, place.lon);
+    const inside = isInsideDomainBounds(
+      enu.xM,
+      enu.zM,
+      man.bounds_m.width_x_m,
+      man.bounds_m.depth_z_m,
+    );
+
+    this.geoDropdownOpen = false;
+    this.renderGeoDropdown();
+
+    if (!inside) {
+      const distKm = fmtLengthKm(place.distanceFromOriginM / 1000, s.units, s.lang, 1);
+      store.showToast(`${t(s.lang, 'geo_out_of_bounds_toast')} (${distKm})`);
+      return;
+    }
+
+    const groundElevM = sampleHeightmapBilinear(
+      this.pack.elevations,
+      man.heightmap.grid_x,
+      man.heightmap.grid_z,
+      man.bounds_m.width_x_m,
+      man.bounds_m.depth_z_m,
+      enu.xM,
+      enu.zM,
+    );
+
+    const pin: PinMarker3D = {
+      name: place.name,
+      subtitle: place.subtitle,
+      category: place.category,
+      xM: enu.xM,
+      zM: enu.zM,
+      groundElevM,
+      lat: place.lat,
+      lon: place.lon,
+    };
+
+    this.activePin = pin;
+    this.recomputeActivePinProximity();
+    this.diorama.setPin(pin, this.pinProximity?.nearestRun ?? null);
+
+    // Smooth 650 ms ease-out camera fly-to toward the placed pin (`REQ-GEO-02`)
+    const pinWorld = this.diorama.getPinWorldPosition(new THREE.Vector3());
+    if (pinWorld && this.camera && this.controls) {
+      const endTarget = pinWorld.clone();
+      const endPos = new THREE.Vector3(pinWorld.x + 6.5, pinWorld.y + 9.2, pinWorld.z + 9.8);
+      this.cameraAnim = {
+        startPos: this.camera.position.clone(),
+        endPos,
+        startTarget: this.controls.target.clone(),
+        endTarget,
+        t0: performance.now(),
+        dur: 650,
+      };
+    }
+
+    // Auto-enable 3D Buildings so user sees their hotel/chalet anchored in the village (`REQ-GEO-02`, `REQ-BLD-04`)
+    if (!store.state.showBuildings) {
+      store.update({ showBuildings: true });
+    }
+
+    this.renderPinViews();
+  }
+
+  private recomputeActivePinProximity(): void {
+    if (!this.activePin || !this.pack) {
+      this.pinProximity = null;
+      return;
+    }
+    const man = this.pack.manifest;
+    this.pinProximity = computePinProximity(
+      this.activePin.xM,
+      this.activePin.zM,
+      this.activePin.groundElevM,
+      this.pack.vectors,
+      this.getActiveSnowlineM(),
+      {
+        elevations: this.pack.elevations,
+        gridX: man.heightmap.grid_x,
+        gridZ: man.heightmap.grid_z,
+        widthXM: man.bounds_m.width_x_m,
+        depthZM: man.bounds_m.depth_z_m,
+      },
+    );
+  }
+
+  private clearPin(): void {
+    this.activePin = null;
+    this.pinProximity = null;
+    this.diorama?.setPin(null, null);
+    this.renderPinViews();
   }
 
   private renderLoadError(slug: string): void {
@@ -290,7 +898,6 @@ export class Explore3DScreen {
     const readyCount = readyDomains.length;
     const totalCount = s.catalog.length;
 
-    // Suggest up to 4 3D-ready resorts (preferring same country, then top global resorts)
     const sameCountry = entry?.primary_country_iso2
       ? readyDomains.filter(
           (e) => e.slug !== slug && e.countries.includes(entry.primary_country_iso2!),
@@ -382,9 +989,22 @@ export class Explore3DScreen {
     const light = s.theme === 'topo_light';
     const b = this.pack.manifest.bounds_m;
     const floorM = Math.max(0, b.terrain_min_y_m - 120);
+    const effectiveMood = this.getEffectiveMood();
+    const isLiveActive = s.liveWeatherEnabled && this.liveWeather !== null;
+    const activeSnowEnabled = isLiveActive ? true : s.liveWeatherEnabled ? false : s.snowlineEnabled;
+    const activeSnowM = isLiveActive ? this.liveWeather!.rainSnowLineM : s.snowlineM;
+
     this.diorama.updateVerticalExaggeration(s.exag, floorM * WORLD_SCALE * s.exag);
-    this.diorama.updateTerrainStyle(s.terrainMode, light, s.snowlineEnabled, s.snowlineM);
-    this.diorama.updateRunColors(s.colorBy, s.snowlineEnabled, s.snowlineM);
+    this.diorama.updateTerrainStyle(
+      s.terrainMode,
+      light,
+      activeSnowEnabled,
+      activeSnowM,
+      effectiveMood,
+    );
+    this.diorama.setSnowline(activeSnowEnabled, activeSnowM, isLiveActive);
+    this.diorama.updateRunColors(s.colorBy, activeSnowEnabled, activeSnowM);
+    this.diorama.setWeather(isLiveActive ? this.liveWeather : null);
     this.diorama.liftsLines.visible = s.showLifts;
     if (this.diorama.dagLine) this.diorama.dagLine.visible = s.showDagChain;
 
@@ -397,10 +1017,11 @@ export class Explore3DScreen {
       );
     }
 
+    // In Live View, the diorama renders its own `localSnowPlane`; hide external manual plane
     if (this.snowPlane) {
-      this.snowPlane.visible = s.snowlineEnabled;
+      this.snowPlane.visible = !isLiveActive && activeSnowEnabled;
       this.snowPlane.scale.set(this.diorama.widthWorld + 24, 1, this.diorama.depthWorld + 24);
-      this.snowPlane.position.set(0, s.snowlineM * WORLD_SCALE * s.exag, 0);
+      this.snowPlane.position.set(0, activeSnowM * WORLD_SCALE * s.exag, 0);
       const mat = this.snowPlane.material as THREE.MeshBasicMaterial;
       mat.color.setHex(light ? 0x0284c7 : 0x38bdf8);
       mat.opacity = light ? 0.2 : 0.16;
@@ -508,7 +1129,6 @@ export class Explore3DScreen {
     }
     drawer.classList.remove('hidden');
 
-    // Compute cumulative 2D distance & elevations along the selected run
     const pts = run.points;
     const n = pts.length / 3;
     const samples: { d: number; elev: number; x: number; y: number; z: number }[] = [];
@@ -550,7 +1170,7 @@ export class Explore3DScreen {
     drawer.innerHTML = `
       <div class="profile-head">
         <div>
-          <strong>${run.name ?? run.ref_code ?? (fr ? 'Piste sans nom' : 'Unnamed run')}</strong>
+          <strong>${escapeHtml(run.name ?? run.ref_code ?? (fr ? 'Piste sans nom' : 'Unnamed run'))}</strong>
           <span class="profile-meta tabular">
             ${fmtDifficultyRaw(run.difficulty_raw, s.lang)} ·
             ${fmtLengthKm(run.length_3d_m / 1000, s.units, s.lang)} (${
@@ -671,11 +1291,21 @@ export class Explore3DScreen {
           <option value="linear_audit"></option>
           <option value="snowmaking"></option>
         </select>
-        <select class="hud-select" id="exp-terrain">
-          <option value="alpine_topo"></option>
-          <option value="aspect"></option>
-          <option value="hypsometry"></option>
+        <select class="hud-select hud-mood-select" id="exp-mood-terrain">
+          <optgroup id="exp-optg-mood" label="">
+            <option value="mood:carto_alpine"></option>
+            <option value="mood:bluebird_snow"></option>
+            <option value="mood:alpenglow"></option>
+            <option value="mood:storm_powder"></option>
+            <option value="mood:night_ski"></option>
+          </optgroup>
+          <optgroup id="exp-optg-analysis" label="">
+            <option value="terrain:aspect"></option>
+            <option value="terrain:hypsometry"></option>
+          </optgroup>
         </select>
+        <button class="pill-toggle pill-buildings" id="exp-buildings"></button>
+        <button class="pill-toggle pill-live" id="exp-live"></button>
         <button class="pill-toggle" id="exp-dag"></button>
       </div>
     `;
@@ -694,6 +1324,11 @@ export class Explore3DScreen {
     });
 
     hud.querySelector('#exp-snow')?.addEventListener('click', () => {
+      if (store.state.liveWeatherEnabled) {
+        this.toggleLiveWeather(false);
+        store.update({ snowlineEnabled: true });
+        return;
+      }
       store.update({ snowlineEnabled: !store.state.snowlineEnabled });
     });
 
@@ -708,9 +1343,30 @@ export class Explore3DScreen {
     hud.querySelector<HTMLSelectElement>('#exp-colorby')?.addEventListener('change', (e) => {
       store.update({ colorBy: (e.target as HTMLSelectElement).value as PisteColorMode });
     });
-    hud.querySelector<HTMLSelectElement>('#exp-terrain')?.addEventListener('change', (e) => {
-      store.update({ terrainMode: (e.target as HTMLSelectElement).value as TerrainRenderMode });
+
+    hud.querySelector<HTMLSelectElement>('#exp-mood-terrain')?.addEventListener('change', (e) => {
+      const val = (e.target as HTMLSelectElement).value;
+      if (val.startsWith('mood:')) {
+        const mood = val.slice(5) as AtmosphereMood;
+        if (store.state.liveWeatherEnabled) this.liveMoodOverridden = true;
+        store.update({ mood, terrainMode: 'alpine_topo' });
+      } else if (val === 'terrain:aspect') {
+        if (store.state.liveWeatherEnabled) this.liveMoodOverridden = true;
+        store.update({ terrainMode: 'aspect' });
+      } else if (val === 'terrain:hypsometry') {
+        if (store.state.liveWeatherEnabled) this.liveMoodOverridden = true;
+        store.update({ terrainMode: 'hypsometry' });
+      }
     });
+
+    hud.querySelector('#exp-buildings')?.addEventListener('click', () => {
+      store.update({ showBuildings: !store.state.showBuildings });
+    });
+
+    hud.querySelector('#exp-live')?.addEventListener('click', () => {
+      this.toggleLiveWeather(!store.state.liveWeatherEnabled);
+    });
+
     hud.querySelector('#exp-dag')?.addEventListener('click', () => {
       store.update({ showDagChain: !store.state.showDagChain }, { syncUrl: false });
     });
@@ -748,13 +1404,19 @@ export class Explore3DScreen {
     if (document.activeElement !== exagInput) exagInput.value = String(s.exag);
 
     const snowBtn = hud.querySelector<HTMLButtonElement>('#exp-snow')!;
-    snowBtn.classList.toggle('active-ice', s.snowlineEnabled);
-    snowBtn.textContent = `❄ ${
-      s.snowlineEnabled ? fmtElevM(s.snowlineM, s.units, s.lang) : fr ? 'Neige' : 'Snowline'
-    }`;
+    snowBtn.classList.toggle('active-ice', !s.liveWeatherEnabled && s.snowlineEnabled);
+    snowBtn.classList.toggle('is-live-overridden', s.liveWeatherEnabled);
+    snowBtn.title = s.liveWeatherEnabled
+      ? fr
+        ? 'Contrôlé par Vue Live — cliquer pour revenir au mode manuel'
+        : 'Controlled by Live View — click to switch to manual snowline'
+      : t(s.lang, 'snowline_label');
+    snowBtn.textContent = s.liveWeatherEnabled
+      ? `❄ ${this.liveWeather ? fmtElevM(this.liveWeather.rainSnowLineM, s.units, s.lang) : 'Live'}`
+      : `❄ ${s.snowlineEnabled ? fmtElevM(s.snowlineM, s.units, s.lang) : fr ? 'Neige' : 'Snowline'}`;
 
     const snowInput = hud.querySelector<HTMLInputElement>('#exp-snow-val')!;
-    snowInput.classList.toggle('hidden', !s.snowlineEnabled);
+    snowInput.classList.toggle('hidden', s.liveWeatherEnabled || !s.snowlineEnabled);
     snowInput.setAttribute('aria-label', t(s.lang, 'snowline_label'));
     if (document.activeElement !== snowInput) snowInput.value = String(s.snowlineM);
 
@@ -766,20 +1428,518 @@ export class Explore3DScreen {
     colorSel.options[3].textContent = t(s.lang, 'color_snowmaking');
     colorSel.value = s.colorBy;
 
-    const terrSel = hud.querySelector<HTMLSelectElement>('#exp-terrain')!;
-    terrSel.setAttribute('aria-label', fr ? 'Rendu du terrain' : 'Terrain shading');
-    terrSel.options[0].textContent = t(s.lang, 'terrain_alpine_topo');
-    terrSel.options[1].textContent = t(s.lang, 'terrain_aspect');
-    terrSel.options[2].textContent = t(s.lang, 'terrain_hypsometry');
-    terrSel.value = s.terrainMode;
+    const moodSel = hud.querySelector<HTMLSelectElement>('#exp-mood-terrain')!;
+    moodSel.setAttribute('aria-label', fr ? 'Ambiance & rendu terrain' : 'Mood & terrain shading');
+    const optgMood = hud.querySelector<HTMLOptGroupElement>('#exp-optg-mood')!;
+    const optgAnalysis = hud.querySelector<HTMLOptGroupElement>('#exp-optg-analysis')!;
+    optgMood.label = t(s.lang, 'mood_label');
+    optgAnalysis.label = fr ? 'Analyse terrain' : 'Terrain analysis';
+    moodSel.options[0].textContent = `🗺 ${t(s.lang, 'mood_carto_alpine')}`;
+    moodSel.options[1].textContent = `☀ ${t(s.lang, 'mood_bluebird_snow')}`;
+    moodSel.options[2].textContent = `🌅 ${t(s.lang, 'mood_alpenglow')}`;
+    moodSel.options[3].textContent = `🌨 ${t(s.lang, 'mood_storm_powder')}`;
+    moodSel.options[4].textContent = `🌙 ${t(s.lang, 'mood_night_ski')}`;
+    moodSel.options[5].textContent = `🧭 ${t(s.lang, 'terrain_aspect')}`;
+    moodSel.options[6].textContent = `📊 ${t(s.lang, 'terrain_hypsometry')}`;
+    moodSel.value =
+      s.terrainMode === 'aspect'
+        ? 'terrain:aspect'
+        : s.terrainMode === 'hypsometry'
+          ? 'terrain:hypsometry'
+          : `mood:${this.getEffectiveMood()}`;
+
+    const bldBtn = hud.querySelector<HTMLButtonElement>('#exp-buildings')!;
+    bldBtn.classList.toggle('active', s.showBuildings);
+    const bldCountStr =
+      s.showBuildings && !this.buildingsLoading && this.buildingsCount > 0
+        ? `<span class="pill-count tabular">${fmtNumber(this.buildingsCount, s.lang)}</span>`
+        : '';
+    bldBtn.innerHTML = `${this.buildingsLoading ? '<span class="spinner-xs"></span>' : '🏢'} <span>${t(s.lang, 'buildings_toggle')}</span>${bldCountStr}`;
+    bldBtn.title =
+      s.showBuildings && this.buildingsCount > 0
+        ? `${fmtNumber(this.buildingsCount, s.lang)} ${t(s.lang, 'buildings_count_tooltip')} · ${OVERPASS_ATTRIBUTION}`
+        : t(s.lang, 'bld_attribution');
+
+    const liveBtn = hud.querySelector<HTMLButtonElement>('#exp-live')!;
+    const isHist = s.liveWeatherEnabled && s.liveWeatherDate !== null;
+    liveBtn.classList.toggle('active-live', s.liveWeatherEnabled && !isHist);
+    liveBtn.classList.toggle('active-hist', isHist);
+    liveBtn.innerHTML = isHist
+      ? `📅 <span>${t(s.lang, 'live_view')}</span>`
+      : `<span class="live-pulse-dot"></span><span>⚡ ${t(s.lang, 'live_view')}</span>`;
+    liveBtn.title = t(s.lang, 'live_attribution');
 
     const dagBtn = hud.querySelector<HTMLButtonElement>('#exp-dag')!;
     dagBtn.classList.toggle('active-rose', s.showDagChain);
     dagBtn.textContent = `⚡ ${t(s.lang, 'dag_toggle')}`;
   }
 
-  private renderInspector(): void {
-    const host = this.root.querySelector<HTMLElement>('#exp-inspector')!;
+  private mountLiveDateBar(): void {
+    const bar = this.root.querySelector<HTMLElement>('#exp-live-bar')!;
+    bar.innerHTML = `
+      <div class="live-date-presets">
+        <button class="live-preset-btn" data-live-preset="now" id="exp-lp-now"></button>
+        <button class="live-preset-btn" data-live-preset="jan15" id="exp-lp-jan15"></button>
+        <button class="live-preset-btn" data-live-preset="feb15" id="exp-lp-feb15"></button>
+        <button class="live-preset-btn" data-live-preset="dec25" id="exp-lp-dec25"></button>
+        <input type="date" class="live-date-input" id="exp-live-date-input" min="2015-01-01" />
+      </div>
+      <div class="live-date-meta">
+        <span id="exp-live-status"></span>
+        <span class="live-attr-text">${OPEN_METEO_ATTRIBUTION}</span>
+        <button class="btn-ghost btn-xs" id="exp-live-close">×</button>
+      </div>
+    `;
+
+    bar.querySelectorAll<HTMLButtonElement>('[data-live-preset]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const p = btn.dataset.livePreset;
+        if (p === 'now') {
+          store.update({ liveWeatherEnabled: true, liveWeatherDate: null });
+        } else if (p === 'jan15') {
+          store.update({ liveWeatherEnabled: true, liveWeatherDate: getMostRecentPastDateIso(1, 15) });
+        } else if (p === 'feb15') {
+          store.update({ liveWeatherEnabled: true, liveWeatherDate: getMostRecentPastDateIso(2, 15) });
+        } else if (p === 'dec25') {
+          store.update({ liveWeatherEnabled: true, liveWeatherDate: getMostRecentPastDateIso(12, 25) });
+        }
+      });
+    });
+
+    const dateInput = bar.querySelector<HTMLInputElement>('#exp-live-date-input')!;
+    dateInput.addEventListener('change', () => {
+      const val = dateInput.value.trim();
+      const today = formatLocalTodayIso();
+      if (!val || val >= today) {
+        store.update({ liveWeatherEnabled: true, liveWeatherDate: null });
+      } else {
+        store.update({ liveWeatherEnabled: true, liveWeatherDate: val });
+      }
+    });
+
+    bar.querySelector('#exp-live-close')?.addEventListener('click', () => {
+      this.toggleLiveWeather(false);
+    });
+
+    this.liveBarMounted = true;
+  }
+
+  private renderLiveDateBar(): void {
+    if (!this.liveBarMounted) this.mountLiveDateBar();
+    const s = store.state;
+    const bar = this.root.querySelector<HTMLElement>('#exp-live-bar')!;
+    bar.classList.toggle('hidden', !s.liveWeatherEnabled);
+    if (!s.liveWeatherEnabled) return;
+
+    const jan15 = getMostRecentPastDateIso(1, 15);
+    const feb15 = getMostRecentPastDateIso(2, 15);
+    const dec25 = getMostRecentPastDateIso(12, 25);
+
+    const nowBtn = bar.querySelector<HTMLButtonElement>('#exp-lp-now')!;
+    nowBtn.textContent = `● ${t(s.lang, 'live_now')}`;
+    nowBtn.classList.toggle('active', s.liveWeatherDate === null);
+
+    const janBtn = bar.querySelector<HTMLButtonElement>('#exp-lp-jan15')!;
+    janBtn.textContent = `❄ ${t(s.lang, 'live_preset_jan15')}`;
+    janBtn.classList.toggle('active', s.liveWeatherDate === jan15);
+    janBtn.classList.toggle('is-hist', s.liveWeatherDate === jan15);
+
+    const febBtn = bar.querySelector<HTMLButtonElement>('#exp-lp-feb15')!;
+    febBtn.textContent = `❄ ${t(s.lang, 'live_preset_feb15')}`;
+    febBtn.classList.toggle('active', s.liveWeatherDate === feb15);
+    febBtn.classList.toggle('is-hist', s.liveWeatherDate === feb15);
+
+    const decBtn = bar.querySelector<HTMLButtonElement>('#exp-lp-dec25')!;
+    decBtn.textContent = `🎄 ${t(s.lang, 'live_preset_dec25')}`;
+    decBtn.classList.toggle('active', s.liveWeatherDate === dec25);
+    decBtn.classList.toggle('is-hist', s.liveWeatherDate === dec25);
+
+    const dateInput = bar.querySelector<HTMLInputElement>('#exp-live-date-input')!;
+    dateInput.max = formatLocalTodayIso();
+    dateInput.setAttribute('aria-label', t(s.lang, 'live_date_aria'));
+    if (document.activeElement !== dateInput) {
+      dateInput.value = s.liveWeatherDate ?? '';
+    }
+
+    const statusEl = bar.querySelector<HTMLElement>('#exp-live-status')!;
+    statusEl.innerHTML = this.weatherLoading
+      ? `<span class="spinner-xs"></span> ${t(s.lang, 'live_loading')}`
+      : '';
+
+    const closeBtn = bar.querySelector<HTMLButtonElement>('#exp-live-close')!;
+    closeBtn.setAttribute('aria-label', t(s.lang, 'close'));
+  }
+
+  private renderGeoSearchBox(): void {
+    const slot = this.root.querySelector<HTMLElement>('#exp-geo-search-slot')!;
+    const s = store.state;
+
+    if (!this.geoSearchMounted) {
+      slot.innerHTML = `
+        <div class="geo-search-wrap">
+          <div class="geo-search-box">
+            <span class="geo-search-icon" aria-hidden="true">📍</span>
+            <input
+              type="text"
+              class="geo-search-input"
+              id="exp-geo-input"
+              autocomplete="off"
+              spellcheck="false"
+            />
+            <button type="button" class="geo-search-clear hidden" id="exp-geo-clear">×</button>
+          </div>
+          <div class="geo-search-results hidden" id="exp-geo-results"></div>
+        </div>
+      `;
+
+      const input = slot.querySelector<HTMLInputElement>('#exp-geo-input')!;
+      const clearBtn = slot.querySelector<HTMLButtonElement>('#exp-geo-clear')!;
+
+      input.addEventListener('input', () => {
+        this.geoQuery = input.value;
+        clearBtn.classList.toggle('hidden', this.geoQuery.length === 0);
+        if (this.geoDebounceTimer !== null) window.clearTimeout(this.geoDebounceTimer);
+        if (this.geoQuery.trim().length < 3) {
+          this.geoDropdownOpen = false;
+          this.geoResults = [];
+          this.renderGeoDropdown();
+          return;
+        }
+        this.geoDebounceTimer = window.setTimeout(() => {
+          this.triggerGeoSearch(this.geoQuery, false);
+        }, 300);
+      });
+
+      input.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter') {
+          ev.preventDefault();
+          if (this.geoDebounceTimer !== null) window.clearTimeout(this.geoDebounceTimer);
+          if (this.geoResults.length > 0 && !this.geoSearching) {
+            this.selectGeocodedPlace(this.geoResults[0]);
+          } else if (this.geoQuery.trim().length >= 3) {
+            this.triggerGeoSearch(this.geoQuery, true);
+          }
+        } else if (ev.key === 'Escape') {
+          this.geoDropdownOpen = false;
+          this.renderGeoDropdown();
+        }
+      });
+
+      input.addEventListener('focus', () => {
+        if (this.geoResults.length > 0 || this.geoSearching || this.geoError) {
+          this.geoDropdownOpen = true;
+          this.renderGeoDropdown();
+        }
+      });
+
+      clearBtn.addEventListener('click', () => {
+        this.geoQuery = '';
+        this.geoResults = [];
+        this.geoError = null;
+        this.geoDropdownOpen = false;
+        input.value = '';
+        clearBtn.classList.add('hidden');
+        this.renderGeoDropdown();
+        input.focus();
+      });
+
+      this.geoSearchMounted = true;
+    }
+
+    const input = slot.querySelector<HTMLInputElement>('#exp-geo-input')!;
+    const clearBtn = slot.querySelector<HTMLButtonElement>('#exp-geo-clear')!;
+    input.placeholder = t(s.lang, 'geo_search_placeholder');
+    input.setAttribute('aria-label', t(s.lang, 'geo_search_aria'));
+    clearBtn.setAttribute('aria-label', t(s.lang, 'close'));
+    clearBtn.classList.toggle('hidden', this.geoQuery.length === 0);
+    slot.classList.toggle('hidden', !this.pack);
+  }
+
+  private renderGeoDropdown(): void {
+    const el = this.root.querySelector<HTMLElement>('#exp-geo-results');
+    if (!el) return;
+    const s = store.state;
+    if (!this.geoDropdownOpen) {
+      el.classList.add('hidden');
+      el.innerHTML = '';
+      return;
+    }
+    el.classList.remove('hidden');
+
+    if (this.geoSearching) {
+      el.innerHTML = `<div class="geo-results-empty"><span class="spinner-xs"></span> ${t(s.lang, 'geo_searching')}</div>`;
+      return;
+    }
+    if (this.geoError) {
+      el.innerHTML = `<div class="geo-results-empty">${escapeHtml(this.geoError)}</div>`;
+      return;
+    }
+    if (this.geoResults.length === 0) {
+      el.innerHTML = `
+        <div class="geo-results-empty">${t(s.lang, 'geo_no_results')}</div>
+        <div class="geo-results-foot">${GEOCODER_ATTRIBUTION}</div>
+      `;
+      return;
+    }
+
+    el.innerHTML = `
+      ${this.geoResults
+        .map(
+          (p, i) => `
+        <button type="button" class="geo-result-item ${p.inBounds ? '' : 'is-oob'}" data-geo-idx="${i}">
+          <div class="geo-result-top">
+            <span class="geo-result-name">${escapeHtml(p.name)}</span>
+            <span class="geo-cat-badge cat-${p.category}">${fmtPlaceCategory(p.category, s.lang)}</span>
+          </div>
+          <div class="geo-result-sub">
+            ${escapeHtml(p.subtitle || '')}${
+              !p.inBounds
+                ? ` · ⚠ ${t(s.lang, 'geo_out_of_bounds')} (${fmtLengthKm(p.distanceFromOriginM / 1000, s.units, s.lang, 1)})`
+                : ''
+            }
+          </div>
+        </button>
+      `,
+        )
+        .join('')}
+      <div class="geo-results-foot">${GEOCODER_ATTRIBUTION}</div>
+    `;
+
+    el.querySelectorAll<HTMLButtonElement>('[data-geo-idx]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const place = this.geoResults[Number(btn.dataset.geoIdx)];
+        if (place) this.selectGeocodedPlace(place);
+      });
+    });
+  }
+
+  private renderPinViews(): void {
+    const slot = this.root.querySelector<HTMLElement>('#exp-pin-card-slot');
+    const banner = this.root.querySelector<HTMLElement>('#exp-pin-banner');
+    if (!slot || !banner) return;
+
+    const s = store.state;
+    const fr = s.lang === 'fr';
+    const pin = this.activePin;
+    const rep = this.pinProximity;
+
+    if (!pin || !rep) {
+      slot.innerHTML = '';
+      banner.classList.add('hidden');
+      banner.innerHTML = '';
+      return;
+    }
+
+    const nr = rep.nearestRun;
+    const nl = rep.nearestLift;
+    const sr = rep.snowlineRelation;
+
+    const accessBadgeHtml = nr
+      ? nr.accessTier === 'ski_in_out'
+        ? `<span class="geo-access-badge is-ski-in">⛷ ${t(s.lang, 'geo_ski_in_out')}</span>`
+        : nr.accessTier === 'walkable'
+          ? `<span class="geo-access-badge is-walkable">🥾 ${t(s.lang, 'geo_walkable')}</span>`
+          : `<span class="geo-access-badge is-shuttle">🚌 ${t(s.lang, 'geo_shuttle')}</span>`
+      : '';
+
+    slot.innerHTML = `
+      <div class="geo-orient-card">
+        <div class="geo-orient-head">
+          <div class="geo-orient-title-wrap">
+            <div class="geo-orient-title">
+              <span class="geo-pin-dot"></span>
+              <span>${escapeHtml(pin.name)}</span>
+            </div>
+            <div class="geo-orient-sub tabular">
+              ${pin.category ? `<span class="geo-cat-badge cat-${pin.category}">${fmtPlaceCategory(pin.category, s.lang)}</span>` : ''}
+              <strong>${fmtElevM(pin.groundElevM, s.units, s.lang)}</strong>
+              ${accessBadgeHtml}
+            </div>
+          </div>
+          <button type="button" class="btn-ghost btn-xs" id="exp-pin-clear" title="${t(s.lang, 'geo_clear_pin')}" aria-label="${t(s.lang, 'geo_clear_pin')}">×</button>
+        </div>
+
+        <div class="geo-prox-list">
+          ${
+            nr
+              ? `
+            <button type="button" class="geo-prox-row is-clickable" id="exp-pin-jump-run" title="${fr ? 'Cliquer pour surligner cette piste en 3D' : 'Click to highlight this run in 3D'}">
+              <div class="geo-prox-left">
+                <span class="geo-prox-kicker">${t(s.lang, 'geo_nearest_run')}</span>
+                <span class="geo-prox-name">
+                  <span class="diff-dot" style="background:${difficultyDotHex(nr.difficulty)}"></span>
+                  <span>${escapeHtml(nr.name ?? nr.refCode ?? (fr ? 'Piste sans nom' : 'Unnamed run'))}</span>
+                </span>
+              </div>
+              <div class="geo-prox-right tabular">
+                <strong>${fmtDist2dM(nr.distance2dM, s.units, s.lang)}</strong>
+                <small>Δz ${fmtElevSignedM(nr.deltaZM, s.units, s.lang)}</small>
+              </div>
+            </button>`
+              : ''
+          }
+          ${
+            nl
+              ? `
+            <div class="geo-prox-row">
+              <div class="geo-prox-left">
+                <span class="geo-prox-kicker">${t(s.lang, 'geo_nearest_lift')}</span>
+                <span class="geo-prox-name">
+                  <span>🚡 ${escapeHtml(nl.name ?? fmtLiftType(nl.liftType, s.lang))}</span>
+                </span>
+                <span class="muted" style="font-size:10px">${fmtLiftType(nl.liftType, s.lang)} · ${
+                  nl.terminal === 'base' ? (fr ? 'Gare aval' : 'Base terminal') : fr ? 'Gare amont' : 'Top terminal'
+                }</span>
+              </div>
+              <div class="geo-prox-right tabular">
+                <strong>${fmtDist2dM(nl.distance2dM, s.units, s.lang)}</strong>
+                <small>Δz ${fmtElevSignedM(nl.deltaZM, s.units, s.lang)}</small>
+              </div>
+            </div>`
+              : ''
+          }
+        </div>
+
+        ${
+          sr
+            ? `
+          <div class="geo-snow-pill ${sr.status === 'above' ? 'is-above' : 'is-below'} tabular">
+            <span>${sr.status === 'above' ? '❄' : '🌧'} ${t(s.lang, sr.status === 'above' ? 'geo_above_snowline' : 'geo_below_snowline')} (${fmtElevM(sr.snowlineM, s.units, s.lang)})</span>
+            <strong>${fmtElevSignedM(sr.deltaM, s.units, s.lang)}</strong>
+          </div>`
+            : ''
+        }
+
+        <div class="geo-orient-foot" title="${t(s.lang, 'geo_disclaimer')}">
+          ${t(s.lang, 'geo_disclaimer')}
+        </div>
+      </div>
+    `;
+
+    slot.querySelector('#exp-pin-clear')?.addEventListener('click', () => this.clearPin());
+    slot.querySelector('#exp-pin-jump-run')?.addEventListener('click', () => {
+      if (!nr || !this.pack) return;
+      const run = this.pack.vectors.runs.find((r) => r.id === nr.runId);
+      if (run) this.selectRun(run);
+    });
+
+    // Floating compact pin pill on canvas (especially useful on mobile when drawer is closed)
+    banner.classList.remove('hidden');
+    banner.innerHTML = `
+      <span class="geo-pin-dot"></span>
+      <span class="exp-pin-banner-name">${escapeHtml(pin.name)}</span>
+      <span class="tabular muted">${fmtElevM(pin.groundElevM, s.units, s.lang)}</span>
+      ${accessBadgeHtml}
+      <button type="button" class="geo-search-clear" id="exp-pin-banner-clear" aria-label="${t(s.lang, 'geo_clear_pin')}">×</button>
+    `;
+    banner.querySelector('#exp-pin-banner-clear')?.addEventListener('click', () => this.clearPin());
+  }
+
+  private renderLiveWeatherCard(): void {
+    const slot = this.root.querySelector<HTMLElement>('#exp-live-wx-slot');
+    if (!slot) return;
+    const s = store.state;
+    if (!s.liveWeatherEnabled) {
+      slot.innerHTML = '';
+      return;
+    }
+
+    if (this.weatherLoading) {
+      slot.innerHTML = `
+        <div class="live-wx-card">
+          <div class="live-wx-head" style="margin-bottom:0">
+            <span class="live-wx-cond"><span class="spinner-xs"></span> ${t(s.lang, 'live_loading')}</span>
+          </div>
+        </div>
+      `;
+      return;
+    }
+
+    if (this.weatherError || !this.liveWeather) {
+      slot.innerHTML = `
+        <div class="live-wx-card is-error">
+          <div class="live-wx-head" style="margin-bottom:0">
+            <span class="muted" style="font-size:11.5px">⚠ ${escapeHtml(this.weatherError ?? t(s.lang, 'live_unavailable'))}</span>
+            <button type="button" class="btn-secondary btn-xs" id="exp-wx-retry">${t(s.lang, 'live_retry')}</button>
+          </div>
+        </div>
+      `;
+      slot.querySelector('#exp-wx-retry')?.addEventListener('click', () => {
+        void this.loadLiveWeather(true);
+      });
+      return;
+    }
+
+    const wx = this.liveWeather;
+    const summitM =
+      this.pack?.manifest.bounds_m.skiable_max_y_m ??
+      s.catalogBySlug.get(this.currentSlug)?.elevation_max_m ??
+      wx.p50ElevM;
+    const { icon, label } = describeWeather(wx, summitM, s.lang);
+    const surv = this.pack
+      ? computeAboveSnowline(this.pack.manifest.metrics.hypsometry_bins, wx.rainSnowLineM)
+      : null;
+
+    const precipStr =
+      wx.snowfallCmH > 0.05
+        ? `${fmtNumber(s.units === 'imperial' ? wx.snowfallCmH * INCHES_PER_CM : wx.snowfallCmH, s.lang, 1)} ${s.units === 'imperial' ? 'in/h' : 'cm/h'}`
+        : wx.rainMmH > 0.05
+          ? `${fmtNumber(wx.rainMmH, s.lang, 1)} mm/h`
+          : `${wx.cloudCoverPct}% ${s.lang === 'fr' ? 'nuages' : 'cloud'}`;
+
+    const fresh24Str = formatFreshSnow(wx.freshSnow24hCm, s.units, s.lang);
+    const fresh72Str = formatFreshSnow(wx.freshSnow72hCm, s.units, s.lang);
+
+    slot.innerHTML = `
+      <div class="live-wx-card ${wx.mode === 'historical' ? 'is-hist' : ''}">
+        <div class="live-wx-head">
+          <div class="live-wx-cond">
+            <span class="live-wx-icon">${icon}</span>
+            <span>${label}</span>
+          </div>
+          <span class="live-wx-time tabular">${formatWeatherTimestamp(wx, s.lang)}</span>
+        </div>
+
+        <div class="live-wx-grid tabular">
+          <div class="live-wx-cell" title="${s.lang === 'fr' ? 'Température brute maille' : 'Raw grid temperature'}: ${fmtTempC(wx.tempGridC, s.units, s.lang)} @ ${fmtElevM(wx.gridElevM, s.units, s.lang)}">
+            <span>${t(s.lang, 'live_temp_p50')} (${fmtElevM(wx.p50ElevM, s.units, s.lang)})</span>
+            <strong>${fmtTempC(wx.tempP50C, s.units, s.lang)}</strong>
+          </div>
+          <div class="live-wx-cell" title="0°C: ${fmtElevM(wx.freezingLevelM, s.units, s.lang)} (${wx.freezingLevelSource})">
+            <span>${t(s.lang, 'live_rainsnow_full')}</span>
+            <strong>❄ ${fmtElevM(wx.rainSnowLineM, s.units, s.lang)}${surv ? ` · ${fmtPct(surv.survivingSurfacePct, s.lang, 0)}` : ''}</strong>
+          </div>
+          <div class="live-wx-cell">
+            <span>${t(s.lang, 'live_wind')}</span>
+            <strong>💨 ${fmtWindKmh(wx.windSpeedKmh, s.units, s.lang)}</strong>
+          </div>
+          <div class="live-wx-cell">
+            <span>${t(s.lang, 'live_precip')}</span>
+            <strong>${precipStr}</strong>
+          </div>
+        </div>
+
+        <div class="live-wx-snowpack tabular">
+          <div class="live-wx-snowpack-item" title="${t(s.lang, 'live_snow_depth')} @ ${t(s.lang, 'live_at_grid')} ${fmtElevM(wx.gridElevM, s.units, s.lang)}">
+            <span>🏔 ${t(s.lang, 'live_snow_depth')}:</span>
+            <strong>${fmtSnowCm(wx.snowDepthCm, s.units, s.lang)}</strong>
+            <small class="muted">(${fmtElevM(wx.gridElevM, s.units, s.lang)})</small>
+          </div>
+          <div class="live-wx-snowpack-item">
+            <span class="live-wx-fresh-pill" title="${t(s.lang, 'live_fresh_snow')} 24h">${fresh24Str} / 24h</span>
+            <span class="live-wx-fresh-pill" title="${t(s.lang, 'live_fresh_snow')} 72h">${fresh72Str} / 72h</span>
+          </div>
+        </div>
+
+        <div class="live-wx-foot">
+          <span>${t(s.lang, 'live_attribution')}</span>
+        </div>
+      </div>
+    `;
+  }
+
+  private renderInspectorTabs(): void {
+    const host = this.root.querySelector<HTMLElement>('#exp-inspector-tabs-slot')!;
     const s = store.state;
     const fr = s.lang === 'fr';
     const light = s.theme === 'topo_light';
@@ -787,7 +1947,6 @@ export class Explore3DScreen {
     if (!this.pack) {
       const entry = s.catalogBySlug.get(s.exploreSlug);
       if (this.loadErrorSlug && entry) {
-        // Show rich catalog summary even when the 3D pack isn't pre-exported
         host.innerHTML = `
           <div class="panel-block">
             <h4>${fr ? 'Fiche Catalogue (2D)' : 'Catalog Sheet (2D)'}</h4>
@@ -840,16 +1999,16 @@ export class Explore3DScreen {
     host.querySelectorAll<HTMLButtonElement>('[data-itab]').forEach((b) => {
       b.onclick = () => {
         this.inspectorTab = b.dataset.itab as 'summary' | 'runs' | 'hypso';
-        this.renderInspector();
+        this.renderInspectorTabs();
       };
     });
 
     const body = host.querySelector<HTMLElement>('#exp-ibody')!;
 
     if (this.inspectorTab === 'summary') {
-      const slSurv = s.snowlineEnabled
-        ? computeAboveSnowline(m.hypsometry_bins, s.snowlineM)
-        : null;
+      const activeSnowM = this.getActiveSnowlineM();
+      const slSurv =
+        activeSnowM !== null ? computeAboveSnowline(m.hypsometry_bins, activeSnowM) : null;
       const vtmhUnit = s.units === 'imperial' ? 'VTFH' : 'VTMH';
       body.innerHTML = `
         <div class="kpi-grid tabular">
@@ -861,9 +2020,9 @@ export class Explore3DScreen {
           <div class="kpi-card"><span>${fr ? 'Pente P90 / Max' : 'Slope P90 / Max'}</span><strong>${fmtSlopeDeg(m.slopes.weighted_p90_slope_deg, s.lang)}</strong><small>Max ${fmtElevM(50, s.units, s.lang)}: ${fmtSlopeDeg(m.slopes.max_50m_slope_deg, s.lang)}</small></div>
         </div>
         ${
-          slSurv
+          slSurv && activeSnowM !== null
             ? `<div class="snow-live-card" style="margin-top:10px">
-                <strong>❄ ${fr ? 'Au-dessus de' : 'Above'} ${fmtElevM(s.snowlineM, s.units, s.lang)}${fr ? ' :' : ':'}</strong>
+                <strong>❄ ${fr ? 'Au-dessus de' : 'Above'} ${fmtElevM(activeSnowM, s.units, s.lang)}${fr ? ' :' : ':'}</strong>
                 <span class="tabular">${fmtPct(slSurv.survivingSurfacePct, s.lang, 0)} surface (${fmtAreaHa(slSurv.survivingSurfaceHa, s.units, s.lang)})</span>
               </div>`
             : ''
@@ -886,7 +2045,7 @@ export class Explore3DScreen {
       `;
     } else if (this.inspectorTab === 'runs') {
       body.innerHTML = `
-        <input class="inline-search" style="width:100%;margin-bottom:6px" id="exp-run-q" value="${this.runFilter}" placeholder="${
+        <input class="inline-search" style="width:100%;margin-bottom:6px" id="exp-run-q" value="${escapeHtml(this.runFilter)}" placeholder="${
           fr ? 'Filtrer les pistes (nom, ref, difficulté)…' : 'Filter runs (name, ref, difficulty)…'
         }" />
         <div class="muted tabular" id="exp-run-count" style="font-size:11px;margin-bottom:6px"></div>
@@ -926,7 +2085,7 @@ export class Explore3DScreen {
             (r) => `
           <button class="run-item ${this.selectedRun?.id === r.id ? 'active' : ''}" data-run-id="${r.id}">
             <div>
-              <strong>${r.name ?? r.ref_code ?? (fr ? 'Piste' : 'Run')}</strong>
+              <strong>${escapeHtml(r.name ?? r.ref_code ?? (fr ? 'Piste' : 'Run'))}</strong>
               <span class="muted">${fmtDifficultyRaw(r.difficulty_raw, s.lang)}${
                 r.is_catwalk_suspect ? (fr ? ' · Liaison' : ' · Catwalk') : ''
               }</span>
@@ -1060,7 +2219,6 @@ export class Explore3DScreen {
         </div>
       `;
 
-      // Interactive hypsometry hover illuminating exact elevation band on the 3D mountain
       body.querySelectorAll<HTMLElement>('.hypso-row').forEach((row) => {
         row.addEventListener('mouseenter', () => {
           this.diorama?.setHypsometryHighlight(
@@ -1078,7 +2236,13 @@ export class Explore3DScreen {
   dispose(): void {
     cancelAnimationFrame(this.rafId);
     this.unsub?.();
+    this.buildingsAbort?.abort();
+    this.weatherAbort?.abort();
+    this.geoAbort?.abort();
+    if (this.geoDebounceTimer !== null) window.clearTimeout(this.geoDebounceTimer);
     window.removeEventListener('resize', this.onResizeBound);
+    window.removeEventListener('keydown', this.onKeyBound);
+    document.removeEventListener('click', this.onDocClickBound);
     this.clearSelectedRunVisual();
     if (this.diorama) {
       this.scene.remove(this.diorama.root);
@@ -1087,6 +2251,131 @@ export class Explore3DScreen {
     this.controls?.dispose();
     this.renderer?.dispose();
   }
+}
+
+function escapeHtml(s: string): string {
+  return s
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function formatLocalTodayIso(): string {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+}
+
+function fmtPlaceCategory(cat: GeocodedPlaceCategory, lang: Lang): string {
+  switch (cat) {
+    case 'hotel':
+      return t(lang, 'geo_cat_hotel');
+    case 'chalet':
+      return t(lang, 'geo_cat_chalet');
+    case 'residence':
+      return t(lang, 'geo_cat_residence');
+    case 'street':
+      return t(lang, 'geo_cat_street');
+    default:
+      return t(lang, 'geo_cat_poi');
+  }
+}
+
+function difficultyDotHex(diff: DifficultyTier): string {
+  switch (diff) {
+    case 't1_beginner':
+      return '#22c55e';
+    case 't2_easy':
+      return '#3b82f6';
+    case 't3_intermediate':
+      return '#ef4444';
+    case 't4_advanced':
+    case 't5_expert':
+      return '#0f172a';
+    case 't6_extreme':
+      return '#eab308';
+    default:
+      return '#94a3b8';
+  }
+}
+
+function fmtDist2dM(m: number, units: UnitSystem, lang: Lang): string {
+  const ft = m * FEET_PER_METER;
+  if (units === 'imperial') return `${fmtNumber(Math.round(ft), lang, 0)} ft`;
+  if (units === 'dual') {
+    return `${fmtNumber(Math.round(m), lang, 0)} m · ${fmtNumber(Math.round(ft), lang, 0)} ft`;
+  }
+  if (m >= 1000) return `${fmtNumber(m / 1000, lang, 2)} km`;
+  return `${fmtNumber(Math.round(m), lang, 0)} m`;
+}
+
+function fmtWindKmh(kmh: number, units: UnitSystem, lang: Lang): string {
+  const mph = kmh * MILES_PER_KM;
+  if (units === 'imperial') return `${fmtNumber(mph, lang, 0)} mph`;
+  if (units === 'dual') return `${fmtNumber(kmh, lang, 0)} km/h · ${fmtNumber(mph, lang, 0)} mph`;
+  return `${fmtNumber(kmh, lang, 0)} km/h`;
+}
+
+function formatFreshSnow(cm: number | null, units: UnitSystem, lang: Lang): string {
+  if (cm === null || !Number.isFinite(cm)) return '—';
+  const inch = cm * INCHES_PER_CM;
+  const cmDec = cm > 0 && cm < 10 ? 1 : 0;
+  const inDec = inch > 0 && inch < 10 ? 1 : 0;
+  const prefix = cm > 0 ? '+' : '';
+  if (units === 'imperial') return `${prefix}${fmtNumber(inch, lang, inDec)} in`;
+  if (units === 'dual') {
+    return `${prefix}${fmtNumber(cm, lang, cmDec)} cm · ${prefix}${fmtNumber(inch, lang, inDec)} in`;
+  }
+  return `${prefix}${fmtNumber(cm, lang, cmDec)} cm`;
+}
+
+function describeWeather(
+  wx: LiveWeatherSnapshot,
+  summitElevM: number,
+  lang: Lang,
+): { icon: string; label: string } {
+  switch (wx.condition) {
+    case 'clear':
+      return { icon: wx.isDay ? '☀️' : '🌙', label: t(lang, 'wx_clear') };
+    case 'partly_cloudy':
+      return { icon: wx.isDay ? '⛅' : '☁️', label: t(lang, 'wx_partly_cloudy') };
+    case 'cloudy':
+      return { icon: '☁️', label: t(lang, 'wx_cloudy') };
+    case 'fog':
+      return { icon: '🌫️', label: t(lang, 'wx_fog') };
+    case 'rain':
+      if (summitElevM > wx.rainSnowLineM) {
+        return { icon: '🌨️', label: t(lang, 'wx_mountain_snow') };
+      }
+      return { icon: '🌧️', label: t(lang, 'wx_rain') };
+    case 'snow':
+      return { icon: '❄️', label: t(lang, 'wx_snow') };
+    case 'heavy_snow':
+      return { icon: '🌨️', label: t(lang, 'wx_heavy_snow') };
+    case 'storm':
+      return { icon: '⛈️', label: t(lang, 'wx_storm') };
+  }
+}
+
+function formatWeatherTimestamp(wx: LiveWeatherSnapshot, lang: Lang): string {
+  if (wx.mode === 'live') {
+    const timePart = wx.observedAtIso.includes('T')
+      ? wx.observedAtIso.split('T')[1].slice(0, 5)
+      : '';
+    return timePart ? `${t(lang, 'live_now')} · ${timePart}` : t(lang, 'live_now');
+  }
+  if (wx.dateIso) {
+    const [y, m, d] = wx.dateIso.split('-').map(Number);
+    const dt = new Date(Date.UTC(y, m - 1, d));
+    return new Intl.DateTimeFormat(lang === 'fr' ? 'fr-FR' : 'en-US', {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+      timeZone: 'UTC',
+    }).format(dt);
+  }
+  return t(lang, 'live_now');
 }
 
 function distPointToSeg2D(

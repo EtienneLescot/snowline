@@ -71,6 +71,8 @@ export interface CatalogEntry {
   snowfall_mean_cm_adjusted: number | null;
   era5_grid_elevation_m: number | null;
   hypsometry_bins: HypsometryBin[];
+  centroid_lat?: number;
+  centroid_lon?: number;
 }
 
 export interface LinearBreakdown {
@@ -265,6 +267,8 @@ export interface Domain3DPackManifest {
     dem_source: string;
   };
   dem_reconciliation_median_delta_m: number;
+  origin_lat?: number;
+  origin_lon?: number;
   metrics: ComputedDomainMetrics;
   attributions: string[];
 }
@@ -333,4 +337,170 @@ export interface HealthInfo {
   mode: 'local_server' | 'static';
   on_demand_3d: boolean;
   domains_comparable?: number;
+}
+
+// ============================================================================
+// SDD v1.2 Contracts: Atmosphere Moods, 3D Buildings, Geocoding & Live Weather
+// (`specs/07-buildings-geocoding-moods-and-live-weather.md`)
+// ============================================================================
+
+export type AtmosphereMood =
+  | 'carto_alpine'
+  | 'bluebird_snow'
+  | 'alpenglow'
+  | 'storm_powder'
+  | 'night_ski';
+
+export type BuildingRoofStyle = 'pitched' | 'flat';
+
+/**
+ * Simplified OSM building footprint in Three.js local metric ENU coordinates
+ * (`xM = +East`, `zM = +South = -North`), ready for single-draw-call extrusion
+ * and bilinear terrain draping.
+ */
+export interface BuildingFootprint3D {
+  /** OSM way identifier (e.g. `"way/123456"`). */
+  id: string;
+  /** Counter-clockwise closed ring of `[xM, zM]` vertices in meters (3..24 points, no duplicate closing point). */
+  polygon: [number, number][];
+  centroidXM: number;
+  centroidZM: number;
+  /** Inferred total building height in meters (`[3.0, 60.0]`). */
+  heightM: number;
+  roofStyle: BuildingRoofStyle;
+  /** Raw OSM building/tourism classification (e.g. `'hotel'`, `'chalet'`, `'yes'`). */
+  buildingType: string;
+  /** 2D footprint area in square meters. */
+  areaSqM: number;
+  /** Deterministic `[0, 1)` hash derived from OSM ID for facade tint and window pattern. */
+  hash: number;
+}
+
+export type GeocodedPlaceCategory = 'hotel' | 'chalet' | 'residence' | 'street' | 'poi';
+
+export interface GeocodedPlace {
+  id: string;
+  name: string;
+  subtitle: string;
+  category: GeocodedPlaceCategory;
+  lat: number;
+  lon: number;
+  /** True if the place lies within the active 3D terrain block bounds. */
+  inBounds: boolean;
+  /** 2D distance from the domain ENU origin in meters. */
+  distanceFromOriginM: number;
+  source: 'photon' | 'nominatim';
+}
+
+export interface PinMarker3D {
+  name: string;
+  subtitle?: string;
+  category?: GeocodedPlaceCategory;
+  xM: number;
+  zM: number;
+  groundElevM: number;
+  lat: number;
+  lon: number;
+}
+
+export type SkiAccessTier = 'ski_in_out' | 'walkable' | 'shuttle';
+
+export interface NearestRunReport {
+  runId: string;
+  name: string | null;
+  refCode: string | null;
+  difficulty: DifficultyTier;
+  distance2dM: number;
+  /** Ground-to-ground elevation delta (`runGroundElevM - pinGroundElevM`), excluding the +3 m drape offset. */
+  deltaZM: number;
+  pointXM: number;
+  pointZM: number;
+  pointGroundElevM: number;
+  isSkiInSkiOut: boolean;
+  accessTier: SkiAccessTier;
+}
+
+export interface NearestLiftReport {
+  liftId: string;
+  name: string | null;
+  liftType: LiftType;
+  terminal: 'base' | 'top';
+  distance2dM: number;
+  /** Ground-to-ground elevation delta (`terminalGroundElevM - pinGroundElevM`), excluding the +4 m terminal offset. */
+  deltaZM: number;
+  pointXM: number;
+  pointZM: number;
+  pointGroundElevM: number;
+}
+
+export interface PinSnowlineRelation {
+  status: 'above' | 'below';
+  snowlineM: number;
+  /** Signed altitude margin `groundElevM - snowlineM` (meters). */
+  deltaM: number;
+}
+
+export interface PinProximityReport {
+  pinXM: number;
+  pinZM: number;
+  groundElevM: number;
+  nearestRun: NearestRunReport | null;
+  nearestLift: NearestLiftReport | null;
+  snowlineRelation: PinSnowlineRelation | null;
+}
+
+export type WeatherCondition =
+  | 'clear'
+  | 'partly_cloudy'
+  | 'cloudy'
+  | 'fog'
+  | 'rain'
+  | 'snow'
+  | 'heavy_snow'
+  | 'storm';
+
+export type LiveWeatherMode = 'live' | 'historical';
+
+export interface LiveWeatherSnapshot {
+  slug: string;
+  mode: LiveWeatherMode;
+  /** `null` when live real-time, or `'YYYY-MM-DD'` when historical archive. */
+  dateIso: string | null;
+  /** Local ISO timestamp from Open-Meteo (e.g. `'2026-01-15T12:00'`). */
+  observedAtIso: string;
+  fetchedAtMs: number;
+  lat: number;
+  lon: number;
+  /** Open-Meteo model grid elevation in meters. */
+  gridElevM: number;
+  /** Domain median elevation (P50) in meters used for temperature adjustment. */
+  p50ElevM: number;
+  /** Raw Open-Meteo 2m air temperature at `gridElevM` (°C). */
+  tempGridC: number;
+  /** Lapse-rate adjusted temperature at `p50ElevM` (°C). */
+  tempP50C: number;
+  /** 0°C freezing level altitude in meters. */
+  freezingLevelM: number;
+  freezingLevelSource: 'model' | 'adiabatic';
+  /** Effective rain-snow line altitude (`clamp(freezingLevelM - 250, 0, 5500)` m). */
+  rainSnowLineM: number;
+  wmoCode: number;
+  condition: WeatherCondition;
+  precipMmH: number;
+  rainMmH: number;
+  snowfallCmH: number;
+  /** Normalized precipitation intensity `[0, 1]` for 3D particle density scaling. */
+  precipIntensity: number;
+  cloudCoverPct: number;
+  windSpeedKmh: number;
+  /** Snowpack depth on ground at `gridElevM` in cm (latest non-null hourly Open-Meteo `snow_depth` m -> cm). */
+  snowDepthCm: number | null;
+  /** Fresh snowfall accumulated over the preceding 24 hours in cm (summed from hourly `snowfall`). */
+  freshSnow24hCm: number | null;
+  /** Fresh snowfall accumulated over the preceding 72 hours in cm (summed from hourly `snowfall`). */
+  freshSnow72hCm: number | null;
+  isDay: boolean;
+  dailySnowfallSumCm: number | null;
+  dailyRainSumMm: number | null;
+  fromCache: boolean;
 }
