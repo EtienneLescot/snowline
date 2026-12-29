@@ -1,0 +1,1243 @@
+/* Snowline — Responsive Tablet & Mobile Stylesheet (`<= 1220px`, `<= 960px`, `<= 900px`, `<= 768px`, `<= 640px`) */
+
+/* ==========================================================================
+   1. Medium Desktop / Landscape Tablet (`<= 1220px`)
+   ========================================================================== */
+@media (max-width: 1220px) {
+  .topnav {
+    padding: 0 12px;
+    gap: 8px;
+  }
+
+  .topnav-left,
+  .topnav-right {
+    gap: 7px;
+  }
+
+  .nav-tab {
+    padding: 6px 9px;
+    font-size: 12.5px;
+  }
+
+  .search-trigger {
+    min-width: 150px;
+    gap: 8px;
+  }
+
+  .topnav-select {
+    max-width: 170px;
+  }
+}
+
+/* ==========================================================================
+   2. Tablet Column Tightening (`<= 1120px`)
+   ========================================================================== */
+@media (max-width: 1120px) {
+  .bible-sidebar,
+  .c3d-right-panel,
+  .explore-inspector {
+    width: 268px;
+  }
+
+  /* Trim 2 secondary numeric columns (Active Terrain + Slope P90) so tablet table never overflows */
+  .bt-row {
+    grid-template-columns:
+      28px
+      56px
+      minmax(130px, 1.3fr)
+      minmax(64px, 0.65fr)
+      minmax(68px, 0.68fr)
+      minmax(108px, 0.95fr)
+      minmax(86px, 0.78fr)
+      minmax(64px, 0.62fr)
+      100px;
+  }
+
+  .bt-row > :nth-child(5),
+  .bt-row > :nth-child(9) {
+    display: none;
+  }
+}
+
+@media (max-width: 1020px) {
+  .bt-row {
+    grid-template-columns:
+      28px
+      54px
+      minmax(120px, 1.3fr)
+      minmax(64px, 0.68fr)
+      minmax(68px, 0.70fr)
+      minmax(108px, 0.95fr)
+      minmax(86px, 0.80fr)
+      98px;
+  }
+
+  .bt-row > :nth-child(10) {
+    display: none;
+  }
+}
+
+/* ==========================================================================
+   3. Responsive Two-Tier TopNav (`<= 960px`)
+   ========================================================================== */
+@media (max-width: 960px) {
+  .topnav {
+    height: auto;
+    flex-wrap: wrap;
+    align-items: center;
+    padding: 6px 12px 4px;
+    gap: 6px 10px;
+  }
+
+  /* Promote .brand-btn and .topnav-tabs to direct flex children of .topnav */
+  .topnav-left {
+    display: contents;
+  }
+
+  .brand-btn {
+    order: 1;
+    padding: 4px 2px;
+    min-height: 36px;
+  }
+
+  .topnav-right {
+    order: 2;
+    margin-left: auto;
+    gap: 6px;
+    flex-wrap: nowrap;
+  }
+
+  .topnav-tabs {
+    order: 3;
+    flex-basis: 100%;
+    width: 100%;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    gap: 4px;
+    padding: 4px 0 2px;
+    border-top: 1px solid var(--border);
+  }
+
+  .topnav-tabs::-webkit-scrollbar {
+    display: none;
+  }
+
+  .nav-tab {
+    flex-shrink: 0;
+    white-space: nowrap;
+    min-height: 36px;
+    padding: 6px 11px;
+  }
+
+  .search-trigger {
+    min-width: 0;
+    padding: 6px 10px;
+    min-height: 36px;
+  }
+
+  .search-trigger kbd {
+    display: none;
+  }
+
+  .topnav-select {
+    max-width: 150px;
+    min-height: 36px;
+  }
+
+  .topnav-right .pill-btn {
+    min-height: 36px;
+    padding: 5px 9px;
+    white-space: nowrap;
+  }
+}
+
+/* ==========================================================================
+   4. Collapsible Drawers, Bottom Sheets, 3D HUD & Versus Stacking (`<= 900px`)
+   ========================================================================== */
+@media (max-width: 900px) {
+  /* --- Backdrop --- */
+  .mdrawer-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 40;
+    background: var(--backdrop-bg);
+    backdrop-filter: blur(2px);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.22s ease;
+  }
+
+  .mdrawer-backdrop.open {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  /* --- Floating Toggle Pill (FAB) inside .app-stage (always clears ComparisonDock!) --- */
+  .mfab-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    position: absolute;
+    right: 12px;
+    bottom: 12px;
+    z-index: 30;
+    min-height: 40px;
+    padding: 8px 14px;
+    border-radius: 999px;
+    border: 1px solid var(--accent);
+    background: var(--bg-glass);
+    backdrop-filter: blur(12px);
+    color: var(--text-main);
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+    box-shadow: var(--shadow);
+    transition: transform 0.16s ease, bottom 0.2s ease, background 0.16s ease;
+  }
+
+  .mfab-btn:active {
+    transform: scale(0.96);
+  }
+
+  .mfab-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 20px;
+    height: 20px;
+    padding: 0 6px;
+    border-radius: 999px;
+    background: var(--accent);
+    color: var(--accent-ink);
+    font-size: 11px;
+    font-weight: 700;
+  }
+
+  /* Lift Explore 3D FAB cleanly above the 2D elevation profile drawer when open */
+  #slot-mobile-drawers.has-profile-open .mfab-btn {
+    bottom: 178px;
+  }
+
+  /* --- Drawer Sticky Sheet Header --- */
+  .mdrawer-sheet-head {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+    position: sticky;
+    top: -12px;
+    z-index: 8;
+    margin: -12px -14px 12px -14px;
+    padding: 8px 12px 10px 14px;
+    background: var(--bg-surface);
+    border-bottom: 1px solid var(--border);
+  }
+
+  .mdrawer-grabber {
+    display: block;
+    width: 38px;
+    height: 4px;
+    border-radius: 99px;
+    background: var(--border-strong);
+    margin: 0 auto 2px;
+  }
+
+  .mdrawer-sheet-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+
+  .mdrawer-sheet-title {
+    font-family: 'Space Grotesk', sans-serif;
+    font-size: 14px;
+    font-weight: 700;
+    color: var(--text-main);
+  }
+
+  .mdrawer-close-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 36px;
+    height: 36px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--bg-elevated);
+    color: var(--text-main);
+    font-size: 16px;
+    line-height: 1;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+
+  /* --- Bible Sidebar: Left Slide-Over Drawer --- */
+  .bible-sidebar {
+    position: fixed;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    width: min(330px, 88vw);
+    max-width: 88vw;
+    z-index: 42;
+    padding: 12px 14px calc(24px + env(safe-area-inset-bottom, 0px));
+    border-right: 1px solid var(--border-strong);
+    box-shadow: var(--shadow);
+    transform: translateX(-106%);
+    visibility: hidden;
+    transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), visibility 0s linear 0.24s;
+  }
+
+  .app-shell[data-mobile-drawer='bible'] .bible-sidebar {
+    transform: translateX(0);
+    visibility: visible;
+    transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), visibility 0s;
+  }
+
+  .bible-main {
+    width: 100%;
+  }
+
+  .bible-table-scroll {
+    padding-bottom: 72px;
+  }
+
+  /* --- Compare 3D & Explore 3D Right Inspector: Slide-Up Bottom Sheet --- */
+  .c3d-right-panel,
+  .explore-inspector {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    width: 100%;
+    max-width: 100%;
+    max-height: 76dvh;
+    z-index: 42;
+    border-left: none;
+    border-top: 1px solid var(--border-strong);
+    border-radius: 16px 16px 0 0;
+    padding: 12px 14px calc(20px + env(safe-area-inset-bottom, 0px));
+    box-shadow: 0 -14px 36px rgba(0, 0, 0, 0.42);
+    transform: translateY(106%);
+    visibility: hidden;
+    transition: transform 0.26s cubic-bezier(0.22, 1, 0.36, 1), visibility 0s linear 0.26s;
+  }
+
+  .app-shell[data-mobile-drawer='compare-3d'] .c3d-right-panel,
+  .app-shell[data-mobile-drawer='explore'] .explore-inspector {
+    transform: translateY(0);
+    visibility: visible;
+    transition: transform 0.26s cubic-bezier(0.22, 1, 0.36, 1), visibility 0s;
+  }
+
+  .c3d-canvas-host,
+  .exp-canvas-host,
+  .explore-left {
+    width: 100%;
+  }
+
+  /* --- Compact Horizontally Scrollable 3D HUD Toolbars --- */
+  #c3d-hud,
+  .c3d-hud {
+    flex-wrap: nowrap;
+    justify-content: flex-start;
+    overflow-x: auto;
+    overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    padding: 6px 10px;
+    gap: 6px;
+  }
+
+  #c3d-hud::-webkit-scrollbar,
+  .c3d-hud::-webkit-scrollbar {
+    display: none;
+  }
+
+  #c3d-hud .hud-group,
+  .c3d-hud .hud-group {
+    flex-wrap: nowrap;
+    flex-shrink: 0;
+    gap: 6px;
+  }
+
+  #exp-hud,
+  .exp-hud {
+    flex-direction: column;
+    align-items: stretch;
+    padding: 6px 10px;
+    gap: 5px;
+  }
+
+  #exp-hud .hud-group:first-child,
+  .exp-hud .hud-group:first-child {
+    width: 100%;
+    flex-wrap: nowrap;
+    justify-content: space-between;
+    gap: 6px;
+  }
+
+  #exp-hud .exp-title,
+  .exp-hud .exp-title {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 13px;
+  }
+
+  #exp-hud .hud-group:last-child,
+  .exp-hud .hud-group:last-child {
+    width: 100%;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    gap: 6px;
+  }
+
+  #exp-hud .hud-group:last-child::-webkit-scrollbar,
+  .exp-hud .hud-group:last-child::-webkit-scrollbar {
+    display: none;
+  }
+
+  .hud-top .pill-btn,
+  .hud-top .pill-toggle,
+  .hud-top .hud-select,
+  .hud-top .hud-slider,
+  .hud-top .seg-mini,
+  .hud-top .btn-ghost {
+    flex-shrink: 0;
+    white-space: nowrap;
+    min-height: 34px;
+  }
+
+  .hud-top .seg-mini button {
+    min-height: 28px;
+    padding: 4px 8px;
+    font-size: 11.5px;
+  }
+
+  .hud-top .hud-slider input {
+    width: 64px;
+  }
+
+  .hud-top .snow-slider {
+    width: 88px !important;
+    flex-shrink: 0;
+  }
+
+  /* --- Versus (`<= 900px`) 1-Column Stacking --- */
+  .vs-two-col,
+  .vs-bars-grid,
+  .vs-hypso-wrap,
+  .sliders-grid-2 {
+    grid-template-columns: 1fr;
+  }
+
+  .hbar-row {
+    grid-template-columns: 130px 1fr 106px;
+  }
+
+  .vs-header-bar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .vs-header-cta {
+    justify-content: flex-end;
+  }
+}
+
+/* ==========================================================================
+   5. Mobile/Tablet Bible Cards, Methodology & Versus Tables (`<= 768px`)
+   ========================================================================== */
+@media (max-width: 768px) {
+  .page-scroll {
+    padding: 12px 12px 24px;
+  }
+
+  /* --- Bible Toolbar --- */
+  .bible-toolbar {
+    flex-wrap: wrap;
+    padding: 8px 10px;
+    gap: 8px;
+  }
+
+  .toolbar-left {
+    width: 100%;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 6px;
+    font-size: 12px;
+  }
+
+  .toolbar-right {
+    width: 100%;
+    gap: 6px;
+  }
+
+  .bible-toolbar .inline-search {
+    flex: 1;
+    min-width: 0;
+    width: auto;
+    min-height: 38px;
+    font-size: 15px;
+  }
+
+  .bible-toolbar .btn-secondary,
+  .bible-toolbar .pill-toggle,
+  .bible-toolbar .chip-btn {
+    flex-shrink: 0;
+    min-height: 38px;
+  }
+
+  /* --- Bible Table Compact Tablet Rows (`601px–768px`) --- */
+  .bible-table-head {
+    padding-right: 0;
+  }
+
+  .bt-row {
+    grid-template-columns: 26px 46px minmax(0, 1fr) 68px 68px 104px 92px;
+    padding: 0 8px;
+    gap: 5px;
+  }
+
+  /* Keep: Rank(1), Score(2), Name(3), Surface 3D(4), Eff. km(6), Drop(7), Actions(11) */
+  .bt-row > :nth-child(5),
+  .bt-row > :nth-child(8),
+  .bt-row > :nth-child(9),
+  .bt-row > :nth-child(10) {
+    display: none;
+  }
+
+  .score-bar {
+    width: 42px;
+  }
+
+  .bt-c-act {
+    gap: 5px;
+  }
+
+  .bt-c-act .act-btn {
+    min-height: 36px;
+    min-width: 36px;
+    padding: 4px 8px;
+    font-size: 12px;
+  }
+
+  /* --- Methodology (`<= 768px`) --- */
+  .methodo-head {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 12px;
+  }
+
+  .methodo-head h2 {
+    font-size: 18px;
+  }
+
+  .methodo-head .seg-tabs {
+    min-width: 0 !important;
+    width: 100%;
+  }
+
+  .methodo-head .seg-tab {
+    min-height: 38px;
+    padding: 6px 6px;
+    font-size: 11.5px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .std-cards,
+  .audit-grid {
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
+
+  .audit-picker {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .audit-picker .topnav-select {
+    flex: 1;
+    min-width: 0;
+    max-width: 100%;
+    min-height: 38px;
+  }
+
+  .audit-picker .btn-secondary {
+    min-height: 38px;
+  }
+
+  .mini-table {
+    display: block;
+    width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .code-block {
+    max-width: 100%;
+    font-size: 11px;
+  }
+
+  /* --- Versus Matrix Sticky Label Column --- */
+  .vs-matrix th:first-child,
+  .vs-matrix td:first-child {
+    position: sticky;
+    left: 0;
+    z-index: 1;
+    background: var(--bg-surface);
+    min-width: 132px;
+    box-shadow: 1px 0 0 var(--border);
+  }
+}
+
+/* ==========================================================================
+   6. Phone Ergonomics (`<= 640px`, targeted for `375px–430px` viewports)
+   ========================================================================== */
+@media (max-width: 640px) {
+  /* --- Phone TopNav: Compact Brand + Quick Search Icon + Toggles --- */
+  .topnav {
+    padding: 5px 8px 4px;
+    gap: 5px 6px;
+  }
+
+  .brand-btn {
+    gap: 5px;
+  }
+
+  .brand-btn svg {
+    width: 19px;
+    height: 19px;
+  }
+
+  .brand-word {
+    font-size: 12.5px;
+    letter-spacing: 0.08em;
+  }
+
+  .topnav-right {
+    gap: 5px;
+  }
+
+  /* Condense Search Trigger into crisp 🔍 icon button */
+  .search-trigger {
+    width: 36px;
+    height: 36px;
+    min-width: 36px;
+    padding: 0;
+    justify-content: center;
+    gap: 0;
+    overflow: hidden;
+  }
+
+  .search-trigger span {
+    font-size: 0;
+    line-height: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .search-trigger span::before {
+    content: '🔍';
+    font-size: 15px;
+  }
+
+  /* Hide verbose Size Standard <select> in narrow phone TopNav to prevent crowding */
+  .topnav-right #sel-size-std,
+  .topnav-right .topnav-select {
+    display: none;
+  }
+
+  .topnav-right .pill-btn {
+    min-height: 36px;
+    min-width: 36px;
+    padding: 0 8px;
+    font-size: 11.5px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .nav-tab {
+    min-height: 36px;
+    padding: 6px 10px;
+    font-size: 12px;
+  }
+
+  /* --- Phone Bible Compact Rows/Cards (Zero Horizontal Scroll) --- */
+  .bt-row {
+    grid-template-columns: 22px 40px minmax(0, 1fr) 64px 88px;
+    padding: 0 8px;
+    gap: 5px;
+  }
+
+  /* Keep: Rank(1), Score(2), Name+Country/Kind(3), Key Metric Surface 3D(4), Actions(11) */
+  .bt-row > :nth-child(5),
+  .bt-row > :nth-child(6),
+  .bt-row > :nth-child(7),
+  .bt-row > :nth-child(8),
+  .bt-row > :nth-child(9),
+  .bt-row > :nth-child(10) {
+    display: none;
+  }
+
+  .bt-c-rank {
+    font-size: 11px;
+    text-align: center;
+  }
+
+  .score-num {
+    font-size: 12.5px;
+  }
+
+  .score-bar {
+    width: 36px;
+  }
+
+  .bt-c-name {
+    min-width: 0;
+  }
+
+  .domain-link,
+  .domain-name {
+    font-size: 12.5px;
+  }
+
+  .domain-sub {
+    font-size: 10.5px;
+    gap: 4px;
+  }
+
+  .domain-sub .muted {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .bt-c-num {
+    font-size: 11.5px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .bt-c-act {
+    gap: 4px;
+  }
+
+  .bt-c-act .act-btn {
+    min-height: 38px;
+    min-width: 38px;
+    padding: 4px 7px;
+    font-size: 12px;
+    border-radius: 8px;
+  }
+
+  .bt-c-act .act-btn.act-pin {
+    min-width: 42px;
+  }
+
+  /* --- Phone ComparisonDock: Scrollable Chips + Prominent 3D 1:1 CTA --- */
+  .compare-dock {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+    padding: 6px 10px calc(6px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .dock-left {
+    width: 100%;
+    min-width: 0;
+    flex-wrap: nowrap;
+    gap: 6px;
+  }
+
+  .dock-title {
+    display: none;
+  }
+
+  .dock-slots {
+    flex: 1;
+    min-width: 0;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    gap: 6px;
+    padding: 1px 0;
+  }
+
+  .dock-slots::-webkit-scrollbar {
+    display: none;
+  }
+
+  .dock-pill {
+    flex-shrink: 0;
+    min-height: 34px;
+    padding: 3px 8px 3px 5px;
+    gap: 5px;
+  }
+
+  .dock-pill-name {
+    max-width: 118px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 12px;
+  }
+
+  .dock-move {
+    display: none;
+  }
+
+  .dock-remove {
+    min-width: 26px;
+    min-height: 26px;
+    font-size: 15px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .dock-add-btn {
+    flex-shrink: 0;
+    white-space: nowrap;
+    min-height: 34px;
+    padding: 4px 10px;
+    font-size: 12px;
+  }
+
+  .dock-actions {
+    width: 100%;
+    flex-wrap: nowrap;
+    justify-content: space-between;
+    gap: 6px;
+  }
+
+  .dock-actions button {
+    min-height: 38px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .dock-actions #dock-clear {
+    flex: 0 0 auto;
+    padding: 6px 9px;
+    font-size: 11.5px;
+  }
+
+  .dock-actions #dock-versus {
+    flex: 1;
+    padding: 6px 8px;
+    font-size: 11.5px;
+  }
+
+  .dock-actions #dock-3d {
+    flex: 1.35;
+    padding: 6px 10px;
+    font-size: 12px;
+    font-weight: 700;
+  }
+
+  /* --- Phone CommandPalette & RegionalPassPicker (Top-Aligned Above Keyboard!) --- */
+  .modal-backdrop {
+    padding: max(10px, env(safe-area-inset-top, 10px)) 8px 10px;
+    align-items: flex-start;
+  }
+
+  .cmd-modal,
+  .rp-modal {
+    width: 100%;
+    max-width: 100%;
+    max-height: calc(100dvh - 20px);
+    display: flex;
+    flex-direction: column;
+    border-radius: 12px;
+  }
+
+  .cmd-header {
+    padding: 9px 12px;
+    gap: 8px;
+  }
+
+  /* 16px prevents iOS Safari automatic viewport zoom on input focus */
+  .cmd-header input {
+    font-size: 16px;
+    min-height: 34px;
+  }
+
+  .cmd-clear-btn {
+    width: 34px;
+    height: 34px;
+    font-size: 18px;
+  }
+
+  .cmd-header kbd {
+    display: none;
+  }
+
+  .cmd-mode-bar {
+    padding: 8px 10px;
+    gap: 6px;
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .cmd-mode-pills {
+    width: 100%;
+  }
+
+  .cmd-mode-btn {
+    white-space: normal;
+    line-height: 1.25;
+    min-height: 36px;
+    padding: 5px 8px;
+    font-size: 11px;
+  }
+
+  .cmd-filter-3d {
+    width: 100%;
+    min-height: 36px;
+    justify-content: center;
+  }
+
+  .cmd-results {
+    max-height: min(52dvh, 380px);
+    flex: 1;
+  }
+
+  /* 2-line mobile card row so full resort name + metrics + big tap pills never collide */
+  .cmd-row {
+    flex-wrap: wrap;
+    padding: 10px 12px;
+    gap: 7px 8px;
+    min-height: 62px;
+  }
+
+  .cmd-row-main {
+    flex: 1 1 100% !important;
+    width: 100%;
+    min-width: 0;
+    flex-wrap: nowrap;
+    gap: 4px 6px;
+  }
+
+  .cmd-name {
+    font-size: 13.5px;
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  .cmd-row-meta {
+    flex: 1 1 100% !important;
+    width: 100%;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .cmd-row-meta .cmd-metric:nth-of-type(3) {
+    display: none;
+  }
+
+  .cmd-row-actions {
+    margin-left: auto;
+    gap: 6px;
+  }
+
+  .cmd-pin-btn,
+  .cmd-pin-pill,
+  .cmd-explore-btn {
+    min-height: 38px;
+    min-width: 40px;
+    padding: 0 11px;
+    font-size: 12px;
+  }
+
+  .cmd-footer {
+    padding: 8px 12px;
+    gap: 8px;
+  }
+
+  .cmd-footer-hints {
+    display: none;
+  }
+
+  .cmd-footer-actions {
+    width: 100%;
+    margin-left: 0;
+  }
+
+  .cmd-done-btn {
+    width: 100%;
+    min-height: 40px;
+    font-size: 13px;
+  }
+
+  .rp-item {
+    flex-wrap: wrap;
+    min-height: 44px;
+  }
+
+  .rp-item-meta {
+    flex-basis: 100%;
+    padding-left: 26px;
+  }
+
+  .rp-footer {
+    flex-wrap: wrap;
+  }
+
+  .rp-footer button {
+    flex: 1;
+    min-height: 40px;
+  }
+
+  /* --- Phone Versus --- */
+  .vs-card {
+    padding: 12px;
+  }
+
+  .vs-head-card {
+    min-width: 0;
+    flex: 1 1 100%;
+    padding: 10px 12px;
+  }
+
+  .vs-header-cta {
+    width: 100%;
+    display: flex;
+    gap: 8px;
+  }
+
+  .vs-header-cta button {
+    flex: 1;
+    min-height: 40px;
+  }
+
+  /* 2-line full-width horizontal comparison bars */
+  .hbar-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-rows: auto auto;
+    gap: 4px 8px;
+    margin-bottom: 10px;
+  }
+
+  .hbar-lbl {
+    grid-column: 1;
+    grid-row: 1;
+  }
+
+  .hbar-val {
+    grid-column: 2;
+    grid-row: 1;
+    white-space: nowrap;
+  }
+
+  .hbar-track {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    height: 8px;
+  }
+
+  .vs-sec-head .hud-slider {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .vs-sec-head .hud-slider input {
+    flex: 1;
+    max-width: 180px;
+  }
+
+  /* --- Phone 3D Overlays, Legends, Empty States & 2D Profile Drawer --- */
+  .scale-banner {
+    top: 8px;
+    left: 8px;
+    right: 8px;
+    max-width: calc(100% - 16px);
+    padding: 4px 8px;
+    gap: 4px 8px;
+    flex-wrap: wrap;
+    font-size: 10.5px;
+  }
+
+  .scale-banner .muted {
+    display: none;
+  }
+
+  .c3d-legend {
+    bottom: 10px;
+    left: 10px;
+    max-width: calc(100% - 134px);
+    flex-wrap: wrap;
+    gap: 4px 8px;
+    padding: 5px 8px;
+    font-size: 10.5px;
+  }
+
+  .exp-pick-hint {
+    bottom: 10px;
+    left: 10px;
+    max-width: calc(100% - 136px);
+    padding: 4px 8px;
+    font-size: 10.5px;
+    line-height: 1.3;
+  }
+
+  .diorama-label {
+    padding: 2px 6px;
+    font-size: 10.5px;
+    gap: 4px;
+  }
+
+  .dl-name {
+    max-width: 80px;
+  }
+
+  .dl-btn {
+    min-width: 24px;
+    min-height: 24px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .c3d-overlay-empty {
+    align-items: flex-start;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    touch-action: pan-y;
+    padding: 12px;
+  }
+
+  .empty-duels-box {
+    width: 100%;
+    max-width: 100%;
+    padding: 16px 14px;
+    margin: auto 0 !important;
+  }
+
+  .empty-duels-box h2 {
+    font-size: 17px;
+  }
+
+  .preset-duel-grid {
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+
+  .duel-card {
+    min-height: 54px;
+  }
+
+  .c3d-loading-banner {
+    top: 44px;
+    width: max-content;
+    max-width: calc(100% - 20px);
+  }
+
+  .loading-pill {
+    font-size: 11.5px;
+    padding: 6px 12px;
+  }
+
+  .c3d-loading-banner .empty-state {
+    padding: 16px 12px;
+    background: var(--bg-glass);
+    border: 1px solid var(--border-strong);
+    border-radius: 12px;
+    max-width: calc(100vw - 24px);
+    overflow-wrap: anywhere;
+  }
+
+  .profile-drawer {
+    height: 146px;
+    padding: 6px 10px;
+    gap: 4px;
+  }
+
+  #slot-mobile-drawers.has-profile-open .mfab-btn {
+    bottom: 154px;
+  }
+
+  .profile-head {
+    flex-wrap: wrap;
+    gap: 3px 8px;
+    white-space: normal;
+  }
+
+  .profile-meta {
+    display: block;
+    margin-left: 0;
+    font-size: 10.5px;
+  }
+
+  .profile-live-readout {
+    font-size: 11px;
+  }
+
+  .profile-svg {
+    height: 82px;
+  }
+
+  .hypso-row {
+    grid-template-columns: 74px 1fr 56px;
+  }
+
+  .probe-table {
+    display: block;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .toast-banner {
+    top: 94px;
+    left: 10px;
+    right: 10px;
+    text-align: center;
+  }
+}
+
+/* ==========================================================================
+   7. Touch Ergonomics (`pointer: coarse`)
+   ========================================================================== */
+@media (pointer: coarse) {
+  .btn-primary,
+  .btn-secondary,
+  .btn-ghost,
+  .pill-btn,
+  .pill-toggle,
+  .chip-btn,
+  .nav-tab,
+  .seg-tab,
+  .act-btn,
+  .run-item {
+    min-height: 38px;
+  }
+
+  .check-row {
+    min-height: 38px;
+  }
+
+  .check-row input[type='checkbox'] {
+    width: 18px;
+    height: 18px;
+  }
+
+  input[type='range'] {
+    min-height: 28px;
+  }
+}

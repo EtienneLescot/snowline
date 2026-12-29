@@ -34,6 +34,14 @@ type SortCol =
 const ROW_HEIGHT = 56;
 const QUICK_COUNTRIES = ['FR', 'CH', 'AT', 'IT', 'US', 'CA', 'JP', 'NO', 'DE', 'SE'];
 
+function escHtml(str: string): string {
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
 export class BibleScreen {
   private root: HTMLElement;
   private sidebarTab: 'weights' | 'filters' = 'weights';
@@ -162,17 +170,16 @@ export class BibleScreen {
       s.sizeStandard,
       s.preset,
       s.normalization,
-      s.minCompletenessPct,
       s.scope,
       s.countries,
-      s.minSurfaceHa,
-      s.minElevP50,
       s.onlyWith3D,
       s.onlyWithSnow,
     ]);
     if (forceSidebar || sig !== this.lastRenderSig) {
       this.lastRenderSig = sig;
       this.renderSidebar();
+    } else {
+      this.syncSidebarSliderReadouts();
     }
 
     this.renderToolbar(ranked.length, s.catalog.length);
@@ -226,10 +233,18 @@ export class BibleScreen {
           <div class="sliders-stack">
             ${PRIMARY_SLIDER_CRITERIA.map((c) => {
               const val = Math.round(s.weights[c.id] ?? 0);
+              let lbl = s.lang === 'fr' ? c.labelFr : c.labelEn;
+              if (s.units === 'imperial') {
+                if (c.id === 'effective_linear') {
+                  lbl = s.lang === 'fr' ? 'Miles utiles 3D' : 'Effective 3D mi';
+                } else if (c.id === 'lift_vtmh') {
+                  lbl = s.lang === 'fr' ? 'Remontées (VTFH)' : 'Lift Power (VTFH)';
+                }
+              }
               return `
                 <div class="slider-row">
                   <div class="slider-head">
-                    <span><i class="dot" style="background:${c.color}"></i>${s.lang === 'fr' ? c.labelFr : c.labelEn}</span>
+                    <span><i class="dot" style="background:${c.color}"></i>${lbl}</span>
                     <strong class="tabular" data-wval="${c.id}">${val}%</strong>
                   </div>
                   <input type="range" min="0" max="100" step="5" value="${val}" data-weight="${c.id}" />
@@ -247,7 +262,7 @@ export class BibleScreen {
           <div class="slider-row" style="margin-top:10px">
             <div class="slider-head">
               <span>${s.lang === 'fr' ? 'Complétude min.' : 'Min. completeness'}</span>
-              <strong class="tabular">${s.minCompletenessPct}%</strong>
+              <strong class="tabular" data-completeness-val>${s.minCompletenessPct}%</strong>
             </div>
             <input type="range" min="0" max="100" step="10" value="${s.minCompletenessPct}" id="sl-completeness" />
           </div>
@@ -264,7 +279,9 @@ export class BibleScreen {
               s.lang === 'fr' ? 'Sous-stations / Secteurs' : 'Sub-resorts / Sectors'
             }</option>
             <option value="regional_passes" ${s.scope === 'regional_passes' ? 'selected' : ''}>${
-              s.lang === 'fr' ? 'Forfaits régionaux (> 35 km)' : 'Regional Passes (> 35 km)'
+              s.lang === 'fr'
+                ? `Forfaits régionaux (> ${fmtLengthKm(35, s.units, s.lang)})`
+                : `Regional Passes (> ${fmtLengthKm(35, s.units, s.lang)})`
             }</option>
             <option value="all" ${s.scope === 'all' ? 'selected' : ''}>${
               s.lang === 'fr' ? 'Tous les niveaux' : 'All Levels'
@@ -284,14 +301,14 @@ export class BibleScreen {
           <div class="slider-row">
             <div class="slider-head">
               <span>${s.lang === 'fr' ? 'Surface damée min.' : 'Min. groomed surface'}</span>
-              <strong class="tabular">${s.minSurfaceHa} ha</strong>
+              <strong class="tabular" data-min-surf-val>${fmtAreaHa(s.minSurfaceHa, s.units, s.lang)}</strong>
             </div>
             <input type="range" min="0" max="600" step="20" value="${s.minSurfaceHa}" id="sl-min-surf" />
           </div>
           <div class="slider-row" style="margin-top:10px">
             <div class="slider-head">
               <span>${s.lang === 'fr' ? 'Altitude médiane P50 min.' : 'Min. median elev. P50'}</span>
-              <strong class="tabular">${s.minElevP50} m</strong>
+              <strong class="tabular" data-min-p50-val>${fmtElevM(s.minElevP50, s.units, s.lang)}</strong>
             </div>
             <input type="range" min="0" max="2800" step="100" value="${s.minElevP50}" id="sl-min-p50" />
           </div>
@@ -349,7 +366,10 @@ export class BibleScreen {
     });
 
     host.querySelector<HTMLInputElement>('#sl-completeness')?.addEventListener('input', (e) => {
-      store.update({ minCompletenessPct: Number((e.target as HTMLInputElement).value) });
+      const val = Number((e.target as HTMLInputElement).value);
+      const lbl = host.querySelector<HTMLElement>('[data-completeness-val]');
+      if (lbl) lbl.textContent = `${val}%`;
+      store.update({ minCompletenessPct: val }, { syncUrl: false });
     });
 
     host.querySelector<HTMLSelectElement>('#sel-scope')?.addEventListener('change', (e) => {
@@ -367,10 +387,16 @@ export class BibleScreen {
     });
 
     host.querySelector<HTMLInputElement>('#sl-min-surf')?.addEventListener('input', (e) => {
-      store.update({ minSurfaceHa: Number((e.target as HTMLInputElement).value) });
+      const val = Number((e.target as HTMLInputElement).value);
+      const lbl = host.querySelector<HTMLElement>('[data-min-surf-val]');
+      if (lbl) lbl.textContent = fmtAreaHa(val, store.state.units, store.state.lang);
+      store.update({ minSurfaceHa: val }, { syncUrl: false });
     });
     host.querySelector<HTMLInputElement>('#sl-min-p50')?.addEventListener('input', (e) => {
-      store.update({ minElevP50: Number((e.target as HTMLInputElement).value) });
+      const val = Number((e.target as HTMLInputElement).value);
+      const lbl = host.querySelector<HTMLElement>('[data-min-p50-val]');
+      if (lbl) lbl.textContent = fmtElevM(val, store.state.units, store.state.lang);
+      store.update({ minElevP50: val }, { syncUrl: false });
     });
     host.querySelector<HTMLInputElement>('#cb-only-snow')?.addEventListener('change', (e) => {
       store.update({ onlyWithSnow: (e.target as HTMLInputElement).checked });
@@ -391,8 +417,31 @@ export class BibleScreen {
     });
   }
 
+  private syncSidebarSliderReadouts(): void {
+    const s = store.state;
+    const host = this.root.querySelector<HTMLElement>('#bible-sidebar');
+    if (!host) return;
+    const compInp = host.querySelector<HTMLInputElement>('#sl-completeness');
+    if (compInp && document.activeElement !== compInp) compInp.value = String(s.minCompletenessPct);
+    const compLbl = host.querySelector<HTMLElement>('[data-completeness-val]');
+    if (compLbl) compLbl.textContent = `${s.minCompletenessPct}%`;
+
+    const surfInp = host.querySelector<HTMLInputElement>('#sl-min-surf');
+    if (surfInp && document.activeElement !== surfInp) surfInp.value = String(s.minSurfaceHa);
+    const surfLbl = host.querySelector<HTMLElement>('[data-min-surf-val]');
+    if (surfLbl) surfLbl.textContent = fmtAreaHa(s.minSurfaceHa, s.units, s.lang);
+
+    const p50Inp = host.querySelector<HTMLInputElement>('#sl-min-p50');
+    if (p50Inp && document.activeElement !== p50Inp) p50Inp.value = String(s.minElevP50);
+    const p50Lbl = host.querySelector<HTMLElement>('[data-min-p50-val]');
+    if (p50Lbl) p50Lbl.textContent = fmtElevM(s.minElevP50, s.units, s.lang);
+  }
+
   private renderToolbar(shown: number, total: number): void {
     const s = store.state;
+    const isFr = s.lang === 'fr';
+    const isStatic = s.health.mode === 'static' || !s.health.on_demand_3d;
+    const ready3d = s.catalog.filter((e) => e.has_3d_pack).length;
     const bar = this.root.querySelector<HTMLElement>('#bible-toolbar')!;
     const existingInput = bar.querySelector<HTMLInputElement>('#bible-q');
     const hadFocus = existingInput && document.activeElement === existingInput;
@@ -401,13 +450,12 @@ export class BibleScreen {
       bar.innerHTML = `
         <div class="toolbar-left">
           <strong class="tabular" id="bible-count"></strong>
-          <span class="badge-mode">${t(s.lang, s.health.mode === 'local_server' ? 'mode_local' : 'mode_static')}</span>
+          <span class="badge-mode" id="bible-mode-badge"></span>
+          <button type="button" class="pill-toggle bible-3d-pill hidden" id="btn-bible-3d-only"></button>
         </div>
         <div class="toolbar-right">
-          <input id="bible-q" class="inline-search" type="text" placeholder="${
-            s.lang === 'fr' ? 'Filtrer par nom, massif, pays…' : 'Filter by name, region, country…'
-          }" value="${s.searchFilter}" />
-          <button class="btn-secondary btn-sm" id="btn-export-csv">⬇ ${t(s.lang, 'bible_export_csv')}</button>
+          <input id="bible-q" class="inline-search" type="text" value="${escHtml(s.searchFilter)}" />
+          <button type="button" class="btn-secondary btn-sm" id="btn-export-csv"></button>
         </div>
       `;
       bar.querySelector<HTMLInputElement>('#bible-q')?.addEventListener('input', (e) => {
@@ -417,27 +465,57 @@ export class BibleScreen {
         );
       });
       bar.querySelector('#btn-export-csv')?.addEventListener('click', () => this.exportCsv());
+      bar.querySelector('#btn-bible-3d-only')?.addEventListener('click', () => {
+        store.update({ onlyWith3D: !store.state.onlyWith3D });
+      });
+    }
+
+    const inputEl = bar.querySelector<HTMLInputElement>('#bible-q');
+    if (inputEl) {
+      inputEl.placeholder = isFr
+        ? 'Filtrer par nom, massif, pays…'
+        : 'Filter by name, region, country…';
+      if (inputEl.value !== s.searchFilter && document.activeElement !== inputEl) {
+        inputEl.value = s.searchFilter;
+      }
+    }
+
+    const exportBtn = bar.querySelector<HTMLButtonElement>('#btn-export-csv');
+    if (exportBtn) {
+      exportBtn.textContent = `⬇ ${t(s.lang, 'bible_export_csv')}`;
     }
 
     const countEl = bar.querySelector<HTMLElement>('#bible-count');
     if (countEl) {
-      countEl.textContent =
-        s.lang === 'fr'
-          ? `${shown.toLocaleString('fr-FR')} domaines classés (sur ${total.toLocaleString('fr-FR')})`
-          : `${shown.toLocaleString('en-US')} ranked domains (of ${total.toLocaleString('en-US')})`;
+      countEl.textContent = isFr
+        ? `${shown.toLocaleString('fr-FR')} domaines classés (sur ${total.toLocaleString('fr-FR')})`
+        : `${shown.toLocaleString('en-US')} ranked domains (of ${total.toLocaleString('en-US')})`;
     }
-    const modeEl = bar.querySelector<HTMLElement>('.badge-mode');
+
+    const modeEl = bar.querySelector<HTMLElement>('#bible-mode-badge');
     if (modeEl) {
-      if (s.health.mode === 'local_server') {
+      if (!isStatic) {
         modeEl.textContent = t(s.lang, 'mode_local');
       } else {
-        const ready3d = s.catalog.filter((e) => e.has_3d_pack).length;
-        modeEl.textContent =
-          s.lang === 'fr'
-            ? `Atlas Web · ${ready3d} maquettes 3D prêtes`
-            : `Web Atlas · ${ready3d} 3D dioramas ready`;
+        modeEl.textContent = isFr
+          ? `Atlas Web · ${ready3d} maquettes 3D prêtes`
+          : `Web Atlas · ${ready3d} 3D dioramas ready`;
       }
     }
+
+    const pill3d = bar.querySelector<HTMLButtonElement>('#btn-bible-3d-only');
+    if (pill3d) {
+      pill3d.classList.toggle('hidden', !isStatic);
+      pill3d.classList.toggle('active', s.onlyWith3D);
+      pill3d.setAttribute('aria-pressed', String(s.onlyWith3D));
+      pill3d.textContent = `${s.onlyWith3D ? '✓ ' : ''}🏔 ${
+        isFr ? `3D prêts (${ready3d})` : `3D ready (${ready3d})`
+      }`;
+      pill3d.title = isFr
+        ? 'Filtrer uniquement les domaines avec maquette 3D pré-exportée'
+        : 'Show only domains with a preloaded 3D diorama';
+    }
+
     if (hadFocus) bar.querySelector<HTMLInputElement>('#bible-q')?.focus();
   }
 
@@ -451,25 +529,35 @@ export class BibleScreen {
     head.innerHTML = `
       <div class="bt-row bt-head-row">
         <div class="bt-c-rank">#</div>
-        <button class="bt-c-score bt-sort" data-sort="score">Score${arrow('score')}</button>
-        <button class="bt-c-name bt-sort" data-sort="name">${s.lang === 'fr' ? 'Domaine' : 'Domain'}${arrow('name')}</button>
-        <button class="bt-c-num bt-sort ${hi('surf_groomed')}" data-sort="surf_groomed">${
+        <button type="button" class="bt-c-score bt-sort" data-sort="score">Score${arrow('score')}</button>
+        <button type="button" class="bt-c-name bt-sort" data-sort="name">${s.lang === 'fr' ? 'Domaine' : 'Domain'}${arrow('name')}</button>
+        <button type="button" class="bt-c-num bt-sort ${hi('surf_groomed')}" data-sort="surf_groomed">${
           s.lang === 'fr' ? 'Surf. Damée' : 'Groomed'
         }${arrow('surf_groomed')}</button>
-        <button class="bt-c-num bt-sort ${hi('surf_active')}" data-sort="surf_active">${
+        <button type="button" class="bt-c-num bt-sort ${hi('surf_active')}" data-sort="surf_active">${
           s.lang === 'fr' ? 'Terrain Actif' : 'Active'
         }${arrow('surf_active')}</button>
-        <button class="bt-c-num bt-sort ${hi('lin_effective')}" data-sort="lin_effective">${
-          s.lang === 'fr' ? 'Km Utiles 3D' : 'Eff. 3D km'
+        <button type="button" class="bt-c-num bt-sort ${hi('lin_effective')}" data-sort="lin_effective">${
+          s.lang === 'fr'
+            ? s.units === 'imperial'
+              ? 'Mi Utiles 3D'
+              : 'Km Utiles 3D'
+            : s.units === 'imperial'
+              ? 'Eff. 3D mi'
+              : 'Eff. 3D km'
         }${arrow('lin_effective')}</button>
-        <button class="bt-c-num bt-sort" data-sort="drop">${
+        <button type="button" class="bt-c-num bt-sort" data-sort="drop">${
           s.lang === 'fr' ? 'Déniv. DAG' : 'Cont. Drop'
         }${arrow('drop')}</button>
-        <button class="bt-c-num bt-sort" data-sort="p50">${
+        <button type="button" class="bt-c-num bt-sort" data-sort="p50">${
           s.lang === 'fr' ? 'Alt. P50' : 'Elev. P50'
         }${arrow('p50')}</button>
-        <button class="bt-c-num bt-sort" data-sort="slope">Pente P90${arrow('slope')}</button>
-        <button class="bt-c-num bt-sort" data-sort="snow">Neige ERA5${arrow('snow')}</button>
+        <button type="button" class="bt-c-num bt-sort" data-sort="slope">${
+          s.lang === 'fr' ? 'Pente P90' : 'Slope P90'
+        }${arrow('slope')}</button>
+        <button type="button" class="bt-c-num bt-sort" data-sort="snow">${
+          s.lang === 'fr' ? 'Neige ERA5' : 'ERA5 Snow'
+        }${arrow('snow')}</button>
         <div class="bt-c-act">${s.lang === 'fr' ? 'Actions' : 'Actions'}</div>
       </div>
     `;
@@ -528,15 +616,21 @@ export class BibleScreen {
     this.rowsHost.style.transform = `translateY(${startIdx * ROW_HEIGHT}px)`;
     const hi = (std: string) => (s.sizeStandard === std ? 'col-highlight' : '');
 
+    const isFr = s.lang === 'fr';
+    const isStatic = s.health.mode === 'static' || !s.health.on_demand_3d;
+    const isFull = s.compareSlugs.length >= 4;
+
     const html: string[] = [];
     for (let i = startIdx; i < endIdx; i++) {
       const r = rows[i];
       const e = r.entry;
       const slotIdx = s.compareSlugs.indexOf(e.slug);
       const isPinned = slotIdx >= 0;
+      const atCapacity = !isPinned && isFull;
       const slotColor = isPinned ? SLOT_COLORS[slotIdx] : '';
       const flags = e.countries.map(countryFlag).join(' ');
       const kindKey = `kind_${e.kind}` as const;
+      const has3D = e.has_3d_pack || !isStatic;
 
       // Top 3 contribution segments
       const contribSegs = Object.entries(r.contributions)
@@ -548,24 +642,58 @@ export class BibleScreen {
         })
         .join('');
 
+      const dayUnit = isFr ? 'j' : 'd';
+      const era5Tooltip = isFr
+        ? `Brut ERA5 : ${Math.round(e.snow_days_30cm_raw ?? 0)} j · Grille ${fmtElevM(e.era5_grid_elevation_m, s.units, s.lang)}`
+        : `Raw ERA5: ${Math.round(e.snow_days_30cm_raw ?? 0)} d · Grid ${fmtElevM(e.era5_grid_elevation_m, s.units, s.lang)}`;
       const snowDisplay =
         e.snow_days_30cm_adjusted !== null
-          ? `<span title="Brut ERA5: ${Math.round(e.snow_days_30cm_raw ?? 0)} j · Grille ${Math.round(e.era5_grid_elevation_m ?? 0)} m">${Math.round(e.snow_days_30cm_adjusted)} j <em class="est-tag">Est.</em></span>`
-          : `<span class="na-val" title="${t(s.lang, 'na_tooltip')}">—</span>`;
+          ? `<span title="${escHtml(era5Tooltip)}">${Math.round(e.snow_days_30cm_adjusted)} ${dayUnit} <em class="est-tag">Est.</em></span>`
+          : `<span class="na-val" title="${escHtml(t(s.lang, 'na_tooltip'))}">—</span>`;
+
+      const completenessTitle = isFr
+        ? `Complétude données : ${Math.round(r.dataCompletenessPct)}%`
+        : `Data completeness: ${Math.round(r.dataCompletenessPct)}%`;
+      const runsUnit = isFr ? 'pistes' : 'runs';
+      const above2000Label = s.units === 'imperial' ? '&gt;6,562 ft' : '&gt;2000m';
+      const pinTitle = isPinned
+        ? isFr
+          ? `Retirer ${e.name} de la comparaison`
+          : `Remove ${e.name} from comparison`
+        : atCapacity
+          ? isFr
+            ? 'Limite atteinte (4/4) — retirez un domaine pour en ajouter un autre'
+            : 'Comparison full (4/4) — remove a domain before adding another'
+          : isFr
+            ? `Ajouter ${e.name} à la comparaison`
+            : `Add ${e.name} to comparison`;
+      const pinStyle = isPinned
+        ? `background:${slotColor};border-color:${slotColor};color:#07131e`
+        : atCapacity
+          ? 'opacity:0.45;cursor:not-allowed'
+          : '';
+      const title3D = has3D
+        ? isFr
+          ? `Ouvrir ${e.name} en Solo 3D`
+          : `Open ${e.name} in Solo 3D`
+        : isFr
+          ? `Fiche ${e.name} (maquette 3D non pré-exportée en mode web statique)`
+          : `${e.name} profile (3D diorama not preloaded in static web mode)`;
 
       html.push(`
-        <div class="bt-row ${isPinned ? 'row-pinned' : ''}" style="height:${ROW_HEIGHT}px">
+        <div class="bt-row ${isPinned ? 'row-pinned' : ''}" data-slug="${e.slug}" style="height:${ROW_HEIGHT}px;cursor:pointer">
           <div class="bt-c-rank tabular">${r.rank}</div>
           <div class="bt-c-score tabular">
             <div class="score-num">${r.score.toFixed(1)}</div>
-            <div class="score-bar" title="Complétude données: ${Math.round(r.dataCompletenessPct)}%">${contribSegs}</div>
+            <div class="score-bar" title="${escHtml(completenessTitle)}">${contribSegs}</div>
           </div>
-          <div class="bt-c-name">
-            <button class="domain-link" data-explore="${e.slug}">${e.name}</button>
+          <div class="bt-c-name" style="min-width:0">
+            <span class="domain-name" style="display:block;font-weight:600;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="${escHtml(e.name)}">${escHtml(e.name)}</span>
             <div class="domain-sub">
               <span>${flags}</span>
               <span class="kind-chip kind-${e.kind}">${t(s.lang, kindKey)}</span>
-              ${e.region_names[0] ? `<span class="muted">${e.region_names[0]}</span>` : ''}
+              ${isStatic && e.has_3d_pack ? '<span class="chip-3d">3D</span>' : ''}
+              ${e.region_names[0] ? `<span class="muted">${escHtml(e.region_names[0])}</span>` : ''}
             </div>
           </div>
           <div class="bt-c-num tabular ${hi('surf_groomed')}">
@@ -576,7 +704,7 @@ export class BibleScreen {
           </div>
           <div class="bt-c-num tabular ${hi('lin_effective')}">
             ${fmtLengthKm(e.effective_linear_3d_km, s.units, s.lang)}
-            <span class="sub-num">${e.downhill_run_count} pistes</span>
+            <span class="sub-num">${e.downhill_run_count} ${runsUnit}</span>
           </div>
           <div class="bt-c-num tabular">
             <strong>${fmtElevM(e.continuous_vertical_drop_m, s.units, s.lang)}</strong>
@@ -584,17 +712,15 @@ export class BibleScreen {
           </div>
           <div class="bt-c-num tabular">
             ${fmtElevM(e.elevation_p50_m, s.units, s.lang)}
-            <span class="sub-num">${fmtPct(e.pct_above_2000m, s.lang)} &gt;2000m</span>
+            <span class="sub-num">${fmtPct(e.pct_above_2000m, s.lang)} ${above2000Label}</span>
           </div>
           <div class="bt-c-num tabular">${fmtSlopeDeg(e.slope_p90_deg, s.lang)}</div>
           <div class="bt-c-num tabular">${snowDisplay}</div>
           <div class="bt-c-act">
-            <button class="act-btn ${isPinned ? 'pinned' : ''}" style="${
-              isPinned ? `border-color:${slotColor};color:${slotColor}` : ''
-            }" data-pin="${e.slug}" title="Comparer">
-              ${isPinned ? SLOT_LABELS[slotIdx] : '+'}
+            <button type="button" class="act-btn act-pin ${isPinned ? 'pinned' : ''} ${atCapacity ? 'is-full' : ''}" style="${pinStyle}" data-pin="${e.slug}" aria-pressed="${isPinned}" aria-disabled="${atCapacity}" title="${escHtml(pinTitle)}">
+              ${isPinned ? `✓ ${SLOT_LABELS[slotIdx]}` : atCapacity ? '4/4' : '+'}
             </button>
-            <button class="act-btn act-3d" data-3d="${e.slug}" title="Ouvrir en 3D">3D</button>
+            <button type="button" class="act-btn act-3d ${has3D ? 'act-3d-ready' : 'act-3d-unavailable act-3d-dim no-3d'}" data-3d="${e.slug}" title="${escHtml(title3D)}">3D</button>
           </div>
         </div>
       `);
@@ -602,14 +728,25 @@ export class BibleScreen {
 
     this.rowsHost.innerHTML = html.join('');
 
-    this.rowsHost.querySelectorAll<HTMLButtonElement>('[data-explore]').forEach((b) => {
-      b.onclick = () => store.navigate('explore', b.dataset.explore!);
-    });
-    this.rowsHost.querySelectorAll<HTMLButtonElement>('[data-pin]').forEach((b) => {
-      b.onclick = () => store.toggleCompareSlug(b.dataset.pin!);
-    });
-    this.rowsHost.querySelectorAll<HTMLButtonElement>('[data-3d]').forEach((b) => {
-      b.onclick = () => store.navigate('explore', b.dataset['3d']!);
+    this.rowsHost.querySelectorAll<HTMLDivElement>('.bt-row[data-slug]').forEach((row) => {
+      row.onclick = (ev) => {
+        const target = ev.target as HTMLElement;
+        const btn3d = target.closest<HTMLButtonElement>('[data-3d]');
+        if (btn3d) {
+          ev.stopPropagation();
+          store.navigate('explore', btn3d.dataset['3d']!);
+          return;
+        }
+        const btnPin = target.closest<HTMLButtonElement>('[data-pin]');
+        if (btnPin) {
+          ev.stopPropagation();
+          store.toggleCompareSlug(btnPin.dataset.pin!);
+          return;
+        }
+        if (window.getSelection()?.toString()) return;
+        // Clicking anywhere on the row safely toggles comparison — never accidentally yanks to /explore
+        store.toggleCompareSlug(row.dataset.slug!);
+      };
     });
   }
 

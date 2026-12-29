@@ -4,6 +4,14 @@ import { t } from '../i18n';
 import { store } from '../state';
 import { SLOT_COLORS, SLOT_LABELS } from '../units';
 
+function escHtml(str: string): string {
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
 export function renderComparisonDock(container: HTMLElement): void {
   const s = store.state;
   const slugs = s.compareSlugs;
@@ -13,8 +21,24 @@ export function renderComparisonDock(container: HTMLElement): void {
     return;
   }
 
+  const isFr = s.lang === 'fr';
+  const dockAria = isFr ? 'Barre de comparaison' : 'Comparison dock';
+  const addTitle = isFr ? 'Ajouter un domaine à la comparaison' : 'Add a domain to comparison';
+  const clearTitle = isFr ? 'Vider la sélection' : 'Clear selection';
+  const versusTitle =
+    slugs.length < 2
+      ? isFr
+        ? 'Ajoutez au moins 2 domaines pour ouvrir le Face-à-Face'
+        : 'Add at least 2 domains to open Head-to-Head'
+      : isFr
+        ? 'Comparer dans la vue analytique Face-à-Face'
+        : 'Compare in analytical Head-to-Head view';
+  const compare3dTitle = isFr
+    ? 'Comparer les domaines côte à côte en 3D 1:1'
+    : 'Compare domains side-by-side in 1:1 3D';
+
   container.innerHTML = `
-    <div class="compare-dock">
+    <div class="compare-dock" role="region" aria-label="${dockAria}">
       <div class="dock-left">
         <span class="dock-title">${t(s.lang, 'dock_title')} (${slugs.length}/4)</span>
         <div class="dock-slots">
@@ -22,31 +46,44 @@ export function renderComparisonDock(container: HTMLElement): void {
             .map((slug, i) => {
               const entry = s.catalogBySlug.get(slug);
               const name = entry?.name ?? slug;
+              const safeName = escHtml(name);
               const col = SLOT_COLORS[i];
+              const exploreTitle = isFr ? `Explorer ${name} en 3D` : `Explore ${name} in 3D`;
+              const moveLeftTitle = isFr ? 'Déplacer à gauche' : 'Move left';
+              const moveRightTitle = isFr ? 'Déplacer à droite' : 'Move right';
+              const removeTitle = isFr ? `Retirer ${name}` : `Remove ${name}`;
               return `
                 <div class="dock-pill" style="--slot-color: ${col}">
                   <span class="slot-dot" style="background: ${col}">${SLOT_LABELS[i]}</span>
-                  <button class="dock-pill-name" data-explore="${slug}">${name}</button>
-                  ${i > 0 ? `<button class="dock-move" data-move="${slug}" data-dir="-1" title="←">‹</button>` : ''}
-                  ${i < slugs.length - 1 ? `<button class="dock-move" data-move="${slug}" data-dir="1" title="→">›</button>` : ''}
-                  <button class="dock-remove" data-remove="${slug}" title="Retirer">×</button>
+                  <button type="button" class="dock-pill-name" data-explore="${slug}" title="${escHtml(exploreTitle)}">${safeName}</button>
+                  ${
+                    i > 0
+                      ? `<button type="button" class="dock-move" data-move="${slug}" data-dir="-1" title="${moveLeftTitle}" aria-label="${moveLeftTitle}">‹</button>`
+                      : ''
+                  }
+                  ${
+                    i < slugs.length - 1
+                      ? `<button type="button" class="dock-move" data-move="${slug}" data-dir="1" title="${moveRightTitle}" aria-label="${moveRightTitle}">›</button>`
+                      : ''
+                  }
+                  <button type="button" class="dock-remove" data-remove="${slug}" title="${escHtml(removeTitle)}" aria-label="${escHtml(removeTitle)}">×</button>
                 </div>
               `;
             })
             .join('')}
           ${
             slugs.length < 4
-              ? `<button class="dock-add-btn" id="dock-add">${t(s.lang, 'dock_add')}</button>`
+              ? `<button type="button" class="dock-add-btn" id="dock-add" title="${addTitle}">${t(s.lang, 'dock_add')}</button>`
               : ''
           }
         </div>
       </div>
       <div class="dock-actions">
-        <button class="btn-ghost btn-sm" id="dock-clear">${t(s.lang, 'dock_clear')}</button>
-        <button class="btn-secondary btn-sm" id="dock-versus" ${slugs.length < 2 ? 'disabled' : ''}>
+        <button type="button" class="btn-ghost btn-sm" id="dock-clear" title="${clearTitle}">${t(s.lang, 'dock_clear')}</button>
+        <button type="button" class="btn-secondary btn-sm" id="dock-versus" title="${versusTitle}" ${slugs.length < 2 ? 'disabled' : ''}>
           📊 ${t(s.lang, 'dock_versus')}
         </button>
-        <button class="btn-primary btn-sm" id="dock-3d">
+        <button type="button" class="btn-primary btn-sm" id="dock-3d" title="${compare3dTitle}">
           🏔 ${t(s.lang, 'dock_compare3d')}
         </button>
       </div>
@@ -64,7 +101,7 @@ export function renderComparisonDock(container: HTMLElement): void {
     b.onclick = () => store.toggleCompareSlug(b.dataset.remove!);
   });
   container.querySelector('#dock-add')?.addEventListener('click', () => {
-    store.update({ commandPaletteOpen: true }, { syncUrl: false });
+    store.openCommandPalette('add');
   });
   container.querySelector('#dock-clear')?.addEventListener('click', () => {
     store.setCompareSlugs([]);

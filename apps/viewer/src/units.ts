@@ -12,9 +12,19 @@ export const INCHES_PER_CM = 0.3937007874015748;
 export const SQMI_PER_SQKM = 0.3861021585424458;
 
 export const SLOT_COLORS = ['#38bdf8', '#fb7185', '#fbbf24', '#34d399'] as const;
+export const SLOT_COLORS_LIGHT = ['#0284c7', '#e11d48', '#d97706', '#059669'] as const;
 export const SLOT_LABELS = ['A', 'B', 'C', 'D'] as const;
 
-function numFmt(val: number, lang: Lang, decimals = 0): string {
+export function slotColor(index: number, lightTheme = false): string {
+  const palette = lightTheme ? SLOT_COLORS_LIGHT : SLOT_COLORS;
+  return palette[index % palette.length];
+}
+
+export function slotTextColor(lightTheme = false): string {
+  return lightTheme ? '#ffffff' : '#07131e';
+}
+
+export function fmtNumber(val: number, lang: Lang, decimals = 0): string {
   return new Intl.NumberFormat(lang === 'fr' ? 'fr-FR' : 'en-US', {
     minimumFractionDigits: decimals,
     maximumFractionDigits: decimals,
@@ -29,57 +39,152 @@ export function fmtAreaHa(ha: number | null | undefined, units: UnitSystem, lang
   if (!isValidNum(ha)) return '—';
   const ac = ha * ACRES_PER_HECTARE;
   const haDec = ha < 20 ? 1 : 0;
-  if (units === 'imperial') return `${numFmt(ac, lang, 0)} ac`;
-  if (units === 'dual') return `${numFmt(ha, lang, haDec)} ha · ${numFmt(ac, lang, 0)} ac`;
-  return `${numFmt(ha, lang, haDec)} ha`;
+  const acDec = ac < 20 ? 1 : 0;
+  if (units === 'imperial') return `${fmtNumber(ac, lang, acDec)} ac`;
+  if (units === 'dual') return `${fmtNumber(ha, lang, haDec)} ha · ${fmtNumber(ac, lang, acDec)} ac`;
+  return `${fmtNumber(ha, lang, haDec)} ha`;
 }
 
-export function fmtLengthKm(km: number | null | undefined, units: UnitSystem, lang: Lang): string {
+export function fmtAreaKm2(km2: number | null | undefined, units: UnitSystem, lang: Lang): string {
+  if (!isValidNum(km2)) return '—';
+  const sqmi = km2 * SQMI_PER_SQKM;
+  const kmDec = km2 < 100 ? 1 : 0;
+  const miDec = sqmi < 100 ? 1 : 0;
+  if (units === 'imperial') return `${fmtNumber(sqmi, lang, miDec)} mi²`;
+  if (units === 'dual') {
+    return `${fmtNumber(km2, lang, kmDec)} km² · ${fmtNumber(sqmi, lang, miDec)} mi²`;
+  }
+  return `${fmtNumber(km2, lang, kmDec)} km²`;
+}
+
+export function fmtLengthKm(
+  km: number | null | undefined,
+  units: UnitSystem,
+  lang: Lang,
+  decimals?: number,
+): string {
   if (!isValidNum(km)) return '—';
   const mi = km * MILES_PER_KM;
-  const dec = km < 20 ? 1 : 0;
-  if (units === 'imperial') return `${numFmt(mi, lang, dec)} mi`;
-  if (units === 'dual') return `${numFmt(km, lang, dec)} km · ${numFmt(mi, lang, dec)} mi`;
-  return `${numFmt(km, lang, dec)} km`;
+  const kmDec = decimals ?? (km < 20 ? 1 : 0);
+  const miDec = decimals ?? (mi < 20 ? 1 : 0);
+  if (units === 'imperial') return `${fmtNumber(mi, lang, miDec)} mi`;
+  if (units === 'dual') return `${fmtNumber(km, lang, kmDec)} km · ${fmtNumber(mi, lang, miDec)} mi`;
+  return `${fmtNumber(km, lang, kmDec)} km`;
 }
 
-export function fmtElevM(m: number | null | undefined, units: UnitSystem, lang: Lang): string {
+export function fmtElevM(
+  m: number | null | undefined,
+  units: UnitSystem,
+  lang: Lang,
+  decimals = 0,
+): string {
   if (!isValidNum(m)) return '—';
   const ft = m * FEET_PER_METER;
-  if (units === 'imperial') return `${numFmt(ft, lang, 0)} ft`;
-  if (units === 'dual') return `${numFmt(m, lang, 0)} m · ${numFmt(ft, lang, 0)} ft`;
-  return `${numFmt(m, lang, 0)} m`;
+  if (units === 'imperial') return `${fmtNumber(ft, lang, decimals)} ft`;
+  if (units === 'dual') {
+    return `${fmtNumber(m, lang, decimals)} m · ${fmtNumber(ft, lang, decimals)} ft`;
+  }
+  return `${fmtNumber(m, lang, decimals)} m`;
+}
+
+export function fmtElevRangeM(
+  minM: number | null | undefined,
+  maxM: number | null | undefined,
+  units: UnitSystem,
+  lang: Lang,
+): string {
+  if (!isValidNum(minM) || !isValidNum(maxM)) return '—';
+  const minFt = minM * FEET_PER_METER;
+  const maxFt = maxM * FEET_PER_METER;
+  if (units === 'imperial') {
+    return `${fmtNumber(minFt, lang, 0)}–${fmtNumber(maxFt, lang, 0)} ft`;
+  }
+  if (units === 'dual') {
+    return `${fmtNumber(minM, lang, 0)}–${fmtNumber(maxM, lang, 0)} m (${fmtNumber(minFt, lang, 0)}–${fmtNumber(maxFt, lang, 0)} ft)`;
+  }
+  return `${fmtNumber(minM, lang, 0)}–${fmtNumber(maxM, lang, 0)} m`;
+}
+
+export function fmtElevSignedM(
+  m: number | null | undefined,
+  units: UnitSystem,
+  lang: Lang,
+): string {
+  if (!isValidNum(m)) return '—';
+  const sign = m >= 0 ? '+' : '';
+  const ft = m * FEET_PER_METER;
+  if (units === 'imperial') return `${sign}${fmtNumber(ft, lang, 0)} ft`;
+  if (units === 'dual') {
+    return `${sign}${fmtNumber(m, lang, 0)} m · ${sign}${fmtNumber(ft, lang, 0)} ft`;
+  }
+  return `${sign}${fmtNumber(m, lang, 0)} m`;
 }
 
 export function fmtSnowCm(cm: number | null | undefined, units: UnitSystem, lang: Lang): string {
   if (!isValidNum(cm)) return '—';
   const inch = cm * INCHES_PER_CM;
-  if (units === 'imperial') return `${numFmt(inch, lang, 0)} in`;
-  if (units === 'dual') return `${numFmt(cm, lang, 0)} cm · ${numFmt(inch, lang, 0)} in`;
-  return `${numFmt(cm, lang, 0)} cm`;
+  if (units === 'imperial') return `${fmtNumber(inch, lang, 0)} in`;
+  if (units === 'dual') return `${fmtNumber(cm, lang, 0)} cm · ${fmtNumber(inch, lang, 0)} in`;
+  return `${fmtNumber(cm, lang, 0)} cm`;
+}
+
+export function fmtSnowThresholdCm(cm: number, units: UnitSystem, lang: Lang): string {
+  const inch = Math.round(cm * INCHES_PER_CM);
+  if (units === 'imperial') return `≥${fmtNumber(inch, lang, 0)} in`;
+  if (units === 'dual') return `≥${fmtNumber(cm, lang, 0)} cm / ${fmtNumber(inch, lang, 0)} in`;
+  return `≥${fmtNumber(cm, lang, 0)} cm`;
 }
 
 export function fmtTempC(c: number | null | undefined, units: UnitSystem, lang: Lang): string {
   if (!isValidNum(c)) return '—';
-  if (units === 'imperial') return `${numFmt((c * 9) / 5 + 32, lang, 1)} °F`;
-  return `${numFmt(c, lang, 1)} °C`;
+  const f = (c * 9) / 5 + 32;
+  if (units === 'imperial') return `${fmtNumber(f, lang, 1)} °F`;
+  if (units === 'dual') return `${fmtNumber(c, lang, 1)} °C · ${fmtNumber(f, lang, 1)} °F`;
+  return `${fmtNumber(c, lang, 1)} °C`;
+}
+
+export function fmtLapseRate(units: UnitSystem, lang: Lang): string {
+  if (units === 'imperial') {
+    return lang === 'fr' ? '-3,6 °F / 1 000 ft' : '-3.6 °F / 1,000 ft';
+  }
+  if (units === 'dual') {
+    return lang === 'fr'
+      ? '-0,65 °C/100 m · -3,6 °F/1 000 ft'
+      : '-0.65 °C/100 m · -3.6 °F/1,000 ft';
+  }
+  return lang === 'fr' ? '-0,65 °C / 100 m' : '-0.65 °C / 100 m';
 }
 
 export function fmtSlopeDeg(deg: number | null | undefined, lang: Lang, showPct = false): string {
   if (!isValidNum(deg)) return '—';
-  const s = `${numFmt(deg, lang, 1)}°`;
+  const s = `${fmtNumber(deg, lang, 1)}°`;
   if (!showPct) return s;
   const pct = Math.tan((deg * Math.PI) / 180) * 100;
-  return `${s} (${numFmt(pct, lang, 0)} %)`;
+  return `${s} (${fmtNumber(pct, lang, 0)}${lang === 'fr' ? ' %' : '%'})`;
 }
 
 export function fmtPct(v: number | null | undefined, lang: Lang, decimals = 0): string {
   if (!isValidNum(v)) return '—';
-  return `${numFmt(v, lang, decimals)} %`;
+  return `${fmtNumber(v, lang, decimals)}${lang === 'fr' ? ' %' : '%'}`;
 }
 
-export function fmtVtmh(v: number | null | undefined, lang: Lang): string {
+export function fmtDays(d: number | null | undefined, lang: Lang): string {
+  if (!isValidNum(d)) return '—';
+  return `${fmtNumber(Math.round(d), lang, 0)} ${lang === 'fr' ? 'j' : 'd'}`;
+}
+
+export function fmtVtmh(
+  v: number | null | undefined,
+  lang: Lang,
+  units: UnitSystem = 'metric',
+): string {
   if (!isValidNum(v) || v <= 0) return '—';
-  if (v >= 1_000_000) return `${numFmt(v / 1_000_000, lang, 1)} M`;
-  return `${numFmt(v / 1_000, lang, 0)} k`;
+  const fmtScaled = (val: number): string => {
+    if (val >= 1_000_000) return `${fmtNumber(val / 1_000_000, lang, 1)} M`;
+    if (val >= 1_000) return `${fmtNumber(val / 1_000, lang, 0)} k`;
+    return fmtNumber(val, lang, 0);
+  };
+  if (units === 'imperial') return `${fmtScaled(v * FEET_PER_METER)} VTFH`;
+  if (units === 'dual') return `${fmtScaled(v)} VTMH · ${fmtScaled(v * FEET_PER_METER)} VTFH`;
+  return `${fmtScaled(v)} VTMH`;
 }

@@ -1,9 +1,11 @@
 // Snowline Viewer entry point (`apps/viewer/src/main.ts`).
 
 import './styles/main.css';
+import './styles/responsive.css';
 import { detectHealth, loadCatalogAndSources } from './api';
 import { renderCommandPalette } from './components/CommandPalette';
 import { renderComparisonDock } from './components/ComparisonDock';
+import { MobileDrawerController } from './components/MobileDrawers';
 import { renderRegionalPassPicker } from './components/RegionalPassPicker';
 import { renderTopNav } from './components/TopNav';
 import { BibleScreen } from './screens/BibleScreen';
@@ -19,9 +21,12 @@ interface DisposableScreen {
 
 const appRoot = document.querySelector<HTMLElement>('#app')!;
 appRoot.innerHTML = `
-  <div class="app-shell">
+  <div class="app-shell" id="app-shell">
     <div id="slot-topnav"></div>
-    <main class="app-main" id="slot-screen"></main>
+    <div class="app-stage">
+      <main class="app-main" id="slot-screen"></main>
+      <div id="slot-mobile-drawers"></div>
+    </div>
     <div id="slot-dock"></div>
     <div id="slot-cmd"></div>
     <div id="slot-rp"></div>
@@ -29,12 +34,16 @@ appRoot.innerHTML = `
   </div>
 `;
 
+const appShell = appRoot.querySelector<HTMLElement>('#app-shell')!;
 const topnavHost = appRoot.querySelector<HTMLElement>('#slot-topnav')!;
 const screenHost = appRoot.querySelector<HTMLElement>('#slot-screen')!;
+const mobileDrawersHost = appRoot.querySelector<HTMLElement>('#slot-mobile-drawers')!;
 const dockHost = appRoot.querySelector<HTMLElement>('#slot-dock')!;
 const cmdHost = appRoot.querySelector<HTMLElement>('#slot-cmd')!;
 const rpHost = appRoot.querySelector<HTMLElement>('#slot-rp')!;
 const toastHost = appRoot.querySelector<HTMLElement>('#slot-toast')!;
+
+const mobileDrawers = new MobileDrawerController(appShell, mobileDrawersHost, screenHost);
 
 let mountedRoute: ScreenRoute | null = null;
 let activeScreen: DisposableScreen | null = null;
@@ -62,16 +71,25 @@ function mountRouteIfNeeded(route: ScreenRoute): void {
       activeScreen = new MethodologyScreen(screenHost);
       break;
   }
+  mobileDrawers.onRouteMounted(route);
 }
 
-let lastDockHadItems = false;
+let lastDockCount = -1;
+
+function syncThemeColorMeta(): void {
+  const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+  if (meta) {
+    meta.content = store.state.theme === 'topo_light' ? '#f3f2ec' : '#0b1017';
+  }
+}
 
 function renderChrome(): void {
+  syncThemeColorMeta();
   renderTopNav(topnavHost);
   renderComparisonDock(dockHost);
-  const dockHasItems = store.state.compareSlugs.length > 0;
-  if (dockHasItems !== lastDockHadItems) {
-    lastDockHadItems = dockHasItems;
+  const dockCount = store.state.compareSlugs.length;
+  if (dockCount !== lastDockCount) {
+    lastDockCount = dockCount;
     window.setTimeout(() => window.dispatchEvent(new Event('resize')), 16);
   }
   renderCommandPalette(cmdHost);
@@ -85,7 +103,11 @@ function renderChrome(): void {
 window.addEventListener('keydown', (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
     e.preventDefault();
-    store.update({ commandPaletteOpen: !store.state.commandPaletteOpen }, { syncUrl: false });
+    if (store.state.commandPaletteOpen) {
+      store.closeCommandPalette();
+    } else {
+      store.openCommandPalette();
+    }
   } else if (
     e.key === '/' &&
     !(e.target instanceof HTMLInputElement) &&
@@ -93,21 +115,41 @@ window.addEventListener('keydown', (e) => {
     !(e.target instanceof HTMLSelectElement)
   ) {
     e.preventDefault();
-    store.update({ commandPaletteOpen: true }, { syncUrl: false });
+    store.openCommandPalette();
   }
 });
 
 store.subscribe(renderChrome);
 renderChrome();
 
-async function bootstrap(): Promise<void> {
-  try {
-    const health = await detectHealth();
-    const { entries, sources } = await loadCatalogAndSources(health);
-    store.setCatalog(entries, sources, health);
-  } catch (err) {
-    store.showToast(`Erreur chargement catalogue : ${(err as Error).message}`);
+let bootstrapPromise: Promise<void> | null = null;
+
+function bootstrap(): Promise<void> {
+  if (store.state.catalogLoaded) return Promise.resolve();
+  if (bootstrapPromise) return bootstrapPromise;
+
+  const w = window as Window & { __snowlineBootstrapPromise?: Promise<void> };
+  if (w.__snowlineBootstrapPromise) {
+    bootstrapPromise = w.__snowlineBootstrapPromise;
+    return bootstrapPromise;
   }
+
+  bootstrapPromise = (async () => {
+    try {
+      const health = await detectHealth();
+      const { entries, sources } = await loadCatalogAndSources(health);
+      store.setCatalog(entries, sources, health);
+    } catch (err) {
+      const prefix =
+        store.state.lang === 'fr'
+          ? 'Erreur chargement catalogue : '
+          : 'Catalog load error: ';
+      store.showToast(`${prefix}${(err as Error).message}`);
+    }
+  })();
+
+  w.__snowlineBootstrapPromise = bootstrapPromise;
+  return bootstrapPromise;
 }
 
 void bootstrap();

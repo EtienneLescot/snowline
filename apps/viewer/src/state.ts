@@ -12,6 +12,7 @@ import type { CatalogEntry, HealthInfo, SourceStatusRow } from './types';
 import type { UnitSystem } from './units';
 
 export type ScreenRoute = 'bible' | 'compare-3d' | 'explore' | 'versus' | 'methodology';
+export type CommandPaletteMode = 'search' | 'add';
 export type SizeStandard = 'surf_groomed' | 'surf_active' | 'lin_effective' | 'lin_raw';
 export type ThemeMode = 'dark' | 'topo_light';
 export type VerticalAlignment = 'absolute' | 'base';
@@ -59,10 +60,12 @@ export interface AppState {
   catalogLoaded: boolean;
   toastMessage: string | null;
   commandPaletteOpen: boolean;
+  commandPaletteMode: CommandPaletteMode;
   regionalPickerDomainSlug: string | null;
 }
 
 const STORAGE_COMPARE_KEY = 'snowline.comparison.v1';
+const STORAGE_LANG_KEY = 'snowline.lang.v1';
 
 export const PRESET_DUELS: {
   id: string;
@@ -133,7 +136,7 @@ class Store {
       compareSlugs: storedSlugs,
       sizeStandard: 'surf_groomed',
       units: 'metric',
-      lang: 'fr',
+      lang: this.readInitialLang(),
       theme: 'dark',
       align: 'absolute',
       exag: 1.0,
@@ -163,6 +166,7 @@ class Store {
       catalogLoaded: false,
       toastMessage: null,
       commandPaletteOpen: false,
+      commandPaletteMode: 'search',
       regionalPickerDomainSlug: null,
     };
 
@@ -181,6 +185,36 @@ class Store {
 
   private emit(): void {
     for (const fn of this.listeners) fn();
+  }
+
+  private detectBrowserLang(): Lang {
+    const navLang =
+      typeof navigator !== 'undefined' && navigator.language
+        ? navigator.language.toLowerCase()
+        : '';
+    return navLang.startsWith('fr') ? 'fr' : 'en';
+  }
+
+  private readInitialLang(): Lang {
+    try {
+      const saved = localStorage.getItem(STORAGE_LANG_KEY);
+      if (saved === 'fr' || saved === 'en') return saved;
+    } catch {
+      /* ignore storage errors */
+    }
+    return this.detectBrowserLang();
+  }
+
+  private persistLang(lang: Lang): void {
+    try {
+      localStorage.setItem(STORAGE_LANG_KEY, lang);
+    } catch {
+      /* ignore storage errors */
+    }
+  }
+
+  private defaultCommandPaletteMode(): CommandPaletteMode {
+    return this.state.route === 'compare-3d' || this.state.route === 'versus' ? 'add' : 'search';
   }
 
   private applyThemeDom(): void {
@@ -232,10 +266,18 @@ class Store {
     if (Number.isFinite(exag)) this.state.exag = Math.max(1.0, Math.min(2.5, exag));
     const orient = qs.get('orient');
     if (orient === 'optimal' || orient === 'north') this.state.orient = orient;
-    const sl = parseFloat(qs.get('snowline') ?? '');
-    if (Number.isFinite(sl)) {
-      this.state.snowlineEnabled = true;
-      this.state.snowlineM = Math.max(800, Math.min(3500, sl));
+    const slRaw = qs.get('snowline');
+    if (slRaw !== null) {
+      const low = slRaw.trim().toLowerCase();
+      if (low === '0' || low === 'false' || low === 'off') {
+        this.state.snowlineEnabled = false;
+      } else {
+        const sl = parseFloat(slRaw);
+        if (Number.isFinite(sl) && sl > 0) {
+          this.state.snowlineEnabled = true;
+          this.state.snowlineM = Math.max(800, Math.min(3500, sl));
+        }
+      }
     }
     const cb = qs.get('colorBy');
     if (cb === 'difficulty' || cb === 'slope' || cb === 'linear_audit' || cb === 'snowmaking') {
@@ -283,7 +325,9 @@ class Store {
     if (s.compareSlugs.length > 0) qs.set('domains', s.compareSlugs.join(','));
     if (s.sizeStandard !== 'surf_groomed') qs.set('std', s.sizeStandard);
     if (s.units !== 'metric') qs.set('units', s.units);
-    if (s.lang !== 'fr') qs.set('lang', s.lang);
+    if (s.lang !== this.detectBrowserLang() || s.lang !== this.readInitialLang()) {
+      qs.set('lang', s.lang);
+    }
     if (s.theme !== 'dark') qs.set('theme', s.theme);
     if (s.route === 'compare-3d' || s.route === 'explore') {
       if (s.align !== 'absolute') qs.set('align', s.align);
@@ -297,9 +341,14 @@ class Store {
       if (s.preset !== 'balanced_explorer') qs.set('preset', s.preset);
       if (s.scope !== 'linked_and_standalone') qs.set('scope', s.scope);
       if (s.countries.length > 0) qs.set('countries', s.countries.join(','));
+      if (s.route === 'versus' && s.snowlineEnabled) {
+        qs.set('snowline', String(Math.round(s.snowlineM)));
+      }
     }
     const queryStr = qs.toString();
     const target = queryStr ? `${path}?${queryStr}` : path;
+    const current = `${window.location.pathname}${window.location.search}`;
+    if (!push && target === current) return;
     if (push) {
       window.history.pushState(null, '', target);
     } else {
@@ -316,11 +365,34 @@ class Store {
   }
 
   update(patch: Partial<AppState>, opts?: { syncUrl?: boolean; pushHistory?: boolean }): void {
+    const wasPaletteOpen = this.state.commandPaletteOpen;
     Object.assign(this.state, patch);
+    if (
+      patch.commandPaletteOpen === true &&
+      !wasPaletteOpen &&
+      patch.commandPaletteMode === undefined
+    ) {
+      this.state.commandPaletteMode = this.defaultCommandPaletteMode();
+    }
+    if (patch.lang === 'fr' || patch.lang === 'en') {
+      this.persistLang(patch.lang);
+    }
     this.applyThemeDom();
     if (opts?.syncUrl !== false) {
       this.syncUrl(opts?.pushHistory ?? false);
     }
+    this.emit();
+  }
+
+  openCommandPalette(mode?: CommandPaletteMode): void {
+    this.state.commandPaletteMode = mode ?? this.defaultCommandPaletteMode();
+    this.state.commandPaletteOpen = true;
+    this.emit();
+  }
+
+  closeCommandPalette(): void {
+    if (!this.state.commandPaletteOpen) return;
+    this.state.commandPaletteOpen = false;
     this.emit();
   }
 

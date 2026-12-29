@@ -1,5 +1,6 @@
 // Modal triggered automatically when trying to open a RegionalPass or > 35 km domain in 3D (`REQ-UX-03`).
 
+import { t } from '../i18n';
 import { store } from '../state';
 import { fmtAreaHa, fmtElevM, fmtLengthKm } from '../units';
 
@@ -23,24 +24,27 @@ export function renderRegionalPassPicker(container: HTMLElement): void {
     .sort((a, b) => b.groomed_surface_3d_ha - a.groomed_surface_3d_ha);
 
   const selected = new Set<string>(children.slice(0, Math.min(3, children.length)).map((c) => c.slug));
+  const limitLabel = fmtLengthKm(35, s.units, s.lang, 0);
 
   container.innerHTML = `
     <div class="modal-backdrop" id="rp-backdrop">
-      <div class="rp-modal" role="dialog" aria-modal="true">
+      <div class="rp-modal" role="dialog" aria-modal="true" aria-label="${domain.name}">
         <div class="rp-header">
           <div>
             <span class="kind-chip kind-regional_pass">${
-              s.lang === 'fr' ? 'Forfait régional / > 35 km' : 'Regional Pass / > 35 km'
+              s.lang === 'fr'
+                ? `Forfait régional / > ${limitLabel}`
+                : `Regional Pass / > ${limitLabel}`
             }</span>
-            <h3>${domain.name} (${(domain.span_max_m / 1000).toFixed(1)} km)</h3>
+            <h3>${domain.name} (${fmtLengthKm(domain.span_max_m / 1000, s.units, s.lang, 1)})</h3>
           </div>
-          <button class="btn-ghost" id="rp-close">×</button>
+          <button class="btn-ghost" id="rp-close" aria-label="${t(s.lang, 'close')}">×</button>
         </div>
         <p class="rp-desc">
           ${
             s.lang === 'fr'
-              ? 'Ce forfait régional regroupe plusieurs secteurs non reliés skis aux pieds sur plus de 35 km. Sélectionnez jusqu’à 4 secteurs à poser en maquettes 3D 1:1 côte à côte :'
-              : 'This regional pass spans multiple non-ski-linked sectors over 35 km. Select up to 4 sectors to place side-by-side as 1:1 3D dioramas:'
+              ? `Ce forfait régional regroupe plusieurs secteurs non reliés skis aux pieds sur plus de ${limitLabel}. Sélectionnez jusqu’à 4 secteurs à poser en maquettes 3D 1:1 côte à côte :`
+              : `This regional pass spans multiple non-ski-linked sectors over ${limitLabel}. Select up to 4 sectors to place side-by-side as 1:1 3D dioramas:`
           }
         </p>
         <div class="rp-list" id="rp-list">
@@ -61,7 +65,7 @@ export function renderRegionalPassPicker(container: HTMLElement): void {
                       ${fmtAreaHa(c.groomed_surface_3d_ha, s.units, s.lang)} ·
                       ${fmtLengthKm(c.effective_linear_3d_km, s.units, s.lang)} ·
                       ${fmtElevM(c.elevation_max_m, s.units, s.lang)} ·
-                      ${(c.span_max_m / 1000).toFixed(1)} km
+                      ${fmtLengthKm(c.span_max_m / 1000, s.units, s.lang, 1)}
                     </span>
                   </label>
                 `,

@@ -17,17 +17,31 @@ export function renderTopNav(container: HTMLElement): void {
     { route: 'methodology', label: t(lang, 'nav_methodology') },
   ];
 
+  const linEffLabel =
+    s.units === 'imperial'
+      ? lang === 'fr'
+        ? 'Miles utiles 3D (Snowline-Lin)'
+        : 'Effective 3D mi (Snowline-Lin)'
+      : t(lang, 'std_lin_effective');
+
+  const linRawLabel =
+    s.units === 'imperial'
+      ? lang === 'fr'
+        ? 'Miles bruts 3D (OSM)'
+        : 'Raw 3D mi (OSM)'
+      : t(lang, 'std_lin_raw');
+
   container.innerHTML = `
     <header class="topnav">
       <div class="topnav-left">
         <button class="brand-btn" data-nav="bible" title="Snowline">
           <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
             <path d="M2 19L9.5 6L14.5 14L17.5 9.5L22 19H2Z" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>
-            <path d="M6.8 11L9.5 12.5L12 10.5" stroke="#38bdf8" stroke-width="2" stroke-linecap="round"/>
+            <path d="M6.8 11L9.5 12.5L12 10.5" stroke="var(--accent)" stroke-width="2" stroke-linecap="round"/>
           </svg>
           <span class="brand-word">SNOWLINE</span>
         </button>
-        <nav class="topnav-tabs" aria-label="Navigation principale">
+        <nav class="topnav-tabs" aria-label="${t(lang, 'nav_main_aria')}">
           ${navItems
             .map(
               (item) => `
@@ -44,19 +58,19 @@ export function renderTopNav(container: HTMLElement): void {
           <span>🔍 ${t(lang, 'search_placeholder')}</span>
           <kbd>Ctrl K</kbd>
         </button>
-        <select class="topnav-select" id="sel-size-std" aria-label="Standard de taille">
+        <select class="topnav-select" id="sel-size-std" aria-label="${t(lang, 'size_std_aria')}">
           <option value="surf_groomed" ${s.sizeStandard === 'surf_groomed' ? 'selected' : ''}>${t(lang, 'std_surf_groomed')}</option>
           <option value="surf_active" ${s.sizeStandard === 'surf_active' ? 'selected' : ''}>${t(lang, 'std_surf_active')}</option>
-          <option value="lin_effective" ${s.sizeStandard === 'lin_effective' ? 'selected' : ''}>${t(lang, 'std_lin_effective')}</option>
-          <option value="lin_raw" ${s.sizeStandard === 'lin_raw' ? 'selected' : ''}>${t(lang, 'std_lin_raw')}</option>
+          <option value="lin_effective" ${s.sizeStandard === 'lin_effective' ? 'selected' : ''}>${linEffLabel}</option>
+          <option value="lin_raw" ${s.sizeStandard === 'lin_raw' ? 'selected' : ''}>${linRawLabel}</option>
         </select>
-        <button class="pill-btn" id="btn-units" title="Unités">
-          ${s.units === 'metric' ? 'm / ha' : s.units === 'imperial' ? 'ft / ac' : 'Dual'}
+        <button class="pill-btn" id="btn-units" title="${t(lang, 'units_tooltip')}" aria-label="${t(lang, 'units_tooltip')}">
+          ${s.units === 'metric' ? 'm / ha' : s.units === 'imperial' ? 'ft / ac' : t(lang, 'unit_dual')}
         </button>
-        <button class="pill-btn" id="btn-theme" title="${t(lang, s.theme === 'dark' ? 'theme_dark' : 'theme_light')}">
+        <button class="pill-btn" id="btn-theme" title="${t(lang, s.theme === 'dark' ? 'theme_dark' : 'theme_light')}" aria-label="${t(lang, s.theme === 'dark' ? 'theme_dark' : 'theme_light')}">
           ${s.theme === 'dark' ? '☾' : '☀'}
         </button>
-        <button class="pill-btn" id="btn-lang">${lang.toUpperCase()}</button>
+        <button class="pill-btn" id="btn-lang" title="${t(lang, 'lang_switch_tooltip')}" aria-label="${t(lang, 'lang_switch_tooltip')}">${lang.toUpperCase()}</button>
       </div>
     </header>
   `;
