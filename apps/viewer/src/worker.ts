@@ -41,6 +41,9 @@ const ALLOWED_PACK_FILES: Record<string, string> = {
 
 const PACK_ROUTE_RE = /^\/packs\/([a-zA-Z0-9._-]+)\/([a-zA-Z0-9._-]+)$/;
 const PACK_CACHE_CONTROL = 'public, max-age=86400';
+const MANIFEST_CACHE_CONTROL = 'public, max-age=300, s-maxage=86400';
+// Bump when pack metrics/manifests are re-published to R2 so Worker PoP edge caches refresh immediately.
+const EDGE_CACHE_VERSION = 'v2';
 
 function jsonResponse(
   status: number,
@@ -115,6 +118,7 @@ async function handlePackRequest(
   }
 
   const contentType = ALLOWED_PACK_FILES[file];
+  const cacheControl = file === 'manifest.json' ? MANIFEST_CACHE_CONTROL : PACK_CACHE_CONTROL;
   const r2Key = `packs/${slug}/${file}`;
   const ifNoneMatch = request.headers.get('If-None-Match');
 
@@ -125,7 +129,7 @@ async function handlePackRequest(
     }
     const headers = new Headers({
       'Content-Type': contentType,
-      'Cache-Control': PACK_CACHE_CONTROL,
+      'Cache-Control': cacheControl,
       ETag: obj.httpEtag,
       'Access-Control-Allow-Origin': '*',
       'Content-Length': String(obj.size),
@@ -136,9 +140,11 @@ async function handlePackRequest(
     return new Response(null, { status: 200, headers });
   }
 
-  // Edge cache check for GET requests
+  // Edge cache check for GET requests (versioned key allows instant global PoP invalidation)
   const edgeCache = getDefaultEdgeCache();
-  const cacheKey = new Request(url.toString(), { method: 'GET' });
+  const cacheKey = new Request(`${url.origin}${url.pathname}?_cv=${EDGE_CACHE_VERSION}`, {
+    method: 'GET',
+  });
   if (edgeCache) {
     const cached = await edgeCache.match(cacheKey);
     if (cached) {
@@ -157,7 +163,7 @@ async function handlePackRequest(
 
   const headers = new Headers({
     'Content-Type': contentType,
-    'Cache-Control': PACK_CACHE_CONTROL,
+    'Cache-Control': cacheControl,
     ETag: obj.httpEtag,
     'Access-Control-Allow-Origin': '*',
   });
