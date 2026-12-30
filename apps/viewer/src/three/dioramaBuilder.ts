@@ -660,6 +660,8 @@ export function buildDiorama(
 
     skirtMat.color.setHex(skirtHexForMood(currentMood, lightTheme));
     liftsMat.color.setHex(liftHexForMood(currentMood, lightTheme));
+    liftsMat.opacity =
+      currentMood === 'night_ski' ? 0.52 : currentMood === 'bluebird_snow' ? 0.72 : 0.65;
     buildingsLayer?.updateMood(currentMood, lightTheme);
     buildingsLayer?.updateSnowline(snowlineEnabled, snowlineM);
     syncLocalSnowRimVisual();

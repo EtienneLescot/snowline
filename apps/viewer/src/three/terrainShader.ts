@@ -479,25 +479,26 @@ const FRAGMENT_SHADER = /* glsl */ `
         c500Alpha = 0.18;
         contourCol = vec3(0.30, 0.38, 0.48);
       } else {
-        // NIGHT SKI: deep moonlit alpine indigo terrain with crisp subtle contour shimmer
+        // NIGHT SKI: unmistakably deep midnight alpine indigo with cool silver moonlit ridges
+        // (stays clearly nocturnal even right next to a daytime bluebird mountain under a neutral backdrop!)
         vec3 moonDir = normalize(vec3(0.45, 0.65, -0.60));
         vec3 skyDir = normalize(vec3(-0.30, 0.80, 0.40));
         float diff = max(dot(nLit, moonDir), 0.0);
         float skyFill = max(dot(nLit, skyDir), 0.0);
 
-        vec3 indigoAmbient = vec3(0.08, 0.13, 0.26);
-        vec3 moonSilver = vec3(0.38, 0.56, 0.86);
-        vec3 lighting = indigoAmbient * (0.68 + 0.32 * skyFill) + moonSilver * (0.76 * diff);
+        vec3 indigoAmbient = vec3(0.035, 0.065, 0.165);
+        vec3 moonSilver = vec3(0.22, 0.36, 0.62);
+        vec3 lighting = indigoAmbient * (0.64 + 0.36 * skyFill) + moonSilver * (0.68 * diff);
 
         vec3 halfVec = normalize(moonDir + viewDir);
-        float spec = pow(max(dot(nLit, halfVec), 0.0001), 42.0);
-        vec3 specCol = vec3(0.68, 0.86, 1.0) * spec * 0.30 * snowWeight;
-        vec3 rimCol = vec3(0.36, 0.64, 0.98) * rim * 0.34 * snowWeight;
+        float spec = pow(max(dot(nLit, halfVec), 0.0001), 44.0);
+        vec3 specCol = vec3(0.55, 0.78, 1.0) * spec * 0.26 * snowWeight;
+        vec3 rimCol = vec3(0.28, 0.58, 0.96) * rim * 0.32 * snowWeight;
 
         col = albedo * lighting + specCol + rimCol;
         c100Alpha = 0.14;
-        c500Alpha = 0.32;
-        contourCol = vec3(0.44, 0.78, 1.0);
+        c500Alpha = 0.34;
+        contourCol = vec3(0.40, 0.76, 1.0);
       }
     }
 

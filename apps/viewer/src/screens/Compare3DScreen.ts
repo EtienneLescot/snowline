@@ -12,7 +12,8 @@ import { computeAboveSnowline } from '../scoring';
 import { fetchDomainBuildings, OVERPASS_ATTRIBUTION } from '../services/buildingsApi';
 import {
   fetchBatchDomainWeather,
-  getMostRecentPastDateIso,
+  fetchBatchWinterAverageClimate,
+  getLastWinterDatePresets,
   inferMoodFromWeather,
   OPEN_METEO_ATTRIBUTION,
   type WeatherDomainTarget,
@@ -30,17 +31,24 @@ import {
   WORLD_SCALE,
   type BuiltDiorama,
 } from '../three/dioramaBuilder';
-import type { AtmosphereMood, LiveWeatherSnapshot } from '../types';
+import type {
+  AtmosphereMood,
+  ClimateDisplayMode,
+  LiveWeatherSnapshot,
+  WinterAverageSnapshot,
+} from '../types';
 import {
   INCHES_PER_CM,
   MILES_PER_KM,
   fmtAreaHa,
+  fmtDays,
   fmtElevM,
   fmtElevRangeM,
   fmtLengthKm,
   fmtNumber,
   fmtPct,
   fmtSnowCm,
+  fmtSnowThresholdCm,
   fmtTempC,
   slotColor,
   slotLabel,
@@ -73,8 +81,6 @@ interface TowerTickItem {
 }
 
 interface SavedManualState {
-  snowlineEnabled: boolean;
-  snowlineM: number;
   mood: AtmosphereMood;
   terrainMode: TerrainRenderMode;
 }
@@ -91,7 +97,6 @@ export class Compare3DScreen {
   private hemiLight: THREE.HemisphereLight | null = null;
   private slots: DioramaSlot[] = [];
   private towerTicks: TowerTickItem[] = [];
-  private towerSnowlineTick: TowerTickItem | null = null;
   private gridGroup = new THREE.Group();
   private towerGroup = new THREE.Group();
   private rafId = 0;
@@ -101,7 +106,7 @@ export class Compare3DScreen {
   private tableFloorM = 0;
   private hudMounted = false;
   private liveBarMounted = false;
-  private lastLiveEnabled = false;
+  private lastDateBarVisible = false;
   private tmpVec = new THREE.Vector3();
   private cameraAnim: {
     startPos: THREE.Vector3;
@@ -112,21 +117,30 @@ export class Compare3DScreen {
     dur: number;
   } | null = null;
 
-  // v1.2 3D Buildings per-slot tracking
+  // v1.2/v1.3 3D Buildings per-slot tracking
   private buildingsLoadedSlugs = new Set<string>();
   private buildingsLoadingSlugs = new Set<string>();
   private buildingsFailedSlugs = new Set<string>();
   private buildingsUnavailableSlugs = new Set<string>();
   private buildingsAbort: AbortController | null = null;
 
-  // v1.2 Live / Historical Weather per-slot tracking
+  // v1.2/v1.3.1 Live / Date Weather per-slot tracking
   private liveWeatherMap = new Map<string, LiveWeatherSnapshot>();
   private weatherFailedSlugs = new Set<string>();
   private weatherLoadedKey = '';
   private weatherLoading = false;
   private weatherAbort: AbortController | null = null;
-  private savedBeforeLive: SavedManualState | null = null;
-  private liveMoodOverridden = false;
+
+  // v1.3.1 Winter Average per-slot tracking (`REQ-LIVE-08`)
+  private winterAvgMap = new Map<string, WinterAverageSnapshot>();
+  private winterAvgFailedSlugs = new Set<string>();
+  private winterAvgLoadedKey = '';
+  private winterAvgLoading = false;
+  private winterAvgAbort: AbortController | null = null;
+
+  private savedBeforeAutoMood: SavedManualState | null = null;
+  private liveRenderMode: 'live_auto' | 'carto_alpine' | 'aspect' | 'hypsometry' = 'live_auto';
+  private liveAutoOption: HTMLOptionElement | null = null;
 
   private unsub: (() => void) | null = null;
   private onResizeBound = () => this.handleResize();
@@ -257,31 +271,54 @@ export class Compare3DScreen {
     tick();
   }
 
-  private getEffectiveMood(): AtmosphereMood {
+  private isAutoAtmosphereMode(): boolean {
+    const mode = store.state.climateMode;
+    return mode === 'live' || mode === 'date';
+  }
+
+  private isLiveAutoMoodActive(): boolean {
+    return (
+      this.isAutoAtmosphereMode() &&
+      store.state.terrainMode === 'alpine_topo' &&
+      this.liveRenderMode === 'live_auto'
+    );
+  }
+
+  private getSlotMood(sl: DioramaSlot): AtmosphereMood {
     const s = store.state;
     if (s.terrainMode !== 'alpine_topo') {
       return 'carto_alpine';
     }
-    if (s.liveWeatherEnabled && this.liveWeatherMap.size > 0 && !this.liveMoodOverridden) {
-      // Pick dominant mood across loaded resorts (prefer stormy/night if majority, else slot 0)
-      const counts = new Map<AtmosphereMood, number>();
-      let firstMood: AtmosphereMood | null = null;
+    if (this.isAutoAtmosphereMode()) {
+      if (this.liveRenderMode === 'carto_alpine') {
+        return 'carto_alpine';
+      }
+      const wx = this.liveWeatherMap.get(sl.slug);
+      return wx ? inferMoodFromWeather(wx) : 'carto_alpine';
+    }
+    return s.mood;
+  }
+
+  private getSceneMood(): AtmosphereMood {
+    const s = store.state;
+    if (s.terrainMode !== 'alpine_topo') {
+      return 'carto_alpine';
+    }
+    if (this.isAutoAtmosphereMode()) {
+      if (this.liveRenderMode === 'carto_alpine') {
+        return 'carto_alpine';
+      }
+      const uniqueMoods = new Set<AtmosphereMood>();
       for (const sl of this.slots) {
         const wx = this.liveWeatherMap.get(sl.slug);
-        if (!wx) continue;
-        const m = inferMoodFromWeather(wx);
-        if (firstMood === null) firstMood = m;
-        counts.set(m, (counts.get(m) ?? 0) + 1);
+        if (wx) uniqueMoods.add(inferMoodFromWeather(wx));
       }
-      let bestMood: AtmosphereMood = firstMood ?? s.mood;
-      let bestCount = 0;
-      for (const [m, c] of counts) {
-        if (c > bestCount) {
-          bestCount = c;
-          bestMood = m;
-        }
+      // If all loaded live/date resorts share one mood, use its scene palette;
+      // if mixed (e.g. daytime France next to nighttime Canada), keep neutral studio lighting!
+      if (uniqueMoods.size === 1) {
+        return uniqueMoods.values().next().value!;
       }
-      return bestMood;
+      return 'carto_alpine';
     }
     return s.mood;
   }
@@ -289,7 +326,7 @@ export class Compare3DScreen {
   private applyScenePalette(): void {
     const s = store.state;
     const light = s.theme === 'topo_light';
-    const effectiveMood = this.getEffectiveMood();
+    const effectiveMood = this.getSceneMood();
     const palette = getMoodScenePalette(effectiveMood, light);
 
     this.scene.background = new THREE.Color(palette.backgroundHex);
@@ -416,7 +453,7 @@ export class Compare3DScreen {
   }
 
   private resolveTowerTickLayout(cw: number, ch: number): void {
-    if (!this.camera || (this.towerTicks.length === 0 && !this.towerSnowlineTick)) return;
+    if (!this.camera || this.towerTicks.length === 0) return;
 
     type TickProj = {
       item: TowerTickItem;
@@ -431,10 +468,11 @@ export class Compare3DScreen {
     const topSafeY = 46;
     const bottomSafeY = ch - 36;
     const isNarrow = cw < 520;
+    const projected: TickProj[] = [];
 
-    const projectTick = (item: TowerTickItem): TickProj => {
+    for (const item of this.towerTicks) {
       item.obj.getWorldPosition(this.tmpVec);
-      this.tmpVec.project(this.camera!);
+      this.tmpVec.project(this.camera);
       const sx = (this.tmpVec.x * 0.5 + 0.5) * cw;
       const sy = (-this.tmpVec.y * 0.5 + 0.5) * ch;
       const tw = item.inner.offsetWidth || 54;
@@ -450,7 +488,7 @@ export class Compare3DScreen {
           ok = false;
         } else if (leftEdge < 4) {
           const needed = 6 - leftEdge;
-          if (sx < (isNarrow ? -6 : -18) || needed > 48) {
+          if (sx < (isNarrow ? -6 : -18) || needed > 36) {
             ok = false;
           } else {
             shiftX = needed;
@@ -458,36 +496,13 @@ export class Compare3DScreen {
         }
       }
 
-      return { item, sx, sy, tw, th, shiftX, ok };
-    };
-
-    const keptYs: number[] = [];
-    const minGapPx = 20;
-
-    // Prioritize the manual rain-snow line reference tick on the elevation tower so it never collides
-    if (this.towerSnowlineTick) {
-      const sp = projectTick(this.towerSnowlineTick);
-      const show = sp.ok;
-      if (sp.item.lastVisible !== show) {
-        sp.item.lastVisible = show;
-        sp.item.inner.style.visibility = show ? 'visible' : 'hidden';
-      }
-      if (show) {
-        keptYs.push(sp.sy);
-        if (
-          Number.isNaN(sp.item.lastShiftX) ||
-          Math.abs(sp.shiftX - sp.item.lastShiftX) > 0.5
-        ) {
-          sp.item.lastShiftX = sp.shiftX;
-          sp.item.inner.style.transform = `translateX(${sp.shiftX.toFixed(1)}px)`;
-        }
-      }
+      projected.push({ item, sx, sy, tw, th, shiftX, ok });
     }
-
-    const projected: TickProj[] = this.towerTicks.map(projectTick);
 
     const visibleCandidates = projected.filter((p) => p.ok).sort((a, b) => a.sy - b.sy);
     const kept = new Set<TowerTickItem>();
+    const keptYs: number[] = [];
+    const minGapPx = 20;
 
     const tryKeep = (cand: TickProj | undefined) => {
       if (!cand || kept.has(cand.item)) return;
@@ -534,10 +549,6 @@ export class Compare3DScreen {
       tk.lastVisible = null;
       tk.lastShiftX = Number.NaN;
     }
-    if (this.towerSnowlineTick) {
-      this.towerSnowlineTick.lastVisible = null;
-      this.towerSnowlineTick.lastShiftX = Number.NaN;
-    }
   }
 
   private handleKey(e: KeyboardEvent): void {
@@ -551,12 +562,7 @@ export class Compare3DScreen {
     } else if (k === 'a') {
       store.update({ align: store.state.align === 'absolute' ? 'base' : 'absolute' });
     } else if (k === 's') {
-      if (store.state.liveWeatherEnabled) {
-        this.toggleLiveWeather(false);
-        this.toggleSnowline(true);
-      } else {
-        this.toggleSnowline(!store.state.snowlineEnabled);
-      }
+      this.setClimateMode(store.state.climateMode === 'off' ? 'winter_avg' : 'off');
     } else if (k === 't') {
       this.setCameraPreset('top');
     } else if (k === 'p') {
@@ -566,69 +572,92 @@ export class Compare3DScreen {
     }
   }
 
-  private toggleSnowline(enabled: boolean): void {
-    if (enabled && store.state.align === 'base') {
-      store.showToast(
-        store.state.lang === 'fr'
-          ? 'Passage en Altitude Absolue pour appliquer une limite pluie-neige commune.'
-          : 'Switched to Absolute Altitude to apply a shared rain-snow line.',
-      );
-      store.update({ snowlineEnabled: true, align: 'absolute' });
-    } else {
-      store.update({ snowlineEnabled: enabled });
-    }
-  }
-
-  private toggleLiveWeather(enable: boolean): void {
+  private setClimateMode(mode: ClimateDisplayMode, dateIso?: string | null): void {
     const s = store.state;
-    if (enable) {
-      if (!s.liveWeatherEnabled) {
-        this.savedBeforeLive = {
-          snowlineEnabled: s.snowlineEnabled,
-          snowlineM: s.snowlineM,
+    const wasAuto = s.climateMode === 'live' || s.climateMode === 'date';
+    const nextAuto = mode === 'live' || mode === 'date';
+
+    if (nextAuto) {
+      if (!wasAuto) {
+        this.savedBeforeAutoMood = {
           mood: s.mood,
           terrainMode: s.terrainMode,
         };
-        this.liveMoodOverridden = false;
       }
-      if (s.align === 'base') {
-        store.showToast(t(s.lang, 'live_switched_absolute'));
-        store.update({ liveWeatherEnabled: true, align: 'absolute' });
-      } else {
-        store.update({ liveWeatherEnabled: true });
-      }
-    } else {
-      this.weatherAbort?.abort();
-      this.weatherAbort = null;
-      this.liveWeatherMap.clear();
-      this.weatherFailedSlugs.clear();
-      this.weatherLoadedKey = '';
-      this.weatherLoading = false;
-      this.liveMoodOverridden = false;
-      for (const sl of this.slots) {
-        sl.built.setWeather(null);
-        sl.built.setSnowpack(null);
-      }
+      this.liveRenderMode = 'live_auto';
+      this.winterAvgAbort?.abort();
+      this.winterAvgAbort = null;
+      this.winterAvgLoading = false;
+
+      const resolvedDate =
+        mode === 'date' ? (dateIso ?? s.liveWeatherDate ?? getLastWinterDatePresets().feb15) : null;
 
       const patch: Partial<typeof store.state> = {
-        liveWeatherEnabled: false,
-        liveWeatherDate: null,
+        climateMode: mode,
+        liveWeatherDate: resolvedDate,
+        terrainMode: 'alpine_topo',
       };
-      if (this.savedBeforeLive) {
-        patch.snowlineEnabled = this.savedBeforeLive.snowlineEnabled;
-        patch.snowlineM = this.savedBeforeLive.snowlineM;
-        patch.mood = this.savedBeforeLive.mood;
-        patch.terrainMode = this.savedBeforeLive.terrainMode;
-        this.savedBeforeLive = null;
+      if (s.align === 'base') {
+        store.showToast(t(s.lang, 'climate_switched_absolute'));
+        patch.align = 'absolute';
       }
       store.update(patch);
+      return;
     }
+
+    // Leaving auto atmosphere mode (`live`/`date`) -> abort live fetches & clear falling particles
+    this.weatherAbort?.abort();
+    this.weatherAbort = null;
+    this.liveWeatherMap.clear();
+    this.weatherFailedSlugs.clear();
+    this.weatherLoadedKey = '';
+    this.weatherLoading = false;
+    this.liveRenderMode = 'live_auto';
+    for (const sl of this.slots) {
+      sl.built.setWeather(null);
+      if (mode === 'off') sl.built.setSnowpack(null);
+    }
+
+    if (mode === 'off') {
+      this.winterAvgAbort?.abort();
+      this.winterAvgAbort = null;
+      this.winterAvgMap.clear();
+      this.winterAvgFailedSlugs.clear();
+      this.winterAvgLoadedKey = '';
+      this.winterAvgLoading = false;
+    }
+
+    const patch: Partial<typeof store.state> = {
+      climateMode: mode,
+      liveWeatherDate: null,
+    };
+    if (wasAuto && this.savedBeforeAutoMood) {
+      patch.mood = this.savedBeforeAutoMood.mood;
+      patch.terrainMode = this.savedBeforeAutoMood.terrainMode;
+      this.savedBeforeAutoMood = null;
+    }
+    if (mode === 'winter_avg' && s.align === 'base') {
+      store.showToast(t(s.lang, 'climate_switched_absolute'));
+      patch.align = 'absolute';
+    }
+    store.update(patch);
   }
 
   private syncFromStore(forceReload: boolean): void {
     const s = store.state;
-    const liveVisChanged = s.liveWeatherEnabled !== this.lastLiveEnabled;
-    this.lastLiveEnabled = s.liveWeatherEnabled;
+    const dateBarVisible = s.climateMode === 'date';
+    const dateBarVisChanged = dateBarVisible !== this.lastDateBarVisible;
+    this.lastDateBarVisible = dateBarVisible;
+
+    if (!this.isAutoAtmosphereMode()) {
+      this.liveRenderMode = 'live_auto';
+    } else if (s.terrainMode === 'aspect') {
+      this.liveRenderMode = 'aspect';
+    } else if (s.terrainMode === 'hypsometry') {
+      this.liveRenderMode = 'hypsometry';
+    } else if (this.liveRenderMode !== 'carto_alpine') {
+      this.liveRenderMode = 'live_auto';
+    }
 
     this.applyScenePalette();
     this.renderHud();
@@ -637,7 +666,7 @@ export class Compare3DScreen {
     this.renderRightPanel();
     this.renderScaleBanner();
 
-    if (liveVisChanged) {
+    if (dateBarVisChanged) {
       window.setTimeout(() => this.handleResize(), 20);
     }
 
@@ -647,7 +676,7 @@ export class Compare3DScreen {
       void this.loadDioramas(s.compareSlugs);
     } else {
       this.syncBuildingsState();
-      this.syncLiveWeatherState();
+      this.syncClimateDataState();
       this.applyVisualUpdates();
       if (this.slots.length === 0 && this.loadingSlugs.size === 0) {
         const emptyHost = this.root.querySelector<HTMLElement>('#c3d-empty');
@@ -796,10 +825,12 @@ export class Compare3DScreen {
     return total;
   }
 
-  // ---------- v1.2 Batch Live / Historical Weather Across All Visible Dioramas ----------
-  private syncLiveWeatherState(): void {
+  // ---------- v1.2/v1.3.1 Batch Climate Data (`live` / `date` / `winter_avg`) ----------
+  private syncClimateDataState(): void {
     const s = store.state;
-    if (!s.liveWeatherEnabled) {
+    const mode = s.climateMode;
+
+    if (mode !== 'live' && mode !== 'date') {
       if (this.weatherAbort) {
         this.weatherAbort.abort();
         this.weatherAbort = null;
@@ -809,26 +840,53 @@ export class Compare3DScreen {
         this.weatherFailedSlugs.clear();
         this.weatherLoadedKey = '';
         this.weatherLoading = false;
-        for (const sl of this.slots) {
+        for (const sl of this.slots) sl.built.setWeather(null);
+      }
+    }
+
+    if (mode !== 'winter_avg') {
+      if (this.winterAvgAbort) {
+        this.winterAvgAbort.abort();
+        this.winterAvgAbort = null;
+      }
+      if (this.winterAvgMap.size > 0 || this.winterAvgFailedSlugs.size > 0 || this.winterAvgLoading) {
+        this.winterAvgMap.clear();
+        this.winterAvgFailedSlugs.clear();
+        this.winterAvgLoadedKey = '';
+        this.winterAvgLoading = false;
+      }
+    }
+
+    if (mode === 'off') {
+      for (const sl of this.slots) {
         sl.built.setWeather(null);
         sl.built.setSnowpack(null);
-      }
       }
       return;
     }
 
     if (this.slots.length === 0) return;
-    const key = `${this.slots.map((sl) => sl.slug).join(',')}|${s.liveWeatherDate ?? 'live'}`;
-    if (key === this.weatherLoadedKey || this.weatherLoading) return;
-    void this.loadLiveWeatherBatch(false);
+
+    if (mode === 'live' || mode === 'date') {
+      const effectiveDate = mode === 'date' ? (s.liveWeatherDate ?? getLastWinterDatePresets().feb15) : null;
+      const key = `${mode}|${this.slots.map((sl) => sl.slug).join(',')}|${effectiveDate ?? 'live'}`;
+      if (key === this.weatherLoadedKey || this.weatherLoading) return;
+      void this.loadLiveWeatherBatch(false);
+    } else if (mode === 'winter_avg') {
+      const key = `wavg|${this.slots.map((sl) => sl.slug).join(',')}`;
+      if (key === this.winterAvgLoadedKey || this.winterAvgLoading) return;
+      void this.loadWinterAverageBatch(false);
+    }
   }
 
   private async loadLiveWeatherBatch(forceRetry: boolean): Promise<void> {
     if (this.slots.length === 0) return;
     const s = store.state;
-    const dateIso = s.liveWeatherDate;
+    const mode = s.climateMode;
+    if (mode !== 'live' && mode !== 'date') return;
+    const dateIso = mode === 'date' ? (s.liveWeatherDate ?? getLastWinterDatePresets().feb15) : null;
     const slotSlugs = this.slots.map((sl) => sl.slug);
-    const key = `${slotSlugs.join(',')}|${dateIso ?? 'live'}`;
+    const key = `${mode}|${slotSlugs.join(',')}|${dateIso ?? 'live'}`;
 
     this.weatherAbort?.abort();
     const ctrl = new AbortController();
@@ -859,8 +917,9 @@ export class Compare3DScreen {
       const fetched = await fetchBatchDomainWeather(targets, dateIso, ctrl.signal);
       if (
         ctrl.signal.aborted ||
-        !store.state.liveWeatherEnabled ||
-        store.state.liveWeatherDate !== dateIso ||
+        store.state.climateMode !== mode ||
+        (mode === 'date' &&
+          (store.state.liveWeatherDate ?? getLastWinterDatePresets().feb15) !== dateIso) ||
         this.slots.map((x) => x.slug).join(',') !== slotSlugs.join(',')
       ) {
         return;
@@ -894,6 +953,74 @@ export class Compare3DScreen {
     }
   }
 
+  private async loadWinterAverageBatch(forceRetry: boolean): Promise<void> {
+    if (this.slots.length === 0) return;
+    const s = store.state;
+    if (s.climateMode !== 'winter_avg') return;
+    const slotSlugs = this.slots.map((sl) => sl.slug);
+    const key = `wavg|${slotSlugs.join(',')}`;
+
+    this.winterAvgAbort?.abort();
+    const ctrl = new AbortController();
+    this.winterAvgAbort = ctrl;
+    this.winterAvgLoading = true;
+    this.winterAvgMap.clear();
+    this.winterAvgFailedSlugs.clear();
+    if (forceRetry) this.winterAvgLoadedKey = '';
+    this.renderRightPanel();
+
+    const targets = [];
+    for (const sl of this.slots) {
+      const coords = resolveDomainGeoCoords(sl.built.pack.manifest, s.catalogBySlug.get(sl.slug));
+      if (coords) {
+        targets.push({
+          slug: sl.slug,
+          lat: coords.lat,
+          lon: coords.lon,
+          p50ElevM: sl.built.pack.manifest.metrics.elevation_p50_m,
+          packSnow: sl.built.pack.manifest.metrics.snow,
+        });
+      } else {
+        this.winterAvgFailedSlugs.add(sl.slug);
+      }
+    }
+
+    try {
+      const fetched = await fetchBatchWinterAverageClimate(targets, ctrl.signal);
+      if (
+        ctrl.signal.aborted ||
+        store.state.climateMode !== 'winter_avg' ||
+        this.slots.map((x) => x.slug).join(',') !== slotSlugs.join(',')
+      ) {
+        return;
+      }
+
+      this.winterAvgMap = fetched;
+      this.winterAvgFailedSlugs.clear();
+      for (const sl of this.slots) {
+        if (!fetched.has(sl.slug)) {
+          this.winterAvgFailedSlugs.add(sl.slug);
+        }
+      }
+      this.winterAvgLoadedKey = key;
+      this.winterAvgLoading = false;
+
+      this.applyScenePalette();
+      this.applyVisualUpdates();
+      this.renderHud();
+      this.renderLegend();
+      this.renderRightPanel();
+    } catch {
+      if (ctrl.signal.aborted) return;
+      this.winterAvgLoading = false;
+      this.winterAvgLoadedKey = key;
+      this.winterAvgMap.clear();
+      for (const sl of this.slots) this.winterAvgFailedSlugs.add(sl.slug);
+      this.applyVisualUpdates();
+      this.renderRightPanel();
+    }
+  }
+
   private renderSlotLabelHtml(sl: DioramaSlot): void {
     const s = store.state;
     const light = s.theme === 'topo_light';
@@ -915,12 +1042,19 @@ export class Compare3DScreen {
           : 'Focus this diorama';
     const exploreTitle = s.lang === 'fr' ? 'Explorer en solo 3D' : 'Explore Solo 3D';
 
-    const wx = s.liveWeatherEnabled ? this.liveWeatherMap.get(sl.slug) : undefined;
+    const wx =
+      s.climateMode === 'live' || s.climateMode === 'date'
+        ? this.liveWeatherMap.get(sl.slug)
+        : undefined;
+    const avg =
+      s.climateMode === 'winter_avg' ? this.winterAvgMap.get(sl.slug) : undefined;
     const wxBadgeHtml = wx
       ? `<span class="dl-wx tabular">${describeWeatherIcon(wx, sl.built.pack.manifest.bounds_m.skiable_max_y_m)} ${fmtTempC(wx.tempP50C, s.units, s.lang)}</span>`
-      : '';
+      : avg
+        ? `<span class="dl-wx tabular">❄ ${fmtTempC(avg.meanWinterTempP50C, s.units, s.lang)}</span>`
+        : '';
 
-    sl.labelPill.classList.toggle('has-wx', Boolean(wx));
+    sl.labelPill.classList.toggle('has-wx', Boolean(wx || avg));
     sl.labelPill.style.setProperty('--slot-color', col);
     sl.labelPill.style.padding = compact ? '2px 6px' : '';
     sl.labelPill.style.gap = compact ? '4px' : '';
@@ -1050,9 +1184,9 @@ export class Compare3DScreen {
           floorYWorld: floorWorld,
           colorBy: latest.colorBy,
           terrainMode: latest.terrainMode,
-          mood: this.getEffectiveMood(),
+          mood: this.getSceneMood(),
           lightTheme: light,
-          snowlineEnabled: latest.snowlineEnabled,
+          snowlineEnabled: false,
           snowlineM: latest.snowlineM,
         });
 
@@ -1110,7 +1244,7 @@ export class Compare3DScreen {
     this.applyVisualUpdates();
     this.focusOverview(true);
     this.syncBuildingsState();
-    this.syncLiveWeatherState();
+    this.syncClimateDataState();
     this.renderRightPanel();
     this.renderLegend();
   }
@@ -1118,8 +1252,10 @@ export class Compare3DScreen {
   private applyVisualUpdates(): void {
     const s = store.state;
     const light = s.theme === 'topo_light';
-    const effectiveMood = this.getEffectiveMood();
-    const isLive = s.liveWeatherEnabled;
+    const mode = s.climateMode;
+    const isLiveOrDate = mode === 'live' || mode === 'date';
+    const isWinterAvg = mode === 'winter_avg';
+    const isLiveAuto = this.isLiveAutoMoodActive();
 
     for (const sl of this.slots) {
       const m = sl.built.pack.manifest;
@@ -1127,9 +1263,27 @@ export class Compare3DScreen {
         s.align === 'absolute' ? this.tableFloorM : Math.max(0, m.bounds_m.terrain_min_y_m - 120);
       const floorWorld = floorM * WORLD_SCALE * s.exag;
 
-      const wx = isLive ? this.liveWeatherMap.get(sl.slug) ?? null : null;
-      const slotSnowEnabled = isLive ? wx !== null : s.snowlineEnabled;
-      const slotSnowM = isLive && wx ? wx.rainSnowLineM : s.snowlineM;
+      const wx = isLiveOrDate ? this.liveWeatherMap.get(sl.slug) ?? null : null;
+      const avg = isWinterAvg ? this.winterAvgMap.get(sl.slug) ?? null : null;
+
+      let slotSnowEnabled = false;
+      let slotSnowM = 2000;
+      let slotSnowDepthCm: number | null = null;
+      let slotGridElevM: number | undefined = undefined;
+
+      if (isLiveOrDate && wx) {
+        slotSnowEnabled = true;
+        slotSnowM = wx.rainSnowLineM;
+        slotSnowDepthCm = wx.snowDepthCm;
+        slotGridElevM = wx.gridElevM;
+      } else if (isWinterAvg && avg) {
+        slotSnowEnabled = true;
+        slotSnowM = avg.meanRainSnowLineM;
+        slotSnowDepthCm = avg.meanSnowDepthCm;
+        slotGridElevM = avg.gridElevM;
+      }
+
+      const slotMood = this.getSlotMood(sl);
 
       sl.built.updateVerticalExaggeration(s.exag, floorWorld);
       sl.built.updateTerrainStyle(
@@ -1137,14 +1291,14 @@ export class Compare3DScreen {
         light,
         slotSnowEnabled,
         slotSnowM,
-        effectiveMood,
+        slotMood,
       );
+      if (isLiveAuto && wx) {
+        sl.built.setMood(inferMoodFromWeather(wx), light);
+      }
       // Non-occluding cyan GLSL terrain isoline + outer perimeter wire rim (no flat glass sheet!)
       sl.built.setSnowline(slotSnowEnabled, slotSnowM, slotSnowEnabled);
-      sl.built.setSnowpack(
-        isLive && wx ? wx.snowDepthCm : null,
-        isLive && wx ? wx.gridElevM : undefined,
-      );
+      sl.built.setSnowpack(slotSnowDepthCm, slotGridElevM);
       sl.built.updateRunColors(s.colorBy, slotSnowEnabled, slotSnowM);
       sl.built.setWeather(wx);
       sl.built.liftsLines.visible = s.showLifts;
@@ -1215,7 +1369,6 @@ export class Compare3DScreen {
 
   private clearGridAndTower(): void {
     this.towerTicks = [];
-    this.towerSnowlineTick = null;
     while (this.gridGroup.children.length) {
       const c = this.gridGroup.children[0];
       this.gridGroup.remove(c);
@@ -1269,11 +1422,8 @@ export class Compare3DScreen {
 
     const leftX = bounds.minX - 28;
     const towerZ = bounds.centerZ;
-    const showManualSnowMarker =
-      !s.liveWeatherEnabled && s.snowlineEnabled && s.align === 'absolute';
     const maxElev = Math.max(
       ...this.slots.map((sl) => sl.built.pack.manifest.bounds_m.terrain_max_y_m),
-      showManualSnowMarker ? s.snowlineM : 0,
       3500,
     );
     const tickStepM = s.exag < 1.5 ? 1000 : 500;
@@ -1329,49 +1479,6 @@ export class Compare3DScreen {
         lastVisible: null,
         lastShiftX: Number.NaN,
       });
-    }
-
-    // Non-occluding cyan Rain-Snow Line reference tick on the left elevation tower (`REQ-LIVE-06`)
-    if (showManualSnowMarker) {
-      const ySnow = s.snowlineM * WORLD_SCALE * s.exag;
-      const snowCol = light ? 0x0284c7 : 0x38bdf8;
-      const snowTick = new THREE.Line(
-        new THREE.BufferGeometry().setFromPoints([
-          new THREE.Vector3(leftX - 5, ySnow, towerZ),
-          new THREE.Vector3(leftX + 10, ySnow, towerZ),
-        ]),
-        new THREE.LineBasicMaterial({ color: snowCol }),
-      );
-      this.towerGroup.add(snowTick);
-
-      const ptrEndX = Math.min(leftX + 20, bounds.minX - 4);
-      if (ptrEndX > leftX + 10) {
-        const ptrLine = new THREE.Line(
-          new THREE.BufferGeometry().setFromPoints([
-            new THREE.Vector3(leftX + 10, ySnow, towerZ),
-            new THREE.Vector3(ptrEndX, ySnow, towerZ),
-          ]),
-          new THREE.LineBasicMaterial({ color: snowCol, transparent: true, opacity: 0.62 }),
-        );
-        this.towerGroup.add(ptrLine);
-      }
-
-      const sAnchor = document.createElement('div');
-      sAnchor.style.pointerEvents = 'none';
-      const sTag = document.createElement('div');
-      sTag.className = 'tower-snowline-tick tabular';
-      sTag.textContent = `❄ ${t(s.lang, 'live_rainsnow')} ${fmtElevM(s.snowlineM, s.units, s.lang)}`;
-      sAnchor.appendChild(sTag);
-      const sObj = new CSS2DObject(sAnchor);
-      sObj.position.set(leftX - 7, ySnow, towerZ);
-      this.towerGroup.add(sObj);
-      this.towerSnowlineTick = {
-        obj: sObj,
-        inner: sTag,
-        elevM: s.snowlineM,
-        lastVisible: null,
-        lastShiftX: Number.NaN,
-      };
     }
   }
 
@@ -1478,10 +1585,12 @@ export class Compare3DScreen {
         </div>
       </div>
       <div class="hud-group">
-        <button class="pill-toggle" id="hud-snow-toggle">
-          ❄ <span id="hud-snow-name"></span>: <strong class="tabular" id="hud-snow-readout"></strong>
-        </button>
-        <input type="range" class="snow-slider hidden" min="800" max="3500" step="50" id="hud-snow-val" />
+        <div class="climate-seg" id="c3d-climate-seg" role="group">
+          <button type="button" data-climate="off" id="c3d-cm-off"></button>
+          <button type="button" data-climate="live" id="c3d-cm-live"><span class="live-pulse-dot"></span><span id="c3d-cm-live-lbl"></span></button>
+          <button type="button" data-climate="date" id="c3d-cm-date"></button>
+          <button type="button" data-climate="winter_avg" id="c3d-cm-wavg"></button>
+        </div>
         <select class="hud-select" id="hud-colorby">
           <option value="difficulty"></option>
           <option value="slope"></option>
@@ -1490,19 +1599,18 @@ export class Compare3DScreen {
         </select>
         <select class="hud-select hud-mood-select" id="hud-mood-terrain">
           <optgroup id="hud-optg-mood" label="">
-            <option value="mood:carto_alpine"></option>
-            <option value="mood:bluebird_snow"></option>
-            <option value="mood:alpenglow"></option>
-            <option value="mood:storm_powder"></option>
-            <option value="mood:night_ski"></option>
+            <option id="hud-opt-carto" value="mood:carto_alpine"></option>
+            <option id="hud-opt-bluebird" value="mood:bluebird_snow"></option>
+            <option id="hud-opt-alpenglow" value="mood:alpenglow"></option>
+            <option id="hud-opt-storm" value="mood:storm_powder"></option>
+            <option id="hud-opt-night" value="mood:night_ski"></option>
           </optgroup>
           <optgroup id="hud-optg-analysis" label="">
-            <option value="terrain:aspect"></option>
-            <option value="terrain:hypsometry"></option>
+            <option id="hud-opt-aspect" value="terrain:aspect"></option>
+            <option id="hud-opt-hypso" value="terrain:hypsometry"></option>
           </optgroup>
         </select>
         <button class="pill-toggle pill-buildings" id="hud-buildings"></button>
-        <button class="pill-toggle pill-live" id="hud-live"></button>
         <button class="pill-toggle" id="hud-lifts"></button>
         <button class="pill-toggle" id="hud-dag"></button>
         <button class="pill-btn" id="hud-cam-all">⊞</button>
@@ -1527,38 +1635,42 @@ export class Compare3DScreen {
       b.onclick = () => store.update({ orient: b.dataset.orient as 'optimal' | 'north' });
     });
 
-    hud.querySelector('#hud-snow-toggle')?.addEventListener('click', () => {
-      if (store.state.liveWeatherEnabled) {
-        this.toggleLiveWeather(false);
-        this.toggleSnowline(true);
-        return;
-      }
-      this.toggleSnowline(!store.state.snowlineEnabled);
-    });
-
-    const snowSlider = hud.querySelector<HTMLInputElement>('#hud-snow-val');
-    snowSlider?.addEventListener('input', () => {
-      store.update({ snowlineM: Number(snowSlider.value) }, { syncUrl: false });
-    });
-    snowSlider?.addEventListener('change', () => {
-      store.syncUrl(false);
+    hud.querySelectorAll<HTMLButtonElement>('[data-climate]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const mode = b.dataset.climate as ClimateDisplayMode;
+        this.setClimateMode(mode);
+      });
     });
 
     hud.querySelector<HTMLSelectElement>('#hud-colorby')?.addEventListener('change', (e) => {
       store.update({ colorBy: (e.target as HTMLSelectElement).value as PisteColorMode });
     });
 
+    const liveOpt = document.createElement('option');
+    liveOpt.id = 'hud-opt-live-auto';
+    liveOpt.value = 'live:auto';
+    this.liveAutoOption = liveOpt;
+
     hud.querySelector<HTMLSelectElement>('#hud-mood-terrain')?.addEventListener('change', (e) => {
       const val = (e.target as HTMLSelectElement).value;
-      if (val.startsWith('mood:')) {
+      const inAuto = this.isAutoAtmosphereMode();
+      if (val === 'live:auto') {
+        this.liveRenderMode = 'live_auto';
+        store.update({ terrainMode: 'alpine_topo' });
+      } else if (val.startsWith('mood:')) {
         const mood = val.slice(5) as AtmosphereMood;
-        if (store.state.liveWeatherEnabled) this.liveMoodOverridden = true;
-        store.update({ mood, terrainMode: 'alpine_topo' });
+        if (inAuto) {
+          if (mood !== 'carto_alpine') return;
+          this.liveRenderMode = 'carto_alpine';
+          store.update({ terrainMode: 'alpine_topo' });
+        } else {
+          store.update({ mood, terrainMode: 'alpine_topo' });
+        }
       } else if (val === 'terrain:aspect') {
-        if (store.state.liveWeatherEnabled) this.liveMoodOverridden = true;
+        if (inAuto) this.liveRenderMode = 'aspect';
         store.update({ terrainMode: 'aspect' });
       } else if (val === 'terrain:hypsometry') {
-        if (store.state.liveWeatherEnabled) this.liveMoodOverridden = true;
+        if (inAuto) this.liveRenderMode = 'hypsometry';
         store.update({ terrainMode: 'hypsometry' });
       }
     });
@@ -1572,10 +1684,6 @@ export class Compare3DScreen {
         }
       }
       store.update({ showBuildings: !store.state.showBuildings });
-    });
-
-    hud.querySelector('#hud-live')?.addEventListener('click', () => {
-      this.toggleLiveWeather(!store.state.liveWeatherEnabled);
     });
 
     hud.querySelector('#hud-lifts')?.addEventListener('click', () => {
@@ -1618,27 +1726,30 @@ export class Compare3DScreen {
     orientOpt.classList.toggle('active', s.orient === 'optimal');
     orientNorth.classList.toggle('active', s.orient === 'north');
 
-    const snowToggle = hud.querySelector<HTMLButtonElement>('#hud-snow-toggle')!;
-    snowToggle.classList.toggle('active-ice', !s.liveWeatherEnabled && s.snowlineEnabled);
-    snowToggle.classList.toggle('is-live-overridden', s.liveWeatherEnabled);
-    snowToggle.title = s.liveWeatherEnabled
-      ? fr
-        ? 'LPN individuelle contrôlée par Vue Live — cliquer pour passer en manuel'
-        : 'Per-resort snowline controlled by Live View — click for manual'
-      : fr
-        ? 'Touche S'
-        : 'Key S';
-    hud.querySelector<HTMLElement>('#hud-snow-name')!.textContent = t(s.lang, 'snowline_label');
-    hud.querySelector<HTMLElement>('#hud-snow-readout')!.textContent = s.liveWeatherEnabled
-      ? 'LIVE'
-      : s.snowlineEnabled
-        ? fmtElevM(s.snowlineM, s.units, s.lang)
-        : 'OFF';
+    const climateSeg = hud.querySelector<HTMLElement>('#c3d-climate-seg')!;
+    climateSeg.setAttribute('aria-label', t(s.lang, 'climate_group_aria'));
+    const cmOff = hud.querySelector<HTMLButtonElement>('#c3d-cm-off')!;
+    const cmLive = hud.querySelector<HTMLButtonElement>('#c3d-cm-live')!;
+    const cmDate = hud.querySelector<HTMLButtonElement>('#c3d-cm-date')!;
+    const cmWavg = hud.querySelector<HTMLButtonElement>('#c3d-cm-wavg')!;
 
-    const snowInput = hud.querySelector<HTMLInputElement>('#hud-snow-val')!;
-    snowInput.classList.toggle('hidden', s.liveWeatherEnabled || !s.snowlineEnabled);
-    snowInput.setAttribute('aria-label', t(s.lang, 'snowline_label'));
-    if (document.activeElement !== snowInput) snowInput.value = String(s.snowlineM);
+    cmOff.textContent = t(s.lang, 'climate_off');
+    cmOff.classList.toggle('active', s.climateMode === 'off');
+
+    hud.querySelector<HTMLElement>('#c3d-cm-live-lbl')!.textContent = `⚡ ${t(s.lang, 'climate_live')}`;
+    cmLive.classList.toggle('active', s.climateMode === 'live');
+    cmLive.classList.toggle('is-live', s.climateMode === 'live');
+    cmLive.title = t(s.lang, 'live_attribution');
+
+    cmDate.textContent = `📅 ${t(s.lang, 'climate_date')}`;
+    cmDate.classList.toggle('active', s.climateMode === 'date');
+    cmDate.classList.toggle('is-date', s.climateMode === 'date');
+    cmDate.title = t(s.lang, 'live_date_aria');
+
+    cmWavg.textContent = `❄ ${t(s.lang, 'climate_winter_avg')}`;
+    cmWavg.classList.toggle('active', s.climateMode === 'winter_avg');
+    cmWavg.classList.toggle('is-wavg', s.climateMode === 'winter_avg');
+    cmWavg.title = `${t(s.lang, 'wavg_lpn_title')} · ${fr ? 'Touche S' : 'Key S'}`;
 
     const colorSel = hud.querySelector<HTMLSelectElement>('#hud-colorby')!;
     colorSel.setAttribute('aria-label', fr ? 'Coloration des pistes' : 'Run coloring');
@@ -1648,25 +1759,70 @@ export class Compare3DScreen {
     colorSel.options[3].textContent = t(s.lang, 'color_snowmaking');
     colorSel.value = s.colorBy;
 
+    const inAutoMode = this.isAutoAtmosphereMode();
+    const isDateMode = s.climateMode === 'date';
     const moodSel = hud.querySelector<HTMLSelectElement>('#hud-mood-terrain')!;
     moodSel.setAttribute('aria-label', fr ? 'Ambiance & rendu terrain' : 'Mood & terrain shading');
-    hud.querySelector<HTMLOptGroupElement>('#hud-optg-mood')!.label = t(s.lang, 'mood_label');
+    moodSel.title = inAutoMode
+      ? t(s.lang, isDateMode ? 'mood_date_locked_tooltip' : 'mood_live_locked_tooltip')
+      : fr
+        ? 'Ambiance & rendu terrain'
+        : 'Mood & terrain shading';
+    moodSel.classList.toggle('is-live-auto', this.isLiveAutoMoodActive() && !isDateMode);
+    moodSel.classList.toggle('is-date-auto', this.isLiveAutoMoodActive() && isDateMode);
+
+    if (this.liveAutoOption) {
+      this.liveAutoOption.textContent = isDateMode
+        ? `📅 ${t(s.lang, 'mood_date_auto')}`
+        : `⚡ ${t(s.lang, 'mood_live_auto')}`;
+      if (inAutoMode) {
+        if (this.liveAutoOption.parentElement !== moodSel) {
+          moodSel.insertBefore(this.liveAutoOption, moodSel.firstChild);
+        }
+      } else if (this.liveAutoOption.parentElement === moodSel) {
+        this.liveAutoOption.remove();
+      }
+    }
+
+    hud.querySelector<HTMLOptGroupElement>('#hud-optg-mood')!.label = inAutoMode
+      ? t(s.lang, isDateMode ? 'mood_date_group' : 'mood_live_group')
+      : t(s.lang, 'mood_label');
     hud.querySelector<HTMLOptGroupElement>('#hud-optg-analysis')!.label = fr
       ? 'Analyse terrain'
       : 'Terrain analysis';
-    moodSel.options[0].textContent = `🗺 ${t(s.lang, 'mood_carto_alpine')}`;
-    moodSel.options[1].textContent = `☀ ${t(s.lang, 'mood_bluebird_snow')}`;
-    moodSel.options[2].textContent = `🌅 ${t(s.lang, 'mood_alpenglow')}`;
-    moodSel.options[3].textContent = `🌨 ${t(s.lang, 'mood_storm_powder')}`;
-    moodSel.options[4].textContent = `🌙 ${t(s.lang, 'mood_night_ski')}`;
-    moodSel.options[5].textContent = `🧭 ${t(s.lang, 'terrain_aspect')}`;
-    moodSel.options[6].textContent = `📊 ${t(s.lang, 'terrain_hypsometry')}`;
-    moodSel.value =
-      s.terrainMode === 'aspect'
-        ? 'terrain:aspect'
-        : s.terrainMode === 'hypsometry'
-          ? 'terrain:hypsometry'
-          : `mood:${this.getEffectiveMood()}`;
+
+    const optCarto = hud.querySelector<HTMLOptionElement>('#hud-opt-carto')!;
+    const optBluebird = hud.querySelector<HTMLOptionElement>('#hud-opt-bluebird')!;
+    const optAlpenglow = hud.querySelector<HTMLOptionElement>('#hud-opt-alpenglow')!;
+    const optStorm = hud.querySelector<HTMLOptionElement>('#hud-opt-storm')!;
+    const optNight = hud.querySelector<HTMLOptionElement>('#hud-opt-night')!;
+    const optAspect = hud.querySelector<HTMLOptionElement>('#hud-opt-aspect')!;
+    const optHypso = hud.querySelector<HTMLOptionElement>('#hud-opt-hypso')!;
+
+    optCarto.textContent = `🗺 ${t(s.lang, 'mood_carto_alpine')}`;
+    optBluebird.textContent = `☀ ${t(s.lang, 'mood_bluebird_snow')}`;
+    optAlpenglow.textContent = `🌅 ${t(s.lang, 'mood_alpenglow')}`;
+    optStorm.textContent = `🌨 ${t(s.lang, 'mood_storm_powder')}`;
+    optNight.textContent = `🌙 ${t(s.lang, 'mood_night_ski')}`;
+    optAspect.textContent = `🧭 ${t(s.lang, 'terrain_aspect')}`;
+    optHypso.textContent = `📊 ${t(s.lang, 'terrain_hypsometry')}`;
+
+    // Lock all 4 weather/time-of-day moods in Live & Date; UNLOCK all 5 moods in Off & Winter Avg!
+    optCarto.disabled = false;
+    optBluebird.disabled = inAutoMode;
+    optAlpenglow.disabled = inAutoMode;
+    optStorm.disabled = inAutoMode;
+    optNight.disabled = inAutoMode;
+
+    if (s.terrainMode === 'aspect') {
+      moodSel.value = 'terrain:aspect';
+    } else if (s.terrainMode === 'hypsometry') {
+      moodSel.value = 'terrain:hypsometry';
+    } else if (inAutoMode) {
+      moodSel.value = this.liveRenderMode === 'carto_alpine' ? 'mood:carto_alpine' : 'live:auto';
+    } else {
+      moodSel.value = `mood:${s.mood}`;
+    }
 
     const bldBtn = hud.querySelector<HTMLButtonElement>('#hud-buildings')!;
     const bldLoading = this.buildingsLoadingSlugs.size > 0;
@@ -1695,15 +1851,6 @@ export class Compare3DScreen {
       bldBtn.title = t(s.lang, 'bld_attribution');
     }
 
-    const liveBtn = hud.querySelector<HTMLButtonElement>('#hud-live')!;
-    const isHist = s.liveWeatherEnabled && s.liveWeatherDate !== null;
-    liveBtn.classList.toggle('active-live', s.liveWeatherEnabled && !isHist);
-    liveBtn.classList.toggle('active-hist', isHist);
-    liveBtn.innerHTML = isHist
-      ? `📅 <span>${t(s.lang, 'live_view')}</span>`
-      : `<span class="live-pulse-dot"></span><span>⚡ ${t(s.lang, 'live_view')}</span>`;
-    liveBtn.title = t(s.lang, 'live_attribution');
-
     const liftsBtn = hud.querySelector<HTMLButtonElement>('#hud-lifts')!;
     liftsBtn.textContent = t(s.lang, 'lifts_toggle');
     liftsBtn.title = fr ? 'Touche L' : 'Key L';
@@ -1728,10 +1875,10 @@ export class Compare3DScreen {
     const bar = this.root.querySelector<HTMLElement>('#c3d-live-bar')!;
     bar.innerHTML = `
       <div class="live-date-presets">
-        <button class="live-preset-btn" data-live-preset="now" id="c3d-lp-now"></button>
+        <button class="live-preset-btn" data-live-preset="dec15" id="c3d-lp-dec15"></button>
         <button class="live-preset-btn" data-live-preset="jan15" id="c3d-lp-jan15"></button>
         <button class="live-preset-btn" data-live-preset="feb15" id="c3d-lp-feb15"></button>
-        <button class="live-preset-btn" data-live-preset="dec25" id="c3d-lp-dec25"></button>
+        <button class="live-preset-btn" data-live-preset="mar15" id="c3d-lp-mar15"></button>
         <input type="date" class="live-date-input" id="c3d-live-date-input" min="2015-01-01" />
       </div>
       <div class="live-date-meta">
@@ -1743,15 +1890,10 @@ export class Compare3DScreen {
 
     bar.querySelectorAll<HTMLButtonElement>('[data-live-preset]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const p = btn.dataset.livePreset;
-        if (p === 'now') {
-          store.update({ liveWeatherEnabled: true, liveWeatherDate: null });
-        } else if (p === 'jan15') {
-          store.update({ liveWeatherEnabled: true, liveWeatherDate: getMostRecentPastDateIso(1, 15) });
-        } else if (p === 'feb15') {
-          store.update({ liveWeatherEnabled: true, liveWeatherDate: getMostRecentPastDateIso(2, 15) });
-        } else if (p === 'dec25') {
-          store.update({ liveWeatherEnabled: true, liveWeatherDate: getMostRecentPastDateIso(12, 25) });
+        const presets = getLastWinterDatePresets();
+        const p = btn.dataset.livePreset as keyof typeof presets;
+        if (presets[p]) {
+          this.setClimateMode('date', presets[p]);
         }
       });
     });
@@ -1761,14 +1903,14 @@ export class Compare3DScreen {
       const val = dateInput.value.trim();
       const today = formatLocalTodayIso();
       if (!val || val >= today) {
-        store.update({ liveWeatherEnabled: true, liveWeatherDate: null });
+        this.setClimateMode('live');
       } else {
-        store.update({ liveWeatherEnabled: true, liveWeatherDate: val });
+        this.setClimateMode('date', val);
       }
     });
 
     bar.querySelector('#c3d-live-close')?.addEventListener('click', () => {
-      this.toggleLiveWeather(false);
+      this.setClimateMode('off');
     });
 
     this.liveBarMounted = true;
@@ -1778,37 +1920,38 @@ export class Compare3DScreen {
     if (!this.liveBarMounted) this.mountLiveDateBar();
     const s = store.state;
     const bar = this.root.querySelector<HTMLElement>('#c3d-live-bar')!;
-    bar.classList.toggle('hidden', !s.liveWeatherEnabled);
-    if (!s.liveWeatherEnabled) return;
+    const showBar = s.climateMode === 'date';
+    bar.classList.toggle('hidden', !showBar);
+    if (!showBar) return;
 
-    const jan15 = getMostRecentPastDateIso(1, 15);
-    const feb15 = getMostRecentPastDateIso(2, 15);
-    const dec25 = getMostRecentPastDateIso(12, 25);
+    const presets = getLastWinterDatePresets();
+    const activeDate = s.liveWeatherDate ?? presets.feb15;
 
-    const nowBtn = bar.querySelector<HTMLButtonElement>('#c3d-lp-now')!;
-    nowBtn.textContent = `● ${t(s.lang, 'live_now')}`;
-    nowBtn.classList.toggle('active', s.liveWeatherDate === null);
+    const decBtn = bar.querySelector<HTMLButtonElement>('#c3d-lp-dec15')!;
+    decBtn.textContent = `❄ ${t(s.lang, 'live_preset_dec15')}`;
+    decBtn.classList.toggle('active', activeDate === presets.dec15);
+    decBtn.classList.toggle('is-hist', activeDate === presets.dec15);
 
     const janBtn = bar.querySelector<HTMLButtonElement>('#c3d-lp-jan15')!;
     janBtn.textContent = `❄ ${t(s.lang, 'live_preset_jan15')}`;
-    janBtn.classList.toggle('active', s.liveWeatherDate === jan15);
-    janBtn.classList.toggle('is-hist', s.liveWeatherDate === jan15);
+    janBtn.classList.toggle('active', activeDate === presets.jan15);
+    janBtn.classList.toggle('is-hist', activeDate === presets.jan15);
 
     const febBtn = bar.querySelector<HTMLButtonElement>('#c3d-lp-feb15')!;
     febBtn.textContent = `❄ ${t(s.lang, 'live_preset_feb15')}`;
-    febBtn.classList.toggle('active', s.liveWeatherDate === feb15);
-    febBtn.classList.toggle('is-hist', s.liveWeatherDate === feb15);
+    febBtn.classList.toggle('active', activeDate === presets.feb15);
+    febBtn.classList.toggle('is-hist', activeDate === presets.feb15);
 
-    const decBtn = bar.querySelector<HTMLButtonElement>('#c3d-lp-dec25')!;
-    decBtn.textContent = `🎄 ${t(s.lang, 'live_preset_dec25')}`;
-    decBtn.classList.toggle('active', s.liveWeatherDate === dec25);
-    decBtn.classList.toggle('is-hist', s.liveWeatherDate === dec25);
+    const marBtn = bar.querySelector<HTMLButtonElement>('#c3d-lp-mar15')!;
+    marBtn.textContent = `❄ ${t(s.lang, 'live_preset_mar15')}`;
+    marBtn.classList.toggle('active', activeDate === presets.mar15);
+    marBtn.classList.toggle('is-hist', activeDate === presets.mar15);
 
     const dateInput = bar.querySelector<HTMLInputElement>('#c3d-live-date-input')!;
     dateInput.max = formatLocalTodayIso();
     dateInput.setAttribute('aria-label', t(s.lang, 'live_date_aria'));
     if (document.activeElement !== dateInput) {
-      dateInput.value = s.liveWeatherDate ?? '';
+      dateInput.value = activeDate;
     }
 
     const statusEl = bar.querySelector<HTMLElement>('#c3d-live-status')!;
@@ -1857,8 +2000,8 @@ export class Compare3DScreen {
           }</span>`
         : `<span class="muted">${
             fr
-              ? `Touches 1–${maxKey} Focus · 0 Vue globale · A Alt/Base · S LPN`
-              : `Keys 1–${maxKey} Focus · 0 Overview · A Elev/Base · S Snowline`
+              ? `Touches 1–${maxKey} Focus · 0 Vue globale · A Alt/Base · S Moy. Hiver`
+              : `Keys 1–${maxKey} Focus · 0 Overview · A Elev/Base · S Winter Avg`
           }</span>`;
 
     el.innerHTML = `
@@ -1871,7 +2014,7 @@ export class Compare3DScreen {
     const s = store.state;
     const fr = s.lang === 'fr';
     const light = s.theme === 'topo_light';
-    const effectiveMood = this.getEffectiveMood();
+    const effectiveMood = this.getSceneMood();
     const brightSurface =
       s.terrainMode === 'alpine_topo'
         ? effectiveMood === 'bluebird_snow' ||
@@ -1929,17 +2072,19 @@ export class Compare3DScreen {
         : '';
 
     const visualKeyLegend =
-      s.liveWeatherEnabled || s.snowlineEnabled
+      s.climateMode === 'live' || s.climateMode === 'date'
         ? `
           <span class="muted" style="opacity:0.45">|</span>
           <span class="leg-item"><i class="leg-cyan-isoline"></i>${t(s.lang, 'vkey_lpn_short')}</span>
-          ${
-            s.liveWeatherEnabled
-              ? `<span class="leg-item"><i class="leg-snowpack-swatch"></i>${t(s.lang, 'vkey_snowpack_short')}</span>`
-              : ''
-          }
+          <span class="leg-item"><i class="leg-snowpack-swatch"></i>${t(s.lang, 'vkey_snowpack_short')}</span>
         `
-        : '';
+        : s.climateMode === 'winter_avg'
+          ? `
+            <span class="muted" style="opacity:0.45">|</span>
+            <span class="leg-item"><i class="leg-cyan-isoline"></i>${t(s.lang, 'vkey_wavg_lpn_short')}</span>
+            <span class="leg-item"><i class="leg-snowpack-swatch"></i>${t(s.lang, 'vkey_wavg_snowpack_short')}</span>
+          `
+          : '';
 
     el.innerHTML = `${runLegend}${aspectLegend}${visualKeyLegend}`;
   }
@@ -1969,11 +2114,15 @@ export class Compare3DScreen {
 
     let snowBlock = '';
     let snowpackBlock = '';
-    if (s.liveWeatherEnabled && this.slots.length > 0) {
+    if ((s.climateMode === 'live' || s.climateMode === 'date') && this.slots.length > 0) {
       const hasAnyWx = this.liveWeatherMap.size > 0;
-      const dateLbl = s.liveWeatherDate
-        ? formatShortDateIso(s.liveWeatherDate, s.lang)
-        : t(s.lang, 'live_now');
+      const dateLbl =
+        s.climateMode === 'date'
+          ? formatShortDateIso(
+              s.liveWeatherDate ?? getLastWinterDatePresets().feb15,
+              s.lang,
+            )
+          : t(s.lang, 'live_now');
       snowBlock = `
         <div class="panel-block snow-live-card lpn-panel-card">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:3px">
@@ -2075,30 +2224,104 @@ export class Compare3DScreen {
           <div style="font-size:10px;color:var(--text-muted);margin-top:4px">${t(s.lang, 'live_attribution')}</div>
         </div>
       `;
-    } else if (s.snowlineEnabled && this.slots.length > 0) {
+    } else if (s.climateMode === 'winter_avg' && this.slots.length > 0) {
+      const hasAnyAvg = this.winterAvgMap.size > 0;
+      const snowThresh = fmtSnowThresholdCm(30, s.units, s.lang);
       snowBlock = `
         <div class="panel-block snow-live-card lpn-panel-card">
-          <h4>🌧/❄ ${t(s.lang, 'lpn_block_title')} · ${fmtElevM(s.snowlineM, s.units, s.lang)}</h4>
-          <p class="panel-micro-hint">${t(s.lang, 'lpn_micro_caption_compare')}</p>
-          ${this.slots
-            .map((sl) => {
-              const surv = computeAboveSnowline(
-                sl.built.pack.manifest.metrics.hypsometry_bins,
-                s.snowlineM,
-              );
-              const col = slotColor(sl.slotIndex, light);
-              return `
-                <div class="surv-row">
-                  <div class="surv-head">
-                    <span><i class="dot" style="background:${col}"></i>${sl.built.pack.manifest.name}</span>
-                    <strong class="tabular">${fmtPct(surv.survivingSurfacePct, s.lang, 0)}</strong>
-                  </div>
-                  <div class="surv-bar"><span style="width:${surv.survivingSurfacePct}%;background:${col}"></span></div>
-                  <div class="surv-sub tabular">${fmtAreaHa(surv.survivingSurfaceHa, s.units, s.lang)} · ${fmtLengthKm(surv.survivingLinearKm, s.units, s.lang)}</div>
-                </div>
-              `;
-            })
-            .join('')}
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:3px">
+            <h4 style="margin:0">❄ ${t(s.lang, 'wavg_lpn_title')}</h4>
+            ${
+              this.winterAvgFailedSlugs.size > 0 && !this.winterAvgLoading
+                ? `<button class="btn-secondary btn-xs" id="c3d-wavg-retry">${t(s.lang, 'live_retry')}</button>`
+                : ''
+            }
+          </div>
+          <p class="panel-micro-hint">${t(s.lang, 'wavg_lpn_hint')}</p>
+          ${
+            this.winterAvgLoading && !hasAnyAvg
+              ? `<div class="muted" style="font-size:11.5px"><span class="spinner-xs"></span> ${t(s.lang, 'wavg_loading')}</div>`
+              : this.slots
+                  .map((sl) => {
+                    const avg = this.winterAvgMap.get(sl.slug);
+                    const col = slotColor(sl.slotIndex, light);
+                    if (!avg) {
+                      return `
+                        <div class="surv-row">
+                          <div class="surv-head">
+                            <span><i class="dot" style="background:${col}"></i>${sl.built.pack.manifest.name}</span>
+                            <span class="muted">—</span>
+                          </div>
+                        </div>
+                      `;
+                    }
+                    const surv = computeAboveSnowline(
+                      sl.built.pack.manifest.metrics.hypsometry_bins,
+                      avg.meanRainSnowLineM,
+                    );
+                    return `
+                      <div class="surv-row">
+                        <div class="surv-head">
+                          <span><i class="dot" style="background:${col}"></i>${sl.built.pack.manifest.name}</span>
+                          <strong class="tabular">${fmtPct(surv.survivingSurfacePct, s.lang, 0)}</strong>
+                        </div>
+                        <div class="surv-bar"><span style="width:${surv.survivingSurfacePct}%;background:${col}"></span></div>
+                        <div class="surv-sub tabular">${t(s.lang, 'live_rainsnow')} ${fmtElevM(avg.meanRainSnowLineM, s.units, s.lang)} · ${fmtAreaHa(surv.survivingSurfaceHa, s.units, s.lang)} · ${fmtLengthKm(surv.survivingLinearKm, s.units, s.lang)}</div>
+                      </div>
+                    `;
+                  })
+                  .join('')
+          }
+        </div>
+      `;
+
+      snowpackBlock = `
+        <div class="panel-block snowpack-panel-card">
+          <h4>🏔 ${t(s.lang, 'wavg_snowpack_title')}</h4>
+          <p class="panel-micro-hint">${t(s.lang, 'snowpack_scale_label')}: 0–${fmtSnowCm(200, s.units, s.lang)}</p>
+          ${
+            this.winterAvgLoading && !hasAnyAvg
+              ? `<div class="muted" style="font-size:11.5px"><span class="spinner-xs"></span> ${t(s.lang, 'wavg_loading')}</div>`
+              : this.slots
+                  .map((sl) => {
+                    const avg = this.winterAvgMap.get(sl.slug);
+                    const col = slotColor(sl.slotIndex, light);
+                    if (!avg) {
+                      return `
+                        <div class="sp-row">
+                          <div class="sp-head">
+                            <span class="sp-name"><i class="dot" style="background:${col}"></i>${sl.built.pack.manifest.name}</span>
+                            <span class="muted">—</span>
+                          </div>
+                        </div>
+                      `;
+                    }
+                    const sp = classifySnowpack(avg.meanSnowDepthCm);
+                    const depthHtml =
+                      sp.tier === 'bare'
+                        ? `<span class="snowpack-bare-badge">${t(s.lang, 'snowpack_bare_ground')} (${fmtSnowCm(0, s.units, s.lang)})</span>`
+                        : `<strong class="tabular">${fmtSnowCm(avg.meanSnowDepthCm, s.units, s.lang)}</strong>${
+                            sp.labelKey
+                              ? `<span class="snowpack-level-pill is-${sp.tier}">${t(s.lang, sp.labelKey)}</span>`
+                              : ''
+                          }`;
+                    return `
+                      <div class="sp-row">
+                        <div class="sp-head">
+                          <span class="sp-name"><i class="dot" style="background:${col}"></i>${sl.built.pack.manifest.name}</span>
+                          <span class="sp-val-wrap">${depthHtml}</span>
+                        </div>
+                        <div class="snowpack-bar-track"><span class="snowpack-bar-fill is-${sp.tier}" style="width:${sp.pct.toFixed(1)}%"></span></div>
+                        <div class="sp-sub tabular">
+                          <span>${t(s.lang, 'live_at_grid')} ${fmtElevM(avg.gridElevM, s.units, s.lang)} · ${avg.seasonsCount} ${t(s.lang, 'wavg_seasons')}</span>
+                          <span class="mdc-wx-fresh">❄ ${fmtSnowCm(avg.meanSeasonSnowfallCm, s.units, s.lang)} · ${fmtDays(avg.daysSnowDepthGt30cm, s.lang)} (${snowThresh})</span>
+                        </div>
+                      </div>
+                    `;
+                  })
+                  .join('')
+          }
+          <div style="font-size:10px;color:var(--text-muted);margin-top:4px">ERA5-Land / ${t(s.lang, 'live_attribution')}</div>
         </div>
       `;
     }
@@ -2160,9 +2383,12 @@ export class Compare3DScreen {
               const col = slotColor(sl.slotIndex, light);
               const txtCol = slotTextColor(light);
               const ratio = m.metrics.surface.groomed_surface_3d_ha / baseSurf;
-              const wxChipHtml = s.liveWeatherEnabled
-                ? this.renderResortWeatherChipHtml(sl)
-                : '';
+              const wxChipHtml =
+                s.climateMode === 'live' || s.climateMode === 'date'
+                  ? this.renderResortWeatherChipHtml(sl)
+                  : s.climateMode === 'winter_avg'
+                    ? this.renderResortWinterAvgChipHtml(sl)
+                    : '';
               const bldChipHtml = this.renderResortBuildingsChipHtml(sl);
               return `
                 <div class="mini-diorama-card" style="border-left: 3px solid ${col}">
@@ -2202,6 +2428,9 @@ export class Compare3DScreen {
 
     panel.querySelector('#c3d-wx-retry')?.addEventListener('click', () => {
       void this.loadLiveWeatherBatch(true);
+    });
+    panel.querySelector('#c3d-wavg-retry')?.addEventListener('click', () => {
+      void this.loadWinterAverageBatch(true);
     });
     panel.querySelectorAll<HTMLButtonElement>('[data-bld-retry-slug]').forEach((b) => {
       b.onclick = () => this.retryFailedBuildings(b.dataset.bldRetrySlug!);
@@ -2245,6 +2474,38 @@ export class Compare3DScreen {
     return '';
   }
 
+  private renderResortWinterAvgChipHtml(sl: DioramaSlot): string {
+    const s = store.state;
+    if (this.winterAvgLoading && !this.winterAvgMap.has(sl.slug)) {
+      return `<div class="mdc-wx-chip is-wavg"><span class="muted"><span class="spinner-xs"></span> ${t(s.lang, 'wavg_loading')}</span></div>`;
+    }
+    const avg = this.winterAvgMap.get(sl.slug);
+    if (!avg) {
+      return `<div class="mdc-wx-chip is-error"><span>⚠ ${t(s.lang, 'wavg_unavailable')}</span></div>`;
+    }
+
+    const sp = classifySnowpack(avg.meanSnowDepthCm);
+    const depthLabel =
+      sp.tier === 'bare'
+        ? `${t(s.lang, 'snowpack_bare_ground')} (${fmtSnowCm(0, s.units, s.lang)})`
+        : fmtSnowCm(avg.meanSnowDepthCm, s.units, s.lang);
+    const snowThresh = fmtSnowThresholdCm(30, s.units, s.lang);
+    const sourceLbl =
+      avg.source === 'pack_era5' ? t(s.lang, 'wavg_source_era5') : t(s.lang, 'wavg_source_archive');
+
+    return `
+      <div class="mdc-wx-chip is-wavg tabular" title="${sourceLbl} · ${t(s.lang, 'live_at_grid')} ${fmtElevM(avg.gridElevM, s.units, s.lang)}">
+        <span class="mdc-wx-main">❄ ${t(s.lang, 'climate_winter_avg')} · ${fmtTempC(avg.meanWinterTempP50C, s.units, s.lang)}</span>
+        <span class="mdc-wx-lpn" title="${t(s.lang, 'wavg_lpn_hint')}">❄ ${t(s.lang, 'live_rainsnow')} ${fmtElevM(avg.meanRainSnowLineM, s.units, s.lang)}</span>
+        <div class="mdc-wx-snow">
+          <span>🏔 <strong>${depthLabel}</strong></span>
+          <span class="mdc-wx-fresh" title="${t(s.lang, 'wavg_season_snowfall')}">❄ ${fmtSnowCm(avg.meanSeasonSnowfallCm, s.units, s.lang)}</span>
+          <span title="${snowThresh}">${fmtDays(avg.daysSnowDepthGt30cm, s.lang)} (${snowThresh})</span>
+        </div>
+      </div>
+    `;
+  }
+
   private renderResortWeatherChipHtml(sl: DioramaSlot): string {
     const s = store.state;
     if (this.weatherLoading && !this.liveWeatherMap.has(sl.slug)) {
@@ -2271,6 +2532,7 @@ export class Compare3DScreen {
     const fresh72 = formatFreshSnow(wx.freshSnow72hCm, s.units, s.lang);
     const snowpackTitle = `${t(s.lang, 'snowpack_block_title')} @ ${t(s.lang, 'live_at_grid')} ${fmtElevM(wx.gridElevM, s.units, s.lang)}`;
     const sp = classifySnowpack(wx.snowDepthCm);
+    const solar = describeSolarPhase(wx, s.lang);
     const depthLabel =
       sp.tier === 'bare'
         ? `${t(s.lang, 'snowpack_bare_ground')} (${fmtSnowCm(0, s.units, s.lang)})`
@@ -2279,7 +2541,10 @@ export class Compare3DScreen {
     return `
       <div class="mdc-wx-chip ${toneClass} tabular" title="${t(s.lang, 'live_wind')}: ${fmtWindKmh(wx.windSpeedKmh, s.units, s.lang)} · ${snowpackTitle}">
         <span class="mdc-wx-main">${icon} ${label} · ${fmtTempC(wx.tempP50C, s.units, s.lang)}</span>
-        <span class="mdc-wx-lpn" title="${t(s.lang, 'lpn_micro_caption_compare')}">🌧/❄ ${t(s.lang, 'live_rainsnow')} ${fmtElevM(wx.rainSnowLineM, s.units, s.lang)}</span>
+        <span class="mdc-wx-meta-right">
+          <span class="solar-phase-badge is-${solar.phase}">${solar.icon} ${solar.label}</span>
+          <span class="mdc-wx-lpn" title="${t(s.lang, 'lpn_micro_caption_compare')}">🌧/❄ ${t(s.lang, 'live_rainsnow')} ${fmtElevM(wx.rainSnowLineM, s.units, s.lang)}</span>
+        </span>
         <div class="mdc-wx-snow">
           <span title="${snowpackTitle}">🏔 <strong>${depthLabel}</strong></span>
           <span class="mdc-wx-fresh" title="${t(s.lang, 'live_fresh_snow')} 24h / 72h">${fresh24}/24h · ${fresh72}/72h</span>
@@ -2436,6 +2701,13 @@ export class Compare3DScreen {
     this.weatherLoadedKey = '';
     this.weatherLoading = false;
 
+    this.winterAvgAbort?.abort();
+    this.winterAvgAbort = null;
+    this.winterAvgMap.clear();
+    this.winterAvgFailedSlugs.clear();
+    this.winterAvgLoadedKey = '';
+    this.winterAvgLoading = false;
+
     this.clearGridAndTower();
     for (const sl of this.slots) {
       sl.built.root.remove(sl.labelObj);
@@ -2521,10 +2793,23 @@ function formatFreshSnow(cm: number | null, units: UnitSystem, lang: Lang): stri
   return `${prefix}${fmtNumber(cm, lang, cmDec)} cm`;
 }
 
+function describeSolarPhase(
+  wx: LiveWeatherSnapshot,
+  lang: Lang,
+): { phase: 'day' | 'twilight' | 'night'; icon: string; label: string } {
+  if (wx.mode === 'live' && wx.isTwilight) {
+    return { phase: 'twilight', icon: '🌅', label: t(lang, 'solar_twilight') };
+  }
+  if (!wx.isDay) {
+    return { phase: 'night', icon: '🌙', label: t(lang, 'solar_night') };
+  }
+  return { phase: 'day', icon: '☀', label: t(lang, 'solar_day') };
+}
+
 function describeWeatherIcon(wx: LiveWeatherSnapshot, summitElevM: number): string {
   switch (wx.condition) {
     case 'clear':
-      return wx.isDay ? '☀️' : '🌙';
+      return wx.mode === 'live' && wx.isTwilight ? '🌅' : wx.isDay ? '☀️' : '🌙';
     case 'partly_cloudy':
       return wx.isDay ? '⛅' : '☁️';
     case 'cloudy':

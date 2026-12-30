@@ -529,6 +529,83 @@ describe('pinBeacon (REQ-GEO-02) & BuiltDiorama integration (REQ-LIVE-06)', () =
     diorama.dispose();
   });
 
+  it('supports independent side-by-side day, twilight, and nocturnal moods across dioramas (REQ-LIVE-07)', () => {
+    const pack = makeSyntheticPack();
+    const baseOpts = {
+      exag: 1.0,
+      floorYWorld: 14.0,
+      colorBy: 'difficulty' as const,
+      terrainMode: 'alpine_topo' as const,
+      mood: 'carto_alpine' as const,
+      lightTheme: false,
+      snowlineEnabled: false,
+      snowlineM: 2000,
+    };
+    const villageFootprint: BuildingFootprint3D[] = [
+      {
+        id: 'way/201',
+        polygon: [
+          [-6, -6],
+          [6, -6],
+          [6, 6],
+          [-6, 6],
+        ],
+        centroidXM: 0,
+        centroidZM: 0,
+        heightM: 9.0,
+        roofStyle: 'pitched',
+        buildingType: 'chalet',
+        areaSqM: 144,
+        hash: 0.4,
+      },
+    ];
+
+    const dayDiorama = buildDiorama(pack, '#38bdf8', baseOpts);
+    const twilightDiorama = buildDiorama(pack, '#f59e0b', baseOpts);
+    const nightDiorama = buildDiorama(pack, '#a855f7', baseOpts);
+
+    dayDiorama.setBuildings(villageFootprint);
+    twilightDiorama.setBuildings(villageFootprint);
+    nightDiorama.setBuildings(villageFootprint);
+
+    // Independently assign daytime, twilight, and nighttime live moods side-by-side
+    dayDiorama.setMood('bluebird_snow', false);
+    twilightDiorama.setMood('alpenglow', false);
+    nightDiorama.setMood('night_ski', false);
+
+    // Independent terrain shader uMood uniforms
+    expect(dayDiorama.terrainMat.uniforms.uMood.value).toBe(atmosphereMoodToInt('bluebird_snow'));
+    expect(twilightDiorama.terrainMat.uniforms.uMood.value).toBe(atmosphereMoodToInt('alpenglow'));
+    expect(nightDiorama.terrainMat.uniforms.uMood.value).toBe(atmosphereMoodToInt('night_ski'));
+
+    // Independent chalet window emissive strengths (day=0, twilight=0.55, night=0.95)
+    const getBldEmissive = (d: ReturnType<typeof buildDiorama>) => {
+      const bldMesh = d.contentGroup.children.find(
+        (c) => c instanceof THREE.Mesh && c.name.startsWith('buildings:'),
+      ) as THREE.Mesh;
+      return (bldMesh.material as THREE.ShaderMaterial).uniforms.uEmissiveStrength.value;
+    };
+    expect(getBldEmissive(dayDiorama)).toBe(0);
+    expect(getBldEmissive(twilightDiorama)).toBeCloseTo(0.55);
+    expect(getBldEmissive(nightDiorama)).toBeCloseTo(0.95);
+
+    // Independent plinth skirt color & black-run contrast (dark obsidian on day vs bright glow on night)
+    expect((nightDiorama.skirtMesh.material as THREE.MeshStandardMaterial).color.getHex()).toBe(
+      0x0a1224,
+    );
+    expect((dayDiorama.skirtMesh.material as THREE.MeshStandardMaterial).color.getHex()).toBe(
+      0x243447,
+    );
+    const dayBlackR = (dayDiorama.runsLines.geometry.attributes.color as THREE.BufferAttribute).getX(0);
+    const nightBlackR = (nightDiorama.runsLines.geometry.attributes.color as THREE.BufferAttribute).getX(0);
+    expect(dayBlackR).toBeLessThan(0.15);
+    expect(nightBlackR).toBeGreaterThan(0.9);
+
+    dayDiorama.dispose();
+    twilightDiorama.dispose();
+    nightDiorama.dispose();
+  });
+
   it('pinBeacon clears cleanly when setPin(null) is called', () => {
     const beacon = createPinBeaconSystem(1.0);
     beacon.setPin({

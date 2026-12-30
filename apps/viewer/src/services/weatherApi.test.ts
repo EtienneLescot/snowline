@@ -4,17 +4,24 @@
 // 15-min live TTL vs immutable historical cache, and parallel multi-resort batching.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { SnowClimatology } from '../types';
 import {
   LIVE_WEATHER_TTL_MS,
   OPEN_METEO_ARCHIVE_URL,
   OPEN_METEO_FORECAST_URL,
+  TWILIGHT_WINDOW_MIN,
   adjustTempToElevation,
   clearWeatherCache,
+  computeIsLocalTwilight,
   computePrecipIntensity,
   computeRainSnowLineM,
   fetchBatchDomainWeather,
+  fetchBatchWinterAverageClimate,
   fetchDomainWeather,
+  fetchWinterAverageClimate,
+  getLastWinterDatePresets,
   getMostRecentPastDateIso,
+  getThreeWinterArchiveRange,
   inferMoodFromWeather,
   mapWmoCodeToCondition,
   shiftDateIso,
@@ -144,6 +151,8 @@ describe('REQ-LIVE-02 & REQ-LIVE-05 Open-Meteo Forecast/Archive fetching & cachi
       expect(u).toContain(OPEN_METEO_FORECAST_URL);
       expect(u).toContain('past_days=3');
       expect(u).toContain('hourly=freezing_level_height,snow_depth,snowfall');
+      expect(u).toContain('daily=snowfall_sum,rain_sum,sunrise,sunset');
+      expect(u).toContain('timezone=auto');
       return new Response(
         JSON.stringify({
           elevation: 1600,
@@ -330,5 +339,384 @@ describe('REQ-LIVE-02 & REQ-LIVE-05 Open-Meteo Forecast/Archive fetching & cachi
     expect(results.has('vail-us')).toBe(true);
     expect(results.has('niseko-united-jp')).toBe(false);
     expect(inferMoodFromWeather(results.get('vail-us')!)).toBe('bluebird_snow');
+  });
+});
+
+describe('REQ-LIVE-07 local solar twilight detection & per-diorama automatic mood derivation', () => {
+  beforeEach(() => {
+    clearWeatherCache();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    clearWeatherCache();
+  });
+
+  it('detects ±45 min local sunrise/sunset twilight accurately across wall-clock timestamps', () => {
+    expect(TWILIGHT_WINDOW_MIN).toBe(45);
+    const sunrises = ['2026-02-10T07:50'];
+    const sunsets = ['2026-02-10T17:55'];
+
+    // Within ±45 min of sunrise or sunset -> twilight
+    expect(computeIsLocalTwilight('2026-02-10T07:05', sunrises, sunsets)).toBe(true); // -45 min
+    expect(computeIsLocalTwilight('2026-02-10T08:15', sunrises, sunsets)).toBe(true); // +25 min
+    expect(computeIsLocalTwilight('2026-02-10T17:30', sunrises, sunsets)).toBe(true); // -25 min
+    expect(computeIsLocalTwilight('2026-02-10T18:40', sunrises, sunsets)).toBe(true); // +45 min
+
+    // Outside ±45 min -> not twilight
+    expect(computeIsLocalTwilight('2026-02-10T07:04', sunrises, sunsets)).toBe(false);
+    expect(computeIsLocalTwilight('2026-02-10T12:30', sunrises, sunsets)).toBe(false);
+    expect(computeIsLocalTwilight('2026-02-10T18:41', sunrises, sunsets)).toBe(false);
+    expect(computeIsLocalTwilight('2026-02-10T23:15', sunrises, sunsets)).toBe(false);
+  });
+
+  it('derives independent bluebird_snow, alpenglow, night_ski, and storm_powder moods across global timezones', async () => {
+    const fetchMock = vi.fn(async (url: string | URL | Request) => {
+      const u = String(url);
+      expect(u).toContain('daily=snowfall_sum,rain_sum,sunrise,sunset');
+      expect(u).toContain('timezone=auto');
+
+      // 1. Europe (Les 3 Vallées): midday clear sky -> bluebird_snow
+      if (u.includes('latitude=45.35')) {
+        return new Response(
+          JSON.stringify({
+            elevation: 1800,
+            current: {
+              time: '2026-02-10T13:15',
+              temperature_2m: -1.0,
+              precipitation: 0,
+              rain: 0,
+              snowfall: 0,
+              weather_code: 0,
+              cloud_cover: 15,
+              wind_speed_10m: 10,
+              is_day: 1,
+            },
+            hourly: { time: ['2026-02-10T13:00'], freezing_level_height: [1700], snow_depth: [1.2] },
+            daily: {
+              time: ['2026-02-10'],
+              sunrise: ['2026-02-10T07:48'],
+              sunset: ['2026-02-10T17:56'],
+              snowfall_sum: [0],
+              rain_sum: [0],
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+
+      // 2. Japan (Niseko): 20 min after local sunset -> twilight alpenglow (even when is_day=0!)
+      if (u.includes('latitude=42.86')) {
+        return new Response(
+          JSON.stringify({
+            elevation: 450,
+            current: {
+              time: '2026-02-10T17:18',
+              temperature_2m: -4.5,
+              precipitation: 0,
+              rain: 0,
+              snowfall: 0,
+              weather_code: 1,
+              cloud_cover: 20,
+              wind_speed_10m: 14,
+              is_day: 0,
+            },
+            hourly: { time: ['2026-02-10T17:00'], freezing_level_height: [200], snow_depth: [2.1] },
+            daily: {
+              time: ['2026-02-10'],
+              sunrise: ['2026-02-10T06:42'],
+              sunset: ['2026-02-10T16:58'],
+              snowfall_sum: [6],
+              rain_sum: [0],
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+
+      // 3. Canada (Whistler): 03:15 local deep night with active snowfall -> night_ski (snow particles separate!)
+      if (u.includes('latitude=50.11')) {
+        return new Response(
+          JSON.stringify({
+            elevation: 1100,
+            current: {
+              time: '2026-02-10T03:15',
+              temperature_2m: -2.0,
+              precipitation: 1.5,
+              rain: 0,
+              snowfall: 1.5,
+              weather_code: 73,
+              cloud_cover: 100,
+              wind_speed_10m: 18,
+              is_day: 0,
+            },
+            hourly: { time: ['2026-02-10T03:00'], freezing_level_height: [900], snow_depth: [1.8] },
+            daily: {
+              time: ['2026-02-10'],
+              sunrise: ['2026-02-10T07:32'],
+              sunset: ['2026-02-10T17:20'],
+              snowfall_sum: [14],
+              rain_sum: [0],
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+
+      // 4. Switzerland (Zermatt): daytime heavily overcast (cloudCoverPct = 85 >= 80) -> storm_powder
+      return new Response(
+        JSON.stringify({
+          elevation: 2400,
+          current: {
+            time: '2026-02-10T13:15',
+            temperature_2m: -3.5,
+            precipitation: 0,
+            rain: 0,
+            snowfall: 0,
+            weather_code: 3,
+            cloud_cover: 85,
+            wind_speed_10m: 26,
+            is_day: 1,
+          },
+          hourly: { time: ['2026-02-10T13:00'], freezing_level_height: [1900], snow_depth: [1.7] },
+          daily: {
+            time: ['2026-02-10'],
+            sunrise: ['2026-02-10T07:42'],
+            sunset: ['2026-02-10T17:50'],
+            snowfall_sum: [2],
+            rain_sum: [0],
+          },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const batch = await fetchBatchDomainWeather(
+      [
+        { slug: 'les-trois-vallees-fr', lat: 45.35, lon: 6.58, p50ElevM: 2100 },
+        { slug: 'niseko-united-jp', lat: 42.86, lon: 140.7, p50ElevM: 600 },
+        { slug: 'whistler-blackcomb-ca', lat: 50.11, lon: -122.95, p50ElevM: 1550 },
+        { slug: 'zermatt-breuil-cervinia-ch', lat: 45.98, lon: 7.75, p50ElevM: 2600 },
+      ],
+      null,
+    );
+
+    const fr = batch.get('les-trois-vallees-fr')!;
+    const jp = batch.get('niseko-united-jp')!;
+    const ca = batch.get('whistler-blackcomb-ca')!;
+    const ch = batch.get('zermatt-breuil-cervinia-ch')!;
+
+    expect(fr.isDay).toBe(true);
+    expect(fr.isTwilight).toBe(false);
+    expect(inferMoodFromWeather(fr)).toBe('bluebird_snow');
+
+    expect(jp.isDay).toBe(false);
+    expect(jp.isTwilight).toBe(true);
+    expect(inferMoodFromWeather(jp)).toBe('alpenglow');
+
+    expect(ca.isDay).toBe(false);
+    expect(ca.isTwilight).toBe(false);
+    expect(ca.condition).toBe('snow');
+    expect(inferMoodFromWeather(ca)).toBe('night_ski');
+
+    expect(ch.isDay).toBe(true);
+    expect(ch.isTwilight).toBe(false);
+    expect(ch.cloudCoverPct).toBe(85);
+    expect(inferMoodFromWeather(ch)).toBe('storm_powder');
+
+    // Historical midday snapshots never trigger live twilight alpenglow
+    expect(
+      inferMoodFromWeather({ ...jp, mode: 'historical', dateIso: '2026-01-15', isDay: true, isTwilight: true }),
+    ).toBe('bluebird_snow');
+  });
+});
+
+describe('REQ-LIVE-08 Winter Average Climatology (pack_era5 & Open-Meteo NH/SH) & Last Winter Presets', () => {
+  beforeEach(() => {
+    clearWeatherCache();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    clearWeatherCache();
+  });
+
+  it('computes exact Last Winter date presets (Dec 15, Jan 15, Feb 15, Mar 15) strictly in the past', () => {
+    expect(getLastWinterDatePresets(new Date(2026, 5, 15))).toEqual({
+      dec15: '2025-12-15',
+      jan15: '2026-01-15',
+      feb15: '2026-02-15',
+      mar15: '2026-03-15',
+    });
+    expect(getLastWinterDatePresets(new Date(2026, 1, 20))).toEqual({
+      dec15: '2025-12-15',
+      jan15: '2026-01-15',
+      feb15: '2026-02-15',
+      mar15: '2025-03-15',
+    });
+  });
+
+  it('selects hemisphere-aware 3-winter archive ranges (Dec–Mar NH vs Jun–Sep SH)', () => {
+    const nh = getThreeWinterArchiveRange(45.35, new Date(2026, 5, 15));
+    expect(nh.startDate).toBe('2023-12-01');
+    expect(nh.endDate).toBe('2026-03-31');
+    expect(Array.from(nh.winterMonths)).toEqual([12, 1, 2, 3]);
+    expect(nh.seasonsCount).toBe(3);
+
+    const shCompleted = getThreeWinterArchiveRange(-45.03, new Date(2026, 10, 10));
+    expect(shCompleted.startDate).toBe('2024-06-01');
+    expect(shCompleted.endDate).toBe('2026-09-30');
+    expect(Array.from(shCompleted.winterMonths)).toEqual([6, 7, 8, 9]);
+
+    const shMidWinter = getThreeWinterArchiveRange(-45.03, new Date(2026, 6, 15));
+    expect(shMidWinter.startDate).toBe('2023-06-01');
+    expect(shMidWinter.endDate).toBe('2025-09-30');
+  });
+
+  it('uses pack_era5 fast-path in 0 ms (zero network calls) when packSnow is embedded in manifest', async () => {
+    const fetchMock = vi.fn(() => {
+      throw new Error('Should not hit network when packSnow ERA5 climatology is present');
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const packSnow: SnowClimatology = {
+      method_id: 'era5-v1',
+      seasons_count: 10,
+      start_year: 2015,
+      end_year: 2025,
+      source_id: 'era5-land',
+      observed_at: '2026-01-01T00:00:00Z',
+      probes: [],
+      primary_probe: {
+        label: 'p50',
+        target_elevation_m: 2200,
+        era5_grid_elevation_m: 1700,
+        elevation_bias_m: 500,
+        season_snowfall_mean_cm: 420,
+        season_snowfall_p20_cm: 320,
+        season_snowfall_p80_cm: 530,
+        days_snow_depth_gt_30cm: 115,
+        days_snow_depth_gt_50cm: 95,
+        winter_temp_mean_c: -1.3,
+        adjusted_winter_temp_mean_c: -4.55,
+        adjusted_snowfall_mean_cm: 510,
+        adjusted_days_snow_depth_gt_30cm: 132,
+      },
+    };
+
+    const avg = await fetchWinterAverageClimate('val-thorens', 45.3, 6.58, 2200, packSnow);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(avg.source).toBe('pack_era5');
+    expect(avg.fromCache).toBe(false);
+    expect(avg.seasonsCount).toBe(10);
+    expect(avg.gridElevM).toBe(1700);
+    expect(avg.meanWinterTempGridC).toBe(-1.3);
+    expect(avg.meanWinterTempP50C).toBe(-4.5);
+    // 1700 + (-1.3 / 0.0065) - 250 = 1700 - 200 - 250 = 1250 m
+    expect(avg.meanRainSnowLineM).toBe(1250);
+    expect(avg.meanSeasonSnowfallCm).toBe(510);
+    expect(avg.daysSnowDepthGt30cm).toBe(132);
+    expect(avg.meanSnowDepthCm).toBeGreaterThan(70);
+
+    // Subsequent call returns cached result
+    const avgCached = await fetchWinterAverageClimate('val-thorens', 45.3, 6.58, 2200, packSnow);
+    expect(avgCached.fromCache).toBe(true);
+    expect(avgCached.source).toBe('pack_era5');
+  });
+
+  it('fetches Open-Meteo Archive 3-winter averages for both NH and SH resorts, filters non-winter months, and batches cleanly', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-06-15T12:00:00Z'));
+
+    const fetchMock = vi.fn(async (url: string | URL | Request) => {
+      const u = String(url);
+      expect(u).toContain(OPEN_METEO_ARCHIVE_URL);
+      expect(u).toContain('daily=temperature_2m_mean,snowfall_sum');
+      expect(u).toContain('hourly=snow_depth');
+      expect(u).toContain('timezone=auto');
+
+      // Northern Hemisphere (Telluride US): winter Dec–Mar + summer Jul decoy that MUST be ignored!
+      if (u.includes('latitude=37.93')) {
+        expect(u).toContain('start_date=2023-12-01');
+        expect(u).toContain('end_date=2026-03-31');
+        return new Response(
+          JSON.stringify({
+            elevation: 2800,
+            daily: {
+              time: ['2024-01-15', '2024-02-15', '2024-07-15', '2025-01-15', '2026-02-15'],
+              temperature_2m_mean: [-5.2, -3.9, 24.0, -5.2, -3.9], // winter mean = -4.55 -> -4.5 or -4.6
+              snowfall_sum: [150, 150, 0, 150, 150], // total 600 cm across 3 seasons -> 200 cm/season
+            },
+            hourly: {
+              time: [
+                '2024-01-15T12:00',
+                '2024-02-15T12:00',
+                '2024-07-15T12:00', // summer 0 m decoy -> ignored!
+                '2025-01-15T12:00',
+                '2026-02-15T12:00',
+              ],
+              snow_depth: [1.0, 1.4, 0.0, 1.2, 0.8], // winter mean = 1.1 m = 110 cm, all 4 >= 30 cm
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+
+      // Southern Hemisphere (Queenstown NZ): winter Jun–Sep + Jan summer decoy that MUST be ignored!
+      if (u.includes('latitude=-45.03')) {
+        expect(u).toContain('start_date=2023-06-01');
+        expect(u).toContain('end_date=2025-09-30');
+        return new Response(
+          JSON.stringify({
+            elevation: 1500,
+            daily: {
+              time: ['2023-07-15', '2024-01-15', '2024-08-15', '2025-07-15'],
+              temperature_2m_mean: [0.0, 22.0, 1.3, -1.3], // winter mean = 0.0 °C -> LPN = 1500 - 250 = 1250 m
+              snowfall_sum: [90, 0, 120, 90], // 300 cm / 3 seasons = 100 cm
+            },
+            hourly: {
+              time: ['2023-07-15T12:00', '2024-01-15T12:00', '2024-08-15T12:00', '2025-07-15T12:00'],
+              snow_depth: [0.6, 0.0, 0.9, 0.3], // winter mean = 0.6 m = 60 cm
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+
+      return new Response('Rate limited', { status: 429 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const batch = await fetchBatchWinterAverageClimate([
+      { slug: 'telluride-us', lat: 37.93, lon: -107.81, p50ElevM: 3100 },
+      { slug: 'queenstown-nz', lat: -45.03, lon: 168.73, p50ElevM: 1650 },
+      { slug: 'offline-resort', lat: 46.0, lon: 7.0, p50ElevM: 2000 },
+    ]);
+
+    expect(batch.size).toBe(2);
+    const us = batch.get('telluride-us')!;
+    expect(us.source).toBe('open_meteo_archive');
+    expect(us.fromCache).toBe(false);
+    expect(us.gridElevM).toBe(2800);
+    expect(us.meanWinterTempGridC).toBeCloseTo(-4.5, 0);
+    expect(us.meanSeasonSnowfallCm).toBe(200);
+    expect(us.meanSnowDepthCm).toBe(110);
+    expect(us.meanRainSnowLineM).toBeLessThan(2000);
+
+    const nz = batch.get('queenstown-nz')!;
+    expect(nz.source).toBe('open_meteo_archive');
+    expect(nz.meanWinterTempGridC).toBe(0);
+    expect(nz.meanRainSnowLineM).toBe(1250);
+    expect(nz.meanSnowDepthCm).toBe(60);
+    expect(nz.meanSeasonSnowfallCm).toBe(100);
+
+    // Immutable cache hit after 60 days -> 0 extra fetches
+    vi.advanceTimersByTime(60 * 24 * 60 * 60 * 1000);
+    const nzCached = await fetchWinterAverageClimate('queenstown-nz', -45.03, 168.73, 1650);
+    expect(nzCached.fromCache).toBe(true);
+    expect(nzCached.meanRainSnowLineM).toBe(1250);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 });

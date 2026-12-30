@@ -8,8 +8,16 @@ import {
   type NormMethod,
   type ScoringPreset,
 } from './scoring';
-import type { AtmosphereMood, CatalogEntry, HealthInfo, SourceStatusRow } from './types';
+import type {
+  AtmosphereMood,
+  CatalogEntry,
+  ClimateDisplayMode,
+  HealthInfo,
+  SourceStatusRow,
+} from './types';
 import type { UnitSystem } from './units';
+
+export type { ClimateDisplayMode } from './types';
 
 export type ScreenRoute = 'bible' | 'compare-3d' | 'explore' | 'versus' | 'methodology';
 export type CommandPaletteMode = 'search' | 'add';
@@ -39,6 +47,7 @@ export interface AppState {
   terrainMode: TerrainRenderMode;
   mood: AtmosphereMood;
   showBuildings: boolean;
+  climateMode: ClimateDisplayMode;
   liveWeatherEnabled: boolean;
   liveWeatherDate: string | null;
   showLifts: boolean;
@@ -153,6 +162,7 @@ class Store {
       terrainMode: 'alpine_topo',
       mood: 'carto_alpine',
       showBuildings: false,
+      climateMode: 'off',
       liveWeatherEnabled: false,
       liveWeatherDate: null,
       showLifts: true,
@@ -313,23 +323,36 @@ class Store {
       if (low === '1' || low === 'true' || low === 'on') this.state.showBuildings = true;
       else if (low === '0' || low === 'false' || low === 'off') this.state.showBuildings = false;
     }
-    const liveRaw = qs.get('live');
-    if (liveRaw !== null) {
-      const low = liveRaw.trim().toLowerCase();
-      if (low === '1' || low === 'true' || low === 'on') {
-        this.state.liveWeatherEnabled = true;
-        this.state.liveWeatherDate = null;
-      } else if (low === '0' || low === 'false' || low === 'off') {
-        this.state.liveWeatherEnabled = false;
-        this.state.liveWeatherDate = null;
+    const climateRaw = qs.get('climate');
+    if (climateRaw !== null) {
+      const low = climateRaw.trim().toLowerCase();
+      if (low === 'off' || low === 'live' || low === 'date' || low === 'winter_avg') {
+        this.state.climateMode = low;
+        this.state.liveWeatherEnabled = low === 'live' || low === 'date';
+        if (low !== 'date') this.state.liveWeatherDate = null;
+      }
+    } else {
+      const liveRaw = qs.get('live');
+      if (liveRaw !== null) {
+        const low = liveRaw.trim().toLowerCase();
+        if (low === '1' || low === 'true' || low === 'on') {
+          this.state.climateMode = 'live';
+          this.state.liveWeatherEnabled = true;
+          this.state.liveWeatherDate = null;
+        } else if (low === '0' || low === 'false' || low === 'off') {
+          this.state.climateMode = 'off';
+          this.state.liveWeatherEnabled = false;
+          this.state.liveWeatherDate = null;
+        }
       }
     }
     const liveDateRaw = qs.get('liveDate');
     if (liveDateRaw && /^\d{4}-\d{2}-\d{2}$/.test(liveDateRaw.trim())) {
       this.state.liveWeatherDate = liveDateRaw.trim();
+      this.state.climateMode = 'date';
       this.state.liveWeatherEnabled = true;
     }
-    if (this.state.liveWeatherEnabled && this.state.route === 'compare-3d') {
+    if (this.state.climateMode !== 'off' && this.state.route === 'compare-3d') {
       this.state.align = 'absolute';
     }
     const preset = qs.get('preset');
@@ -378,13 +401,12 @@ class Store {
       if (s.align !== 'absolute') qs.set('align', s.align);
       if (Math.abs(s.exag - 1.0) > 0.01) qs.set('exag', s.exag.toFixed(1));
       if (s.orient !== 'optimal') qs.set('orient', s.orient);
-      if (s.snowlineEnabled) qs.set('snowline', String(Math.round(s.snowlineM)));
       if (s.colorBy !== 'difficulty') qs.set('colorBy', s.colorBy);
       if (s.terrainMode !== 'alpine_topo') qs.set('terrain', s.terrainMode);
       if (s.mood !== 'carto_alpine') qs.set('mood', s.mood);
       if (s.showBuildings) qs.set('buildings', '1');
-      if (s.liveWeatherEnabled) qs.set('live', '1');
-      if (s.liveWeatherEnabled && s.liveWeatherDate) qs.set('liveDate', s.liveWeatherDate);
+      if (s.climateMode !== 'off') qs.set('climate', s.climateMode);
+      if (s.climateMode === 'date' && s.liveWeatherDate) qs.set('liveDate', s.liveWeatherDate);
     }
     if (s.route === 'bible' || s.route === 'versus') {
       if (s.preset !== 'balanced_explorer') qs.set('preset', s.preset);
@@ -416,6 +438,19 @@ class Store {
   update(patch: Partial<AppState>, opts?: { syncUrl?: boolean; pushHistory?: boolean }): void {
     const wasPaletteOpen = this.state.commandPaletteOpen;
     Object.assign(this.state, patch);
+    if (patch.climateMode !== undefined) {
+      this.state.liveWeatherEnabled =
+        patch.climateMode === 'live' || patch.climateMode === 'date';
+      if (patch.climateMode !== 'date' && patch.liveWeatherDate === undefined) {
+        this.state.liveWeatherDate = null;
+      }
+    } else if (patch.liveWeatherEnabled !== undefined) {
+      this.state.climateMode = patch.liveWeatherEnabled
+        ? this.state.liveWeatherDate
+          ? 'date'
+          : 'live'
+        : 'off';
+    }
     if (
       patch.commandPaletteOpen === true &&
       !wasPaletteOpen &&
@@ -537,7 +572,9 @@ class Store {
       this.persistCompare();
     }
     if (snowlineM !== undefined) {
-      this.state.snowlineEnabled = true;
+      this.state.climateMode = 'winter_avg';
+      this.state.liveWeatherEnabled = false;
+      this.state.liveWeatherDate = null;
       this.state.snowlineM = snowlineM;
       this.state.align = 'absolute';
     }

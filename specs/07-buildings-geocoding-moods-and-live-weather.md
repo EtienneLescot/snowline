@@ -1,6 +1,6 @@
-# 07 — Bâtiments 3D, Géocodage Adresse/Hôtel, Ambiances Alpines & Météo Live / Historique (SDD v1.3)
+# 07 — Bâtiments 3D, Géocodage Adresse/Hôtel, Ambiances Alpines & Météo Live / Historique (SDD v1.3.1)
 
-**Statut** : Validé v1.3  
+**Statut** : Validé v1.3.1  
 **Version des contrats** : `domain3dpack-v1` (extension additive rétrocompatible) · `catalog-v1` (extension additive rétrocompatible)  
 **Dépendances** : [00-constitution.md](00-constitution.md), [01-data-model-and-standards.md](01-data-model-and-standards.md), [04-threejs-viewer-and-3d-pack.md](04-threejs-viewer-and-3d-pack.md), [06-functional-screens-and-ux.md](06-functional-screens-and-ux.md)
 
@@ -8,13 +8,13 @@
 
 ## 0. Portée & Conformité Constitutionnelle
 
-Cette spécification définit l'extension **SDD v1.2 / v1.3** de Snowline autour de 5 piliers complémentaires destinés à ancrer les maquettes topographiques 1:1 dans la réalité spatiale et météorologique des stations :
+Cette spécification définit l'extension **SDD v1.2 / v1.3.1** de Snowline autour de 5 piliers complémentaires destinés à ancrer les maquettes topographiques 1:1 dans la réalité spatiale et météorologique des stations :
 
 1. **Contrat de géoréférencement exact WGS84 ↔ ENU** (`REQ-GEO-00`) partagé à l'identique entre Rust (`snowline-core` / `snowline-export`) et TypeScript (`apps/viewer`).
 2. **Bâtiments 3D des villages de station** (`REQ-BLD-01..05`) chargés en priorité via `buildings.json` pré-calculé (statique/R2) avec repli Overpass par grappes villageoises compactes, et fusionnés en **1 seul *draw call*** par domaine.
 3. **Recherche non commerciale d'adresses, hôtels et chalets + proximité *Ski-in / Ski-out*** (`REQ-GEO-01..04`) dans `/explore/:slug`.
 4. **Textures neige/roche/forêt procédurales GLSL & 5 Ambiances Atmosphériques** (`REQ-MOOD-01..03`) sans aucune texture externe.
-5. **Mode Météo Live & Date Historique par maquette** (`REQ-LIVE-01..06`) avec isoligne limite pluie-neige non occlusive, rendu distinct du manteau neigeux réel au sol (`snowDepthCm`), particules 3D neige/pluie différenciées par altitude et fiches météo compactes.
+5. **Mode Météo Live, Date Historique & Moyenne Hivernale par maquette** (`REQ-LIVE-01..08`) avec sélecteur 4 modes (`off` | `live` | `date` | `winter_avg`), isoligne limite pluie-neige individuelle non occlusive, rendu distinct du manteau neigeux réel au sol (`snowDepthCm`), ambiance jour/crépuscule/nuit automatique indépendante par maquette, particules 3D neige/pluie différenciées par altitude et fiches météo compactes.
 
 ### Préservation des invariants (`00-constitution.md`)
 - **Séparation Data / Viewer (`REQ-CONST-03`)** : les appels client-side en lecture seule définis ici (Overpass bâtiments, Photon/Nominatim géocodage, Open-Meteo prévision/archive) sont strictement des **couches contextuelles éphémères d'orientation et de visualisation**. Ils ne calculent aucune métrique canonique, ne modifient jamais `catalog.json` ni les classements (`Snowline-Surf`, `Snowline-Lin`, scoring), et respectent la mise en cache locale + limitation de débit (`REQ-CONST-07`).
@@ -329,7 +329,7 @@ Nouvel état global `atmosphereMood: AtmosphereMood` (paramètre URL `mood`, dé
 
 ---
 
-## 5. Mode Météo Live & Date Historique (`REQ-LIVE-01..06`)
+## 5. Mode Météo Live, Date Historique & Moyenne Hivernale (`REQ-LIVE-01..08`)
 
 ### `REQ-LIVE-01` — Opt-In Explicite `Vue Live` / `Live View` & Sélecteur de Date
 
@@ -355,9 +355,10 @@ Requêtes effectuées par domaine sur `(origin_lat, origin_lon)` (ou repli `(cen
      ?latitude={lat}&longitude={lon}
      &current=temperature_2m,precipitation,rain,snowfall,weather_code,cloud_cover,wind_speed_10m,is_day
      &hourly=freezing_level_height,snow_depth,snowfall
+     &daily=snowfall_sum,rain_sum,sunrise,sunset
      &past_days=3&forecast_days=1&timezone=auto
    ```
-   - Extrait les variables instantanées de `current`, l'altitude de la maille modèle (`elevation`), la valeur horaire correspondant à l'heure locale courante (avec repli sur la dernière valeur non nulle de la journée pour `snow_depth`, `m` → `cm`) ainsi que les cumuls de neige fraîche **`freshSnow24hCm`** et **`freshSnow72hCm`** obtenus en sommant `hourly.snowfall` sur les fenêtres glissantes de 24 h et 72 h précédant l'heure courante.
+   - Extrait les variables instantanées de `current`, l'altitude de la maille modèle (`elevation`), les horaires locaux de lever et coucher du soleil (`daily.sunrise`, `daily.sunset`, pour détecter le crépuscule local `isTwilight` à `±45 min`), la valeur horaire correspondant à l'heure locale courante (avec repli sur la dernière valeur non nulle de la journée pour `snow_depth`, `m` → `cm`) ainsi que les cumuls de neige fraîche **`freshSnow24hCm`** et **`freshSnow72hCm`** obtenus en sommant `hourly.snowfall` sur les fenêtres glissantes de 24 h et 72 h précédant l'heure courante.
 
 2. **Mode Date Historique — Open-Meteo Archive API** (`YYYY-MM-DD < aujourd'hui`) :
    ```text
@@ -459,6 +460,39 @@ La **Limite Pluie-Neige (LPN)** caractérise uniquement la phase des *précipita
      - `~15 cm` affiche un saupoudrage neigeux clairsemé / en plaques au-dessus de `uSnowpackBaseM`.
      - `>= 50–60 cm` affiche un manteau neigeux blanc continu au-dessus de `uSnowpackBaseM`, indépendant de l'isoligne cyan de LPN.
 
+### `REQ-LIVE-07` — Ambiance Atmosphérique Automatique Individuelle par Maquette en `Vue Live` (v1.3.1)
+
+Sur la table comparative `/compare-3d`, plusieurs stations affichées côte à côte appartiennent fréquemment à des fuseaux horaires et systèmes météorologiques opposés (ex. grand beau en milieu de journée en France, crépuscule au Japon, nuit enneigée au Canada). Une ambiance manuelle globale est donc physiquement incohérente en `Vue Live` :
+
+1. **Verrouillage des ambiances météo/horaires manuelles dans le HUD en `Vue Live`** :
+   - Lorsque `liveWeatherEnabled === true`, les 4 ambiances météo/horaires manuelles (`bluebird_snow`, `alpenglow`, `storm_powder`, `night_ski`) sont **désactivées (`disabled`)** dans le sélecteur HUD ; l'option active par défaut devient **`Ambiance Live (auto)` / `Live Atmosphere (auto)`**.
+   - Les modes cartographiques/analytiques (`carto_alpine`, `aspect`, `hypsometry`) restent librement sélectionnables pendant `Vue Live`.
+   - Couper `Vue Live` réactive immédiatement les 4 ambiances manuelles et restaure l'ambiance précédente.
+2. **Détection locale Jour / Crépuscule (`±45 min`) / Nuit par station (`weatherApi.ts`)** :
+   - La requête Open-Meteo temps réel (`timezone=auto`) inclut `daily=snowfall_sum,rain_sum,sunrise,sunset`.
+   - `LiveWeatherSnapshot.isTwilight?: boolean` vaut `true` en mode `live` lorsque l'horodatage local `observedAtIso` se situe à **`±45 min`** du lever (`sunrise`) ou du coucher (`sunset`) solaire local de la station, et `false` pour les clichés historiques de mi-journée (`12:00`).
+3. **Dérivation déterministe indépendante `inferMoodFromWeather(snapshot)` par maquette** :
+   1. Si `snapshot.mode === 'live' && snapshot.isTwilight` → **`'alpenglow'`** (lumière rasante dorée-corail + chalets illuminés `0.55`).
+   2. Sinon si `!snapshot.isDay` → **`'night_ski'`** (relief nocturne indigo profond éclairé au clair de lune + villages lumineux `0.95` ; les particules 3D de neige/pluie restent indépendantes).
+   3. Sinon si `snapshot.condition` ∈ `{'snow', 'heavy_snow', 'storm', 'fog', 'rain'}` ou `snapshot.cloudCoverPct >= 80` → **`'storm_powder'`** (ciel couvert diffus et contraste renforcé).
+   4. Sinon → **`'bluebird_snow'`** (grand beau ensoleillé).
+4. **Rendu simultané côte à côte sur `/compare-3d`** :
+   - Chaque maquette applique indépendamment son propre `diorama.setMood(inferMoodFromWeather(wx), lightTheme)` afin qu'une station de jour (`bluebird_snow`), une station au crépuscule (`alpenglow`) et une station de nuit (`night_ski`) s'affichent simultanément avec des contrastes terrain, socles, pistes et villages lumineux distincts sous un fond studio neutre lorsque les maquettes mélangent jour et nuit.
+
+### `REQ-LIVE-08` — Sélecteur Climat 4 Modes (`Off` | `Live` | `Date` | `Moy. Hiver`) & Climatologie Hivernale Individuelle par Station (v1.3.1)
+
+Une limite pluie-neige fixe identique sur toute la table 3D (ex. `2 000 m` commun entre Alpes, Japon et Canada) n'a pas de sens physique hors mode climatique réel. En 3D (`/compare-3d` et `/explore/:slug`), le contrôle climatique unifié expose **`ClimateDisplayMode = 'off' | 'live' | 'date' | 'winter_avg'`** :
+
+1. **`off` (défaut)** : aucune coupe LPN ni surcouche manteau neigeux réel ; toutes les 5 ambiances manuelles sont déverrouillées.
+2. **`live` (`⚡ Live`)** : météo temps réel Open-Meteo par station — LPN individuelle, hauteur de neige réelle au sol, particules 3D neige/pluie, ambiance Jour / Crépuscule / Nuit automatique individuelle (`REQ-LIVE-07`) ; les 4 ambiances météo/horaires manuelles sont verrouillées (`disabled`).
+3. **`date` (`📅 Date`)** : date historique passée + raccourcis du dernier hiver (`getLastWinterDatePresets()` → **`15 déc.`**, **`15 janv.`**, **`15 févr.`**, **`15 mars`**) + sélecteur `<input type="date">` — LPN individuelle, neige réelle au sol, météo diurne automatique individuelle ; les 4 ambiances météo/horaires manuelles sont verrouillées (`disabled`).
+4. **`winter_avg` (`❄ Moy. Hiver` / `❄ Winter Avg`)** : climatologie hivernale moyenne individuelle par station (`WinterAverageSnapshot`) — **sans** particules d'averse et avec **toutes les 5 ambiances manuelles déverrouillées** :
+   - **Contrat `WinterAverageSnapshot`** (`apps/viewer/src/types.ts`) :
+     `{ slug, lat, lon, gridElevM, p50ElevM, seasonsCount, meanWinterTempGridC, meanWinterTempP50C, meanRainSnowLineM, meanSnowDepthCm, meanSeasonSnowfallCm, daysSnowDepthGt30cm, source: 'pack_era5' | 'open_meteo_archive', fromCache }`.
+   - **Fast-path `pack_era5` (`0 ms`, zéro réseau)** : si `manifest.metrics.snow` (`SnowClimatology`) est présent dans le pack 3D, calcule instantanément `meanRainSnowLineM = clamp(gridElevM + winter_temp_mean_c / 0.0065 - 250, 0, 5500)`, `meanWinterTempP50C`, `meanSeasonSnowfallCm`, `daysSnowDepthGt30cm` et une estimation prudente de `meanSnowDepthCm`.
+   - **Repli universel `open_meteo_archive` (tous les 4 173 domaines mondiaux)** : 1 requête Open-Meteo Archive (`daily=temperature_2m_mean,snowfall_sum` + `hourly=snow_depth`, `timezone=auto`) couvrant les **3 derniers hivers complets** selon l'hémisphère (**hémisphère Nord `lat >= 0` : 1er déc. – 31 mars** ; **hémisphère Sud `lat < 0` : 1er juin – 30 sept.**), avec cache immuable mémoire + `localStorage` (`snowline:wavg:v1:`).
+   - Applique sur chaque maquette sa propre isoligne cyan LPN moyenne hivernale (`meanRainSnowLineM`), son propre manteau neigeux moyen au sol (`setSnowpack(avg.meanSnowDepthCm, avg.gridElevM)`), et ses cartes distinctes *LPN Moyenne Hivernale* vs *Enneigement Moyen Hivernal*.
+
 ---
 
 ## 6. Critères d'Acceptation & Matrice de Vérification (`SDD v1.2`)
@@ -481,6 +515,8 @@ La **Limite Pluie-Neige (LPN)** caractérise uniquement la phase des *précipita
 | `REQ-LIVE-02..03, 05` | `weather/liveWeather.test.ts` — Météo, LPN, WMO & Cache | `freezing_level_height - 250 m`, repli adiabatique `z_grid + T / 0.0065 - 250 m`, température ajustée `P50`, mapping complet WMO `0..99`, séparation altitude neige/pluie, TTL `15 min` live vs cache immuable historique. |
 | `REQ-BLD-05` | `services/buildingsApi.test.ts` — Fast-path `buildings.json`, grappes villageoises & 3 miroirs | Hit `/packs/{slug}/buildings.json` (`source: 'pack'`, `fromCache: false`, garde `content-type`), repli Overpass `<= 6` boîtes `1,2 km × 1,2 km` (`< 10 km²`), concurrence `1`, bascule 3 miroirs & backoff `429`/`504`. |
 | `REQ-LIVE-06` | `three/threeEngine.test.ts` — Isoligne LPN non occlusive & `setSnowpack` | Présence de `localSnowRim` (`THREE.LineLoop` pointillé, aucun plan translucide occlusif), isoligne cyan `fwidth()` dans `terrainShader.ts`, transitions uniformes `uSnowpackActive` / `uSnowpackCover` / `uSnowpackBaseM` pour `null`, `0 cm`, `15 cm`, `90 cm`. |
+| `REQ-LIVE-07` | `services/weatherApi.test.ts` & `three/threeEngine.test.ts` — Ambiance Live auto par maquette | Requête `daily=snowfall_sum,rain_sum,sunrise,sunset` + `timezone=auto`, détection `isTwilight` à `±45 min` sur fuseaux horaires distincts, `inferMoodFromWeather` (`bluebird_snow` / `alpenglow` / `storm_powder` / `night_ski`), et maquettes côte à côte jour/crépuscule/nuit indépendantes (`uMood`, `uEmissiveStrength`, contraste pistes). |
+| `REQ-LIVE-08` | `services/weatherApi.test.ts` — Moyenne hivernale (`pack_era5` & Open-Meteo NH/SH) & presets | `fetchWinterAverageClimate` (`pack_era5` 0 ms + Open-Meteo Archive 3 hivers NH Déc–Mars & SH Juin–Sept + cache immuable), `fetchBatchWinterAverageClimate`, et `getLastWinterDatePresets()` (`dec15`, `jan15`, `feb15`, `mar15`). |
 | `REQ-UX-01` / v1.2 | `state.test.ts` — Sérialisation URL | Aller-retour exact de `mood`, `buildings`, `live`, `liveDate` sans régression des paramètres v1.1. |
 
 ### 6.3. Vérification Visuelle Navigateur (Desktop `1280×800` & Mobile `390×844`)

@@ -461,6 +461,38 @@ export type WeatherCondition =
 
 export type LiveWeatherMode = 'live' | 'historical';
 
+/** Unified 3D climate display mode (`REQ-LIVE-08`). */
+export type ClimateDisplayMode = 'off' | 'live' | 'date' | 'winter_avg';
+
+export type WinterAverageSource = 'pack_era5' | 'open_meteo_archive';
+
+/** Per-resort multi-winter climatology snapshot for `winter_avg` mode (`REQ-LIVE-08`). */
+export interface WinterAverageSnapshot {
+  slug: string;
+  lat: number;
+  lon: number;
+  /** Climate model grid elevation in meters (`era5_grid_elevation_m` or Open-Meteo `elevation`). */
+  gridElevM: number;
+  /** Domain median elevation (P50) in meters used for lapse-rate temperature adjustment. */
+  p50ElevM: number;
+  /** Number of winter seasons averaged (e.g. 10 for ERA5 pack climatology, 3 for Open-Meteo Archive). */
+  seasonsCount: number;
+  /** Mean winter 2 m air temperature at `gridElevM` (°C). */
+  meanWinterTempGridC: number;
+  /** Lapse-rate adjusted mean winter temperature at `p50ElevM` (°C). */
+  meanWinterTempP50C: number;
+  /** Mean winter rain-snow line altitude (`clamp(gridElevM + meanWinterTempGridC / 0.0065 - 250, 0, 5500)` m). */
+  meanRainSnowLineM: number;
+  /** Mean winter ground snowpack depth at `gridElevM` (cm). */
+  meanSnowDepthCm: number;
+  /** Mean cumulative seasonal snowfall (cm). */
+  meanSeasonSnowfallCm: number;
+  /** Mean number of winter days per season with ground snow depth >= 30 cm. */
+  daysSnowDepthGt30cm: number;
+  source: WinterAverageSource;
+  fromCache: boolean;
+}
+
 export interface LiveWeatherSnapshot {
   slug: string;
   mode: LiveWeatherMode;
@@ -500,6 +532,8 @@ export interface LiveWeatherSnapshot {
   /** Fresh snowfall accumulated over the preceding 72 hours in cm (summed from hourly `snowfall`). */
   freshSnow72hCm: number | null;
   isDay: boolean;
+  /** True in live mode when local `observedAtIso` is within ±45 min of local sunrise or sunset (`REQ-LIVE-07`). */
+  isTwilight?: boolean;
   dailySnowfallSumCm: number | null;
   dailyRainSumMm: number | null;
   fromCache: boolean;

@@ -7,7 +7,9 @@ import type {
   AtmosphereMood,
   LiveWeatherMode,
   LiveWeatherSnapshot,
+  SnowClimatology,
   WeatherCondition,
+  WinterAverageSnapshot,
 } from '../types';
 
 export const OPEN_METEO_FORECAST_URL = 'https://api.open-meteo.com/v1/forecast';
@@ -20,9 +22,13 @@ export const ADIABATIC_LAPSE_RATE = 0.0065;
 export const RAIN_SNOW_OFFSET_M = 250.0;
 /** Strict 15-minute TTL for live real-time weather (`REQ-LIVE-05`). */
 export const LIVE_WEATHER_TTL_MS = 15 * 60 * 1000;
+/** Local twilight half-window around sunrise/sunset in minutes (`REQ-LIVE-07`). */
+export const TWILIGHT_WINDOW_MIN = 45;
 
 const REQUEST_TIMEOUT_MS = 8_000;
+const WINTER_AVG_TIMEOUT_MS = 12_000;
 const STORAGE_PREFIX = 'snowline:wx:';
+const WAVG_STORAGE_PREFIX = 'snowline:wavg:v1:';
 const MAX_PERSISTED_ENTRIES = 120;
 
 export interface WeatherDomainTarget {
@@ -30,6 +36,21 @@ export interface WeatherDomainTarget {
   lat: number;
   lon: number;
   p50ElevM: number;
+}
+
+export interface WinterAverageDomainTarget {
+  slug: string;
+  lat: number;
+  lon: number;
+  p50ElevM: number;
+  packSnow?: SnowClimatology | null;
+}
+
+export interface LastWinterDatePresets {
+  dec15: string;
+  jan15: string;
+  feb15: string;
+  mar15: string;
 }
 
 interface OpenMeteoForecastResponse {
@@ -50,6 +71,13 @@ interface OpenMeteoForecastResponse {
     freezing_level_height?: Array<number | null>;
     snow_depth?: Array<number | null>;
     snowfall?: Array<number | null>;
+  };
+  daily?: {
+    time?: string[];
+    snowfall_sum?: Array<number | null>;
+    rain_sum?: Array<number | null>;
+    sunrise?: Array<string | null>;
+    sunset?: Array<string | null>;
   };
 }
 
@@ -85,8 +113,15 @@ interface CachedWeatherRecord {
   snapshot: LiveWeatherSnapshot;
 }
 
+interface CachedWinterAvgRecord {
+  savedAt: number;
+  snapshot: WinterAverageSnapshot;
+}
+
 const memoryCache = new Map<string, CachedWeatherRecord>();
 const inFlightMap = new Map<string, Promise<LiveWeatherSnapshot>>();
+const winterAvgMemoryCache = new Map<string, CachedWinterAvgRecord>();
+const winterAvgInFlightMap = new Map<string, Promise<WinterAverageSnapshot>>();
 
 function makeAbortError(): Error {
   if (typeof DOMException !== 'undefined') {
@@ -232,17 +267,80 @@ export function getMostRecentPastDateIso(month: number, day: number, now = new D
 }
 
 /**
- * Suggests a cohesive `AtmosphereMood` matching a live/historical weather snapshot (`REQ-LIVE-04`).
+ * Returns exact `YYYY-MM-DD` strings for last winter's 4 milestone presets:
+ * **Dec 15**, **Jan 15**, **Feb 15**, and **Mar 15** (`REQ-LIVE-08`).
+ * Always strictly in the past so Open-Meteo Archive serves valid historical snapshots.
+ */
+export function getLastWinterDatePresets(now = new Date()): LastWinterDatePresets {
+  return {
+    dec15: getMostRecentPastDateIso(12, 15, now),
+    jan15: getMostRecentPastDateIso(1, 15, now),
+    feb15: getMostRecentPastDateIso(2, 15, now),
+    mar15: getMostRecentPastDateIso(3, 15, now),
+  };
+}
+
+function parseLocalIsoMinutes(iso: string | null | undefined): number | null {
+  if (!iso) return null;
+  const m = iso.trim().match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/);
+  if (!m) return null;
+  const ms = Date.UTC(
+    Number(m[1]),
+    Number(m[2]) - 1,
+    Number(m[3]),
+    Number(m[4]),
+    Number(m[5]),
+  );
+  return Number.isFinite(ms) ? ms / 60_000 : null;
+}
+
+/**
+ * Returns `true` iff local `observedAtIso` falls within `±45 min` of any local `sunrise` or
+ * `sunset` timestamp returned by Open-Meteo (`timezone=auto`, pure wall-clock minute delta).
+ */
+export function computeIsLocalTwilight(
+  observedAtIso: string,
+  sunriseList?: Array<string | null>,
+  sunsetList?: Array<string | null>,
+  windowMin = TWILIGHT_WINDOW_MIN,
+): boolean {
+  const obsMin = parseLocalIsoMinutes(observedAtIso);
+  if (obsMin === null) return false;
+  const matchesWindow = (list?: Array<string | null>): boolean => {
+    if (!list) return false;
+    for (const ts of list) {
+      const refMin = parseLocalIsoMinutes(ts);
+      if (refMin !== null && Math.abs(obsMin - refMin) <= windowMin) {
+        return true;
+      }
+    }
+    return false;
+  };
+  return matchesWindow(sunriseList) || matchesWindow(sunsetList);
+}
+
+/**
+ * Derives an independent per-diorama `AtmosphereMood` from live/historical weather and local
+ * solar day/twilight/night cycle (`REQ-LIVE-07`):
+ * 1. Live local twilight (`±45 min` around sunrise/sunset) -> `'alpenglow'`
+ * 2. Nighttime (`!isDay`) -> `'night_ski'` (precipitation particles still run independently)
+ * 3. Daytime precipitation / fog / overcast (`cloudCoverPct >= 80`) -> `'storm_powder'`
+ * 4. Otherwise -> `'bluebird_snow'`
  */
 export function inferMoodFromWeather(snapshot: LiveWeatherSnapshot): AtmosphereMood {
-  if (!snapshot.isDay) return 'night_ski';
+  if (snapshot.mode === 'live' && snapshot.isTwilight) {
+    return 'alpenglow';
+  }
+  if (!snapshot.isDay) {
+    return 'night_ski';
+  }
   if (
-    snapshot.condition === 'storm' ||
-    snapshot.condition === 'heavy_snow' ||
     snapshot.condition === 'snow' ||
-    snapshot.condition === 'rain' ||
+    snapshot.condition === 'heavy_snow' ||
+    snapshot.condition === 'storm' ||
     snapshot.condition === 'fog' ||
-    snapshot.condition === 'cloudy'
+    snapshot.condition === 'rain' ||
+    snapshot.cloudCoverPct >= 80
   ) {
     return 'storm_powder';
   }
@@ -267,7 +365,7 @@ function makeCacheKey(lat: number, lon: number, effectiveDateIso: string | null)
   if (effectiveDateIso) {
     return `${STORAGE_PREFIX}hist:v2:${coordKey}:${effectiveDateIso}`;
   }
-  return `${STORAGE_PREFIX}live:v2:${coordKey}`;
+  return `${STORAGE_PREFIX}live:v3:${coordKey}`;
 }
 
 /** Shifts a `YYYY-MM-DD` date string by `deltaDays` using pure UTC arithmetic (DST-safe). */
@@ -413,12 +511,16 @@ function adaptSnapshotForTarget(
   };
 }
 
-async function fetchJsonWithTimeout<T>(url: string, signal?: AbortSignal): Promise<T> {
+async function fetchJsonWithTimeout<T>(
+  url: string,
+  signal?: AbortSignal,
+  timeoutMs = REQUEST_TIMEOUT_MS,
+): Promise<T> {
   if (signal?.aborted) throw makeAbortError();
   const ctrl = new AbortController();
   const onParentAbort = () => ctrl.abort();
   if (signal) signal.addEventListener('abort', onParentAbort, { once: true });
-  const timer = setTimeout(() => ctrl.abort(), REQUEST_TIMEOUT_MS);
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
 
   try {
     const res = await fetch(url, {
@@ -494,6 +596,29 @@ function parseForecastResponse(
   );
   const condition = mapWmoCodeToCondition(wmoCode, snowfallCmH, rainMmH);
   const precipIntensity = computePrecipIntensity(wmoCode, snowfallCmH, rainMmH, precipMmH);
+  const isTwilight = computeIsLocalTwilight(
+    observedAtIso,
+    data.daily?.sunrise,
+    data.daily?.sunset,
+  );
+
+  // Extract optional daily totals for the observed local date when provided
+  let dailySnowfallSumCm: number | null = null;
+  let dailyRainSumMm: number | null = null;
+  const dailyTimes = data.daily?.time ?? [];
+  if (dailyTimes.length > 0) {
+    const obsDate = observedAtIso.slice(0, 10);
+    let dIdx = dailyTimes.indexOf(obsDate);
+    if (dIdx < 0) dIdx = dailyTimes.length - 1;
+    const rawDailySnow = data.daily?.snowfall_sum?.[dIdx];
+    const rawDailyRain = data.daily?.rain_sum?.[dIdx];
+    if (typeof rawDailySnow === 'number' && Number.isFinite(rawDailySnow)) {
+      dailySnowfallSumCm = Math.round(Math.max(0, rawDailySnow) * 10) / 10;
+    }
+    if (typeof rawDailyRain === 'number' && Number.isFinite(rawDailyRain)) {
+      dailyRainSumMm = Math.round(Math.max(0, rawDailyRain) * 10) / 10;
+    }
+  }
 
   return {
     slug,
@@ -522,8 +647,9 @@ function parseForecastResponse(
     freshSnow24hCm,
     freshSnow72hCm,
     isDay,
-    dailySnowfallSumCm: null,
-    dailyRainSumMm: null,
+    isTwilight,
+    dailySnowfallSumCm,
+    dailyRainSumMm,
     fromCache: false,
   };
 }
@@ -661,6 +787,7 @@ function parseArchiveResponse(
     freshSnow24hCm,
     freshSnow72hCm,
     isDay,
+    isTwilight: false,
     dailySnowfallSumCm:
       dailySnowfallSumCm !== null ? Math.round(dailySnowfallSumCm * 10) / 10 : null,
     dailyRainSumMm: dailyRainSumMm !== null ? Math.round(dailyRainSumMm * 10) / 10 : null,
@@ -717,7 +844,9 @@ export async function fetchDomainWeather(
           const url =
             `${OPEN_METEO_FORECAST_URL}?latitude=${lat.toFixed(4)}&longitude=${lon.toFixed(4)}` +
             `&current=temperature_2m,precipitation,rain,snowfall,weather_code,cloud_cover,wind_speed_10m,is_day` +
-            `&hourly=freezing_level_height,snow_depth,snowfall&past_days=3&forecast_days=1&timezone=auto`;
+            `&hourly=freezing_level_height,snow_depth,snowfall` +
+            `&daily=snowfall_sum,rain_sum,sunrise,sunset` +
+            `&past_days=3&forecast_days=1&timezone=auto`;
           const data = await fetchJsonWithTimeout<OpenMeteoForecastResponse>(url, signal);
           snapshot = parseForecastResponse(data, slug, lat, lon, p50ElevM);
         }
@@ -789,16 +918,391 @@ export async function fetchBatchDomainWeather(
   return out;
 }
 
-/** Clears memory and localStorage weather caches (useful for tests or manual refresh). */
+/**
+ * Computes the 3-winter spanning `[startDate, endDate]` and winter month set for a latitude
+ * (`lat >= 0`: Northern Hemisphere Dec 1 – Mar 31; `lat < 0`: Southern Hemisphere Jun 1 – Sep 30).
+ */
+export function getThreeWinterArchiveRange(
+  lat: number,
+  now = new Date(),
+): { startDate: string; endDate: string; winterMonths: ReadonlySet<number>; seasonsCount: number } {
+  const curYear = now.getFullYear();
+  const curMonth = now.getMonth() + 1;
+  if (lat >= 0) {
+    // Northern Hemisphere: winter is Dec–Mar (completed once April begins)
+    const endYear = curMonth >= 4 ? curYear : curYear - 1;
+    return {
+      startDate: `${endYear - 3}-12-01`,
+      endDate: `${endYear}-03-31`,
+      winterMonths: new Set([12, 1, 2, 3]),
+      seasonsCount: 3,
+    };
+  }
+  // Southern Hemisphere: winter is Jun–Sep (completed once October begins)
+  const endYear = curMonth >= 10 ? curYear : curYear - 1;
+  return {
+    startDate: `${endYear - 2}-06-01`,
+    endDate: `${endYear}-09-30`,
+    winterMonths: new Set([6, 7, 8, 9]),
+    seasonsCount: 3,
+  };
+}
+
+function makeWinterAvgCacheKey(lat: number, lon: number): string {
+  return `${WAVG_STORAGE_PREFIX}${lat.toFixed(2)},${lon.toFixed(2)}`;
+}
+
+function readLocalStorageWinterAvg(key: string): CachedWinterAvgRecord | null {
+  if (typeof localStorage === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as CachedWinterAvgRecord;
+    if (!parsed || !parsed.snapshot || typeof parsed.snapshot.meanRainSnowLineM !== 'number') {
+      localStorage.removeItem(key);
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function writeLocalStorageWinterAvg(key: string, record: CachedWinterAvgRecord): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    pruneLocalStorageWeather();
+    localStorage.setItem(key, JSON.stringify(record));
+  } catch {
+    /* degrade silently to memory cache */
+  }
+}
+
+function adaptWinterAvgForTarget(
+  base: WinterAverageSnapshot,
+  slug: string,
+  lat: number,
+  lon: number,
+  p50ElevM: number,
+  fromCache: boolean,
+): WinterAverageSnapshot {
+  return {
+    ...base,
+    slug,
+    lat,
+    lon,
+    p50ElevM,
+    meanWinterTempP50C: adjustTempToElevation(base.meanWinterTempGridC, base.gridElevM, p50ElevM),
+    fromCache,
+  };
+}
+
+function buildWinterAverageFromPackEra5(
+  slug: string,
+  lat: number,
+  lon: number,
+  p50ElevM: number,
+  packSnow: SnowClimatology,
+): WinterAverageSnapshot {
+  const probe = packSnow.primary_probe;
+  const gridElevM = finiteOr(probe.era5_grid_elevation_m, p50ElevM);
+  const meanWinterTempGridC = Math.round(finiteOr(probe.winter_temp_mean_c, 0) * 10) / 10;
+  const meanWinterTempP50C = Number.isFinite(probe.adjusted_winter_temp_mean_c)
+    ? Math.round(probe.adjusted_winter_temp_mean_c * 10) / 10
+    : adjustTempToElevation(meanWinterTempGridC, gridElevM, p50ElevM);
+  const { rainSnowLineM: meanRainSnowLineM } = computeRainSnowLineM(
+    null,
+    gridElevM,
+    meanWinterTempGridC,
+  );
+  const meanSeasonSnowfallCm = Math.round(
+    Math.max(0, finiteOr(probe.adjusted_snowfall_mean_cm, finiteOr(probe.season_snowfall_mean_cm, 0))),
+  );
+  const daysSnowDepthGt30cm = Math.round(
+    Math.max(
+      0,
+      finiteOr(probe.adjusted_days_snow_depth_gt_30cm, finiteOr(probe.days_snow_depth_gt_30cm, 0)),
+    ),
+  );
+
+  // Conservative mean winter snowpack depth at `gridElevM` derived from ERA5 persistence + snowfall
+  const rawDays30 = Math.max(0, finiteOr(probe.days_snow_depth_gt_30cm, 0));
+  const rawDays50 = Math.max(0, finiteOr(probe.days_snow_depth_gt_50cm, 0));
+  const rawSnowfall = Math.max(0, finiteOr(probe.season_snowfall_mean_cm, 0));
+  let meanSnowDepthCm = 0;
+  if (rawDays30 > 0 || rawSnowfall > 0) {
+    const frac30 = clamp(rawDays30 / 121, 0, 1);
+    const frac50 = clamp(rawDays50 / 121, 0, 1);
+    const depthFromDays = frac30 * 35 + frac50 * 55;
+    const depthFromSnowfall = rawSnowfall * 0.24;
+    meanSnowDepthCm = Math.round(clamp(depthFromDays * 0.55 + depthFromSnowfall * 0.45, 0, 400));
+  }
+
+  return {
+    slug,
+    lat,
+    lon,
+    gridElevM: Math.round(gridElevM),
+    p50ElevM,
+    seasonsCount: Math.max(1, Math.round(finiteOr(packSnow.seasons_count, 10))),
+    meanWinterTempGridC,
+    meanWinterTempP50C,
+    meanRainSnowLineM,
+    meanSnowDepthCm,
+    meanSeasonSnowfallCm,
+    daysSnowDepthGt30cm,
+    source: 'pack_era5',
+    fromCache: false,
+  };
+}
+
+function parseWinterAverageArchiveResponse(
+  data: OpenMeteoArchiveResponse,
+  slug: string,
+  lat: number,
+  lon: number,
+  p50ElevM: number,
+  winterMonths: ReadonlySet<number>,
+  seasonsCount: number,
+): WinterAverageSnapshot {
+  const gridElevM = finiteOr(data.elevation, p50ElevM);
+
+  // 1. Aggregate daily winter temperature & cumulative snowfall strictly over winter months
+  const dailyTimes = data.daily?.time ?? [];
+  const dailyTemps = data.daily?.temperature_2m_mean ?? [];
+  const dailySnow = data.daily?.snowfall_sum ?? [];
+
+  let tempSum = 0;
+  let tempCount = 0;
+  let snowfallSum = 0;
+  for (let i = 0; i < dailyTimes.length; i++) {
+    const dateStr = dailyTimes[i];
+    if (!dateStr || dateStr.length < 7) continue;
+    const month = Number(dateStr.slice(5, 7));
+    if (!winterMonths.has(month)) continue;
+
+    const tVal = dailyTemps[i];
+    if (typeof tVal === 'number' && Number.isFinite(tVal)) {
+      tempSum += tVal;
+      tempCount++;
+    }
+    const sVal = dailySnow[i];
+    if (typeof sVal === 'number' && Number.isFinite(sVal)) {
+      snowfallSum += Math.max(0, sVal);
+    }
+  }
+
+  const meanWinterTempGridC = tempCount > 0 ? Math.round((tempSum / tempCount) * 10) / 10 : 0;
+  const meanWinterTempP50C = adjustTempToElevation(meanWinterTempGridC, gridElevM, p50ElevM);
+  const { rainSnowLineM: meanRainSnowLineM } = computeRainSnowLineM(
+    null,
+    gridElevM,
+    meanWinterTempGridC,
+  );
+  const meanSeasonSnowfallCm = Math.round(snowfallSum / Math.max(1, seasonsCount));
+
+  // 2. Aggregate daily snowpack depth (preferring midday `12:00` per winter day) from hourly `snow_depth` (m -> cm)
+  const hourlyTimes = data.hourly?.time ?? [];
+  const hourlyDepths = data.hourly?.snow_depth ?? [];
+  const dayDepthCm = new Map<string, { cm: number; isMidday: boolean }>();
+
+  for (let i = 0; i < hourlyTimes.length; i++) {
+    const ts = hourlyTimes[i];
+    if (!ts || ts.length < 13) continue;
+    const month = Number(ts.slice(5, 7));
+    if (!winterMonths.has(month)) continue;
+    const depthM = hourlyDepths[i];
+    if (typeof depthM !== 'number' || !Number.isFinite(depthM)) continue;
+
+    const dayKey = ts.slice(0, 10);
+    const isMidday = ts.slice(11, 13) === '12';
+    const existing = dayDepthCm.get(dayKey);
+    if (!existing || (isMidday && !existing.isMidday)) {
+      dayDepthCm.set(dayKey, { cm: Math.max(0, depthM * 100), isMidday });
+    }
+  }
+
+  let meanSnowDepthCm: number;
+  let daysSnowDepthGt30cm: number;
+  if (dayDepthCm.size > 0) {
+    let sumCm = 0;
+    let totalDaysGt30 = 0;
+    for (const rec of dayDepthCm.values()) {
+      sumCm += rec.cm;
+      if (rec.cm >= 30) totalDaysGt30++;
+    }
+    meanSnowDepthCm = Math.round(sumCm / dayDepthCm.size);
+    daysSnowDepthGt30cm = Math.round(totalDaysGt30 / Math.max(1, seasonsCount));
+  } else {
+    // Graceful fallback if hourly snow_depth is absent in archive cell
+    meanSnowDepthCm = Math.round(clamp(meanSeasonSnowfallCm * 0.28, 0, 350));
+    daysSnowDepthGt30cm = Math.round(clamp((meanSnowDepthCm / 60) * 90, 0, 121));
+  }
+
+  return {
+    slug,
+    lat,
+    lon,
+    gridElevM: Math.round(gridElevM),
+    p50ElevM,
+    seasonsCount,
+    meanWinterTempGridC,
+    meanWinterTempP50C,
+    meanRainSnowLineM,
+    meanSnowDepthCm,
+    meanSeasonSnowfallCm,
+    daysSnowDepthGt30cm,
+    source: 'open_meteo_archive',
+    fromCache: false,
+  };
+}
+
+/**
+ * Fetches or computes multi-winter average climatology for a single ski domain (`REQ-LIVE-08`):
+ * - **Fast path (`pack_era5`, 0 ms)**: immediately derives mean winter LPN, temperature, snowfall,
+ *   days >= 30 cm, and mean snow depth from `packSnow` (`manifest.metrics.snow`) when present.
+ * - **Universal fallback (`open_meteo_archive`)**: fetches 3 completed winters (`Dec–Mar` NH or
+ *   `Jun–Sep` SH) in one lightweight Open-Meteo Archive call with immutable localStorage + memory cache.
+ */
+export async function fetchWinterAverageClimate(
+  slug: string,
+  lat: number,
+  lon: number,
+  p50ElevM: number,
+  packSnow?: SnowClimatology | null,
+  signal?: AbortSignal,
+): Promise<WinterAverageSnapshot> {
+  if (signal?.aborted) throw makeAbortError();
+
+  // Fast path: ERA5 climatology already embedded in the 3D pack manifest (`0 ms`, zero network!)
+  if (packSnow?.primary_probe && Number.isFinite(packSnow.primary_probe.winter_temp_mean_c)) {
+    const era5Key = `${WAVG_STORAGE_PREFIX}era5:${slug}`;
+    const memHit = winterAvgMemoryCache.get(era5Key);
+    if (memHit) {
+      return adaptWinterAvgForTarget(memHit.snapshot, slug, lat, lon, p50ElevM, true);
+    }
+    const snapshot = buildWinterAverageFromPackEra5(slug, lat, lon, p50ElevM, packSnow);
+    winterAvgMemoryCache.set(era5Key, { savedAt: Date.now(), snapshot });
+    return snapshot;
+  }
+
+  const cacheKey = makeWinterAvgCacheKey(lat, lon);
+
+  // Tier 1: Memory cache (immutable)
+  const memHit = winterAvgMemoryCache.get(cacheKey);
+  if (memHit) {
+    return adaptWinterAvgForTarget(memHit.snapshot, slug, lat, lon, p50ElevM, true);
+  }
+
+  // Tier 2: localStorage cache (immutable)
+  const lsHit = readLocalStorageWinterAvg(cacheKey);
+  if (lsHit) {
+    winterAvgMemoryCache.set(cacheKey, lsHit);
+    return adaptWinterAvgForTarget(lsHit.snapshot, slug, lat, lon, p50ElevM, true);
+  }
+
+  let shared = winterAvgInFlightMap.get(cacheKey);
+  if (!shared) {
+    shared = (async (): Promise<WinterAverageSnapshot> => {
+      try {
+        const { startDate, endDate, winterMonths, seasonsCount } = getThreeWinterArchiveRange(lat);
+        const url =
+          `${OPEN_METEO_ARCHIVE_URL}?latitude=${lat.toFixed(4)}&longitude=${lon.toFixed(4)}` +
+          `&start_date=${startDate}&end_date=${endDate}` +
+          `&daily=temperature_2m_mean,snowfall_sum` +
+          `&hourly=snow_depth` +
+          `&timezone=auto`;
+        const data = await fetchJsonWithTimeout<OpenMeteoArchiveResponse>(
+          url,
+          signal,
+          WINTER_AVG_TIMEOUT_MS,
+        );
+        const snapshot = parseWinterAverageArchiveResponse(
+          data,
+          slug,
+          lat,
+          lon,
+          p50ElevM,
+          winterMonths,
+          seasonsCount,
+        );
+        const record: CachedWinterAvgRecord = { savedAt: Date.now(), snapshot };
+        winterAvgMemoryCache.set(cacheKey, record);
+        writeLocalStorageWinterAvg(cacheKey, record);
+        return snapshot;
+      } finally {
+        winterAvgInFlightMap.delete(cacheKey);
+      }
+    })();
+    winterAvgInFlightMap.set(cacheKey, shared);
+  }
+
+  const resolved = await (signal
+    ? new Promise<WinterAverageSnapshot>((resolve, reject) => {
+        if (signal.aborted) {
+          reject(makeAbortError());
+          return;
+        }
+        const onAbort = () => reject(makeAbortError());
+        signal.addEventListener('abort', onAbort, { once: true });
+        shared!.then(
+          (res) => {
+            signal.removeEventListener('abort', onAbort);
+            resolve(res);
+          },
+          (err) => {
+            signal.removeEventListener('abort', onAbort);
+            reject(err);
+          },
+        );
+      })
+    : shared);
+
+  return adaptWinterAvgForTarget(resolved, slug, lat, lon, p50ElevM, resolved.fromCache);
+}
+
+/**
+ * Fetches multi-winter average climatology for multiple ski domains in parallel (`REQ-LIVE-08`).
+ * Domains that fail omit their entry cleanly without aborting sibling resorts.
+ */
+export async function fetchBatchWinterAverageClimate(
+  targets: WinterAverageDomainTarget[],
+  signal?: AbortSignal,
+): Promise<Map<string, WinterAverageSnapshot>> {
+  if (signal?.aborted) throw makeAbortError();
+  const out = new Map<string, WinterAverageSnapshot>();
+  if (targets.length === 0) return out;
+
+  const settled = await Promise.allSettled(
+    targets.map((t) =>
+      fetchWinterAverageClimate(t.slug, t.lat, t.lon, t.p50ElevM, t.packSnow, signal),
+    ),
+  );
+  if (signal?.aborted) throw makeAbortError();
+
+  for (let i = 0; i < settled.length; i++) {
+    const res = settled[i];
+    if (res.status === 'fulfilled') {
+      out.set(targets[i].slug, res.value);
+    }
+  }
+  return out;
+}
+
+/** Clears memory and localStorage weather & winter-average caches (useful for tests or manual refresh). */
 export function clearWeatherCache(): void {
   memoryCache.clear();
   inFlightMap.clear();
+  winterAvgMemoryCache.clear();
+  winterAvgInFlightMap.clear();
   if (typeof localStorage !== 'undefined') {
     try {
       const toRemove: string[] = [];
       for (let i = 0; i < localStorage.length; i++) {
         const k = localStorage.key(i);
-        if (k && k.startsWith(STORAGE_PREFIX)) toRemove.push(k);
+        if (k && (k.startsWith(STORAGE_PREFIX) || k.startsWith(WAVG_STORAGE_PREFIX))) {
+          toRemove.push(k);
+        }
       }
       for (const k of toRemove) localStorage.removeItem(k);
     } catch {
