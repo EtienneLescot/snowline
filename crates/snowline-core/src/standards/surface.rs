@@ -13,7 +13,7 @@ use geo::{Area, ConvexHull, Coord, MultiPoint};
 
 use crate::ACRES_PER_HECTARE;
 use crate::geo_enu::EnuPoint;
-use crate::model::{DifficultyTier, SkiRun, SurfaceBreakdown};
+use crate::model::{DifficultyTier, GroomingType, SkiRun, SurfaceBreakdown};
 use crate::standards::linear::is_ski_route_or_freeride;
 
 pub const SURFACE_METHOD_ID: &str = "snowline_surf_v1";
@@ -23,6 +23,10 @@ const ACTIVE_BUFFER_M: f64 = 150.0;
 const MAX_COS_SLOPE_DEG: f64 = 60.0;
 const ACTIVE_MIN_SLOPE_DEG: f64 = 4.0;
 const ACTIVE_MAX_SLOPE_DEG: f64 = 55.0;
+const MAX_GROOMED_POLYGON_AREA_HA: f64 = 60.0;
+const MAX_GROOMED_CORRIDOR_WIDTH_M: f64 = 180.0;
+const WIDE_CORRIDOR_AREA_THRESHOLD_HA: f64 = 20.0;
+const MAX_UNATTRIBUTED_POLYGON_AREA_HA: f64 = 15.0;
 
 pub struct SurfaceRunInput<'a> {
     pub run: &'a SkiRun,
@@ -45,6 +49,58 @@ struct GroomedCell {
 #[inline]
 fn pack_cell(ix: i32, iy: i32) -> u64 {
     ((ix as u32 as u64) << 32) | (iy as u32 as u64)
+}
+
+/// Computes the 2D shoelace area (m²) and closed perimeter (m) of an ENU polygon ring.
+#[must_use]
+pub fn polygon_area_and_perimeter_2d(ring: &[EnuPoint]) -> (f64, f64) {
+    let n = ring.len();
+    if n < 3 {
+        return (0.0, 0.0);
+    }
+    let mut sum_cross = 0.0;
+    let mut perimeter = 0.0;
+    for i in 0..n {
+        let a = ring[i];
+        let b = ring[(i + 1) % n];
+        sum_cross += a.x_m * b.y_m - b.x_m * a.y_m;
+        perimeter += a.dist_2d(b);
+    }
+    (0.5 * sum_cross.abs(), perimeter)
+}
+
+/// OSM Polygon Sanity Guard for `Snowline-Surf v1` (`REQ-STD-03`).
+/// Rejects ungroomed gladed/freeride polygons, resort-boundary blobs (`A > 60 ha`),
+/// giant bowl blobs (`W_eff > 180 m && A > 20 ha`), and unattributed blobs
+/// (`Unknown` difficulty & grooming with `A > 15 ha`) from `groomed_surface_3d_ha`.
+#[must_use]
+pub fn is_valid_groomed_run_polygon(run: &SkiRun, ring: &[EnuPoint]) -> bool {
+    if ring.len() < 3 {
+        return false;
+    }
+    if run.is_gladed == Some(true) || is_ski_route_or_freeride(run) {
+        return false;
+    }
+    let (area_m2, perimeter_m) = polygon_area_and_perimeter_2d(ring);
+    if !area_m2.is_finite() || area_m2 <= 0.0 || !perimeter_m.is_finite() || perimeter_m <= 1e-6 {
+        return false;
+    }
+    let area_ha = area_m2 / 10_000.0;
+    if area_ha > MAX_GROOMED_POLYGON_AREA_HA {
+        return false;
+    }
+    let effective_width_m = (2.0 * area_m2) / perimeter_m;
+    if effective_width_m > MAX_GROOMED_CORRIDOR_WIDTH_M && area_ha > WIDE_CORRIDOR_AREA_THRESHOLD_HA
+    {
+        return false;
+    }
+    if run.difficulty_normalized == DifficultyTier::Unknown
+        && run.grooming == GroomingType::Unknown
+        && area_ha > MAX_UNATTRIBUTED_POLYGON_AREA_HA
+    {
+        return false;
+    }
+    true
 }
 
 /// Transparent width heuristic `width_model_v1` (`REQ-STD-03`).
@@ -226,12 +282,14 @@ pub fn compute_surface_standard(
             if let Some(ring) = item.polygon_enu
                 && ring.len() >= 3
             {
-                run_area_3d = rasterize_polygon_5m(
-                    ring,
-                    item.run.slope_mean_deg.clamp(0.0, MAX_COS_SLOPE_DEG) as f32,
-                    &mut groomed_grid,
-                );
-            } else {
+                if is_valid_groomed_run_polygon(item.run, ring) {
+                    run_area_3d = rasterize_polygon_5m(
+                        ring,
+                        item.run.slope_mean_deg.clamp(0.0, MAX_COS_SLOPE_DEG) as f32,
+                        &mut groomed_grid,
+                    );
+                }
+            } else if !item.run.is_area_polygon {
                 let (width_m, is_measured) = resolve_run_width_m(item.run);
                 let half_w = 0.5 * width_m;
                 for pair in item.enu.windows(2) {

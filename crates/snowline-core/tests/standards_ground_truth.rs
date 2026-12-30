@@ -11,7 +11,9 @@ use snowline_core::standards::scoring::{
     CriterionId, NormMethod, ScoringConfig, ScoringPreset, rank_catalog,
 };
 use snowline_core::standards::snow::{Era5DailyObservation, Hemisphere, aggregate_era5_probe};
-use snowline_core::standards::surface::{SurfaceRunInput, compute_surface_standard};
+use snowline_core::standards::surface::{
+    SurfaceRunInput, compute_surface_standard, is_valid_groomed_run_polygon,
+};
 use snowline_core::standards::terrain::{
     TerrainDomainRun, compute_above_snowline, compute_continuous_vertical_drop_dag,
     compute_domain_terrain, populate_run_geometry_and_slopes,
@@ -556,6 +558,153 @@ fn req_std_03_polygon_measured_coverage_100pct() {
     assert!((out.breakdown.measured_polygon_coverage_pct - 100.0).abs() < 1e-6);
     // 50 m × 100 m = 5000 m² = 0.50 ha (2D)
     assert!((out.breakdown.groomed_surface_2d_ha - 0.50).abs() < 0.03);
+}
+
+#[test]
+fn req_std_03_polygon_sanity_guard_accepts_groomed_and_rejects_blobs_and_glades() {
+    let rect_ring = |w: f64, l: f64| -> Vec<EnuPoint> {
+        vec![
+            EnuPoint::new(0.0, 0.0, 2200.0),
+            EnuPoint::new(w, 0.0, 2200.0),
+            EnuPoint::new(w, l, 2000.0),
+            EnuPoint::new(0.0, l, 2000.0),
+        ]
+    };
+
+    // 1. Normal groomed polygon (2000 m × 45 m = 9 ha, W_eff ≈ 44 m) -> ACCEPTED
+    let normal_enu = vec![
+        EnuPoint::new(22.5, 0.0, 2200.0),
+        EnuPoint::new(22.5, 2000.0, 2000.0),
+    ];
+    let normal_poly = rect_ring(45.0, 2000.0);
+    let mut normal_run = make_run_from_enu(
+        "normal_poly",
+        &normal_enu,
+        DifficultyRaw::Intermediate,
+        GroomingType::Classic,
+    );
+    normal_run.is_area_polygon = true;
+    populate_run_geometry_and_slopes(&mut normal_run, &normal_enu);
+    assert!(is_valid_groomed_run_polygon(&normal_run, &normal_poly));
+
+    // 2. Wide beginner snow-front (300 m × 250 m = 7.5 ha, difficulty=Easy) -> ACCEPTED
+    let front_enu = vec![
+        EnuPoint::new(150.0, 0.0, 2050.0),
+        EnuPoint::new(150.0, 250.0, 2000.0),
+    ];
+    let front_poly = rect_ring(300.0, 250.0);
+    let mut front_run = make_run_from_enu(
+        "snow_front",
+        &front_enu,
+        DifficultyRaw::Easy,
+        GroomingType::Classic,
+    );
+    front_run.is_area_polygon = true;
+    populate_run_geometry_and_slopes(&mut front_run, &front_enu);
+    assert!(is_valid_groomed_run_polygon(&front_run, &front_poly));
+
+    // 3. Resort boundary blob (3000 m × 5000 m = 1500 ha, diff=Unknown, groom=Unknown) -> REJECTED
+    let blob_enu = vec![
+        EnuPoint::new(1500.0, 0.0, 2400.0),
+        EnuPoint::new(1500.0, 5000.0, 1300.0),
+    ];
+    let blob_poly = rect_ring(3000.0, 5000.0);
+    let mut blob_run = make_run_from_enu(
+        "resort_boundary",
+        &blob_enu,
+        DifficultyRaw::Unknown,
+        GroomingType::Unknown,
+    );
+    blob_run.is_area_polygon = true;
+    populate_run_geometry_and_slopes(&mut blob_run, &blob_enu);
+    assert!(!is_valid_groomed_run_polygon(&blob_run, &blob_poly));
+
+    // 4. Gladed freeride forest polygon (500 m × 300 m = 15 ha, is_gladed=Some(true)) -> REJECTED
+    let glade_enu = vec![
+        EnuPoint::new(250.0, 0.0, 2200.0),
+        EnuPoint::new(250.0, 300.0, 2050.0),
+    ];
+    let glade_poly = rect_ring(500.0, 300.0);
+    let mut glade_run = make_run_from_enu(
+        "glade_zone",
+        &glade_enu,
+        DifficultyRaw::Advanced,
+        GroomingType::Unknown,
+    );
+    glade_run.is_area_polygon = true;
+    glade_run.is_gladed = Some(true);
+    populate_run_geometry_and_slopes(&mut glade_run, &glade_enu);
+    assert!(!is_valid_groomed_run_polygon(&glade_run, &glade_poly));
+
+    // 5. Giant bowl blob (600 m × 500 m = 30 ha, W_eff = 272.7 m > 180 m, A > 20 ha) -> REJECTED
+    let bowl_poly = rect_ring(600.0, 500.0);
+    let mut bowl_run = make_run_from_enu(
+        "giant_bowl",
+        &front_enu,
+        DifficultyRaw::Intermediate,
+        GroomingType::Classic,
+    );
+    bowl_run.is_area_polygon = true;
+    assert!(!is_valid_groomed_run_polygon(&bowl_run, &bowl_poly));
+
+    // 6. Unattributed blob > 15 ha (1200 m × 150 m = 18 ha, W_eff = 133 m, Unknown/Unknown) -> REJECTED
+    let unattr_poly = rect_ring(150.0, 1200.0);
+    let mut unattr_run = make_run_from_enu(
+        "unattributed_blob",
+        &front_enu,
+        DifficultyRaw::Unknown,
+        GroomingType::Unknown,
+    );
+    unattr_run.is_area_polygon = true;
+    assert!(!is_valid_groomed_run_polygon(&unattr_run, &unattr_poly));
+
+    // Verify rejected polygons do NOT rasterize into `groomed_grid` (0.0 ha) in `compute_surface_standard`
+    let rejected_out = compute_surface_standard(
+        &[
+            SurfaceRunInput {
+                run: &blob_run,
+                enu: &blob_enu,
+                polygon_enu: Some(&blob_poly),
+            },
+            SurfaceRunInput {
+                run: &glade_run,
+                enu: &glade_enu,
+                polygon_enu: Some(&glade_poly),
+            },
+        ],
+        &[],
+        None,
+    );
+    assert!(
+        rejected_out.breakdown.groomed_surface_3d_ha < 1e-9,
+        "rejected polygons must not contribute to groomed_surface_3d_ha, got {}",
+        rejected_out.breakdown.groomed_surface_3d_ha
+    );
+    assert_eq!(rejected_out.per_run_groomed_surface_3d_m2, vec![0.0, 0.0]);
+
+    // Verify accepted normal polygon + snow-front DO rasterize cleanly
+    let accepted_out = compute_surface_standard(
+        &[
+            SurfaceRunInput {
+                run: &normal_run,
+                enu: &normal_enu,
+                polygon_enu: Some(&normal_poly),
+            },
+            SurfaceRunInput {
+                run: &front_run,
+                enu: &front_enu,
+                polygon_enu: Some(&front_poly),
+            },
+        ],
+        &[],
+        None,
+    );
+    // 9 ha + 7.5 ha minus their overlapping 45 m × 250 m = 1.125 ha corner => ~15.375 ha (2D)
+    assert!(
+        (accepted_out.breakdown.groomed_surface_2d_ha - 15.375).abs() < 0.3,
+        "expected ~15.375 ha 2D union, got {}",
+        accepted_out.breakdown.groomed_surface_2d_ha
+    );
 }
 
 #[test]

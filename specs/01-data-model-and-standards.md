@@ -1,6 +1,6 @@
 # 01 — Modèle de Données Canonique & Standards de Mesure
 
-**Statut** : Validé v1.2.1  
+**Statut** : Validé v1.3.2  
 **Version du schéma** : `canonical-v1`  
 **Dépendances** : [00-constitution.md](00-constitution.md)
 
@@ -189,7 +189,13 @@ La somme brute sur un domaine correspond au total sans dédoublonnage (comparabl
 Snowline calcule et expose **trois couches surfaciques rigoureusement définies** sur une grille métrique locale ENU de pas **$5\,\text{m} \times 5\,\text{m}$** (éliminant mathématiquement tout double-comptage aux croisements et fronts de neige) :
 
 1. **Surface Damée Normalisée 3D — `groomed_surface_3d_ha` (et `_acres`)** — *Étalon principal surfacique* :
-   - Chaque piste damée ayant un polygone OSM (`area=yes`) rasterise son polygone exact (`Measured`).
+   - Chaque piste damée ayant un polygone OSM (`area=yes`) valide rasterise son polygone exact (`Measured`).
+   - **Garde-fou d'intégrité des polygones OSM (*OSM Polygon Sanity Guard*, `is_valid_groomed_run_polygon`)** : afin d'empêcher que des périmètres entiers de stations, des *bowls* géants non damés ou des zones forestières freeride mal étiquetés dans `runs_multipolygon` (ex. *Borovets*, *Dobrinishte*, *Nekoma*, *Sheregesh*) ne corrompent `groomed_surface_3d_ha`, tout polygone est **exclu** de la grille damée dès qu'une des conditions suivantes s'applique :
+     - zone boisée ou hors-piste/freeride : `run.is_gladed == Some(true)` ou `is_ski_route_or_freeride(run)` ;
+     - surface planaire 2D d'un polygone unique $A > 60{,}0\,\text{ha}$ ;
+     - largeur effective de corridor $W_{\text{eff}} = \frac{2 \cdot A_{\text{m}^2}}{P_{\text{m}}} > 180{,}0\,\text{m}$ **et** $A > 20{,}0\,\text{ha}$ (rejette les enveloppes de domaine et *bowls* tout en préservant les fronts de neige débutants jusqu'à `20 ha` et les boulevards larges jusqu'à `180 m`) ;
+     - polygone non attribué : `difficulty_normalized == Unknown && grooming == Unknown && A > 15.0 ha`.
+   - En amont dans le pipeline d'ingestion `runs_multipolygon`, les polygones purement assimilables à un périmètre de station ($A > 60{,}0\,\text{ha}$ quels que soient les tags, ou `difficulty == Unknown && grooming == Unknown && A > 15.0 ha`) sont écartés avant la création d'une piste synthétique 2 points afin de ne gonfler ni `downhill_run_count`, ni la longueur utile, ni le dénivelé continu.
    - Chaque piste damée en `LineString` rasterise un corridor de largeur $W$ :
      - `explicit_width_m` si le tag OSM `piste:width` est renseigné (`Measured`) ;
      - sinon modèle de largeur calibré **`width_model_v1`** (`Estimated`) : verte/bleue damée `30 m`, rouge `25 m`, noire `20 m`, chemin/catwalk suspect `6 m` (itinéraires non damés exclus de cette couche).

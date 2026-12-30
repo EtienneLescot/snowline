@@ -9,10 +9,10 @@ use rayon::prelude::*;
 use rstar::{AABB, RTree, RTreeObject};
 use rusqlite::{Connection, OpenFlags, params};
 use snowline_core::{
-    Activity, CatalogEntry, ComputedDomainMetrics, DifficultyRaw, DomainComputationInput,
-    DomainKind, EnuPoint, EnuProjector, ExternalIds, GeoBBox, GeoPoint, GroomingType, LiftType,
-    OperatingStatus, RunConvention, SkiDomain, SkiLift, SkiRun, SourceRef, ViewportHint,
-    compute_domain_metrics,
+    Activity, CatalogEntry, ComputedDomainMetrics, DifficultyRaw, DifficultyTier,
+    DomainComputationInput, DomainKind, EnuPoint, EnuProjector, ExternalIds, GeoBBox, GeoPoint,
+    GroomingType, LiftType, OperatingStatus, RunConvention, SkiDomain, SkiLift, SkiRun, SourceRef,
+    ViewportHint, compute_domain_metrics,
 };
 
 use crate::db::{SnowlineDb, SourceStatusRow};
@@ -155,6 +155,17 @@ fn parse_sources_json(raw: Option<String>) -> Vec<SourceRef> {
 fn parse_string_array_json(raw: Option<String>) -> Vec<String> {
     let Some(text) = raw else { return Vec::new() };
     serde_json::from_str::<Vec<String>>(&text).unwrap_or_default()
+}
+
+fn approx_polygon_area_ha(outer: &[GeoPoint]) -> f64 {
+    if outer.len() < 3 {
+        return 0.0;
+    }
+    let origin = outer[0];
+    let proj = EnuProjector::new(origin.lon, origin.lat);
+    let enu: Vec<EnuPoint> = outer.iter().map(|&p| proj.to_enu(p)).collect();
+    let (area_m2, _) = snowline_core::standards::surface::polygon_area_and_perimeter_2d(&enu);
+    area_m2 / 10_000.0
 }
 
 /// Extracts preferred display name + aliases when OpenSkiData concatenates bilingual names with `, `.
@@ -551,6 +562,24 @@ pub fn normalize_openskidata_gpkg(
                 _ => continue,
             };
 
+            let diff_raw = parse_difficulty(diff_opt.as_deref());
+            let conv = parse_convention(conv_opt.as_deref());
+            let diff_norm = diff_raw.normalize(conv);
+            let grooming = parse_grooming(groom_opt.as_deref());
+
+            // Reject pure mis-tagged resort-boundary multipolygons before creating a synthetic
+            // 2-point fake downhill run (`REQ-STD-03`).
+            if let Some(ref outer) = polygon_ring {
+                let approx_area_ha = approx_polygon_area_ha(outer);
+                if approx_area_ha > 60.0
+                    || (diff_norm == DifficultyTier::Unknown
+                        && grooming == GroomingType::Unknown
+                        && approx_area_ha > 15.0)
+                {
+                    continue;
+                }
+            }
+
             let elevation_profile: Vec<f32> = prof_str
                 .as_deref()
                 .map(|s| {
@@ -560,8 +589,6 @@ pub fn normalize_openskidata_gpkg(
                 })
                 .unwrap_or_default();
 
-            let diff_raw = parse_difficulty(diff_opt.as_deref());
-            let conv = parse_convention(conv_opt.as_deref());
             let domain_ids: Vec<String> =
                 matched_areas.iter().map(|id| format!("osd:{id}")).collect();
             let run = SkiRun {
@@ -572,8 +599,8 @@ pub fn normalize_openskidata_gpkg(
                 activity: Activity::Downhill,
                 difficulty_raw: diff_raw,
                 difficulty_convention: conv,
-                difficulty_normalized: diff_raw.normalize(conv),
-                grooming: parse_grooming(groom_opt.as_deref()),
+                difficulty_normalized: diff_norm,
+                grooming,
                 is_patrolled: patrolled,
                 is_lit: lit,
                 is_gladed: gladed,
