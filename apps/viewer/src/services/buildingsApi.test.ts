@@ -1,17 +1,25 @@
-// Vitest suite for `services/buildingsApi.ts` (`REQ-BLD-01..03`):
+// Vitest suite for `services/buildingsApi.ts` (`REQ-BLD-01..05`, SDD v1.3):
 // Verifies height inference, pitched vs flat roof classification, RDP simplification,
-// 2,500-building proximity prioritization cap, Overpass fallback, concurrency queue <= 2,
-// 2-tier cache & AbortSignal handling.
+// 2,500-building proximity prioritization cap, static/R2 `buildings.json` fast-path,
+// compact village cluster bboxes (`<= 6`, `< 10 km²`), 3-mirror 429/504 backoff fallback,
+// sequential concurrency (`MAX_CONCURRENT_OVERPASS = 1`), 2-tier cache & AbortSignal handling.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { enuToGeo } from '../geo/enu';
-import type { Domain3DVectors, Loaded3DPack } from '../types';
+import { EnuProjector, enuToGeo, type GeoBbox } from '../geo/enu';
+import type { BuildingFootprint3D, Domain3DVectors, Loaded3DPack } from '../types';
 import {
   MAX_BUILDINGS_PER_DOMAIN,
+  MAX_CONCURRENT_OVERPASS,
+  MAX_VILLAGE_CLUSTERS,
   OVERPASS_FALLBACK_URL,
+  OVERPASS_MIRRORS,
   OVERPASS_PRIMARY_URL,
+  OVERPASS_THIRD_URL,
+  buildOverpassBuildingsQuery,
   classifyRoofStyle,
   clearBuildingsCache,
+  computeActiveBuildingBboxGeo,
+  computeVillageClusterBboxesGeo,
   fetchDomainBuildings,
   inferBuildingHeightM,
   parseOverpassBuildings,
@@ -41,6 +49,25 @@ function makeSquareWay(
     id,
     tags,
     geometry: corners.map(([x, z]) => enuToGeo(ORIGIN_LAT, ORIGIN_LON, x, z)),
+  };
+}
+
+function makeSampleFootprint(id = 'way/500'): BuildingFootprint3D {
+  return {
+    id,
+    polygon: [
+      [10, 10],
+      [10, 22],
+      [24, 22],
+      [24, 10],
+    ],
+    centroidXM: 17,
+    centroidZM: 16,
+    heightM: 10.5,
+    roofStyle: 'pitched',
+    buildingType: 'hotel',
+    areaSqM: 168,
+    hash: 0.42,
   };
 }
 
@@ -76,7 +103,14 @@ function makeEmptyVectors(runPoints: number[] = [0, 1803, 0, 200, 1753, 0]): Dom
   };
 }
 
-function makePack(slug: string, originLat?: number, originLon?: number): Loaded3DPack {
+function makePack(
+  slug: string,
+  originLat?: number,
+  originLon?: number,
+  vectors: Domain3DVectors = makeEmptyVectors(),
+  widthXM = 6000,
+  depthZM = 6000,
+): Loaded3DPack {
   return {
     manifest: {
       schema_version: 'domain3dpack-v1',
@@ -86,8 +120,8 @@ function makePack(slug: string, originLat?: number, originLon?: number): Loaded3
       primary_country_iso2: 'FR',
       countries: ['FR'],
       bounds_m: {
-        width_x_m: 6000,
-        depth_z_m: 6000,
+        width_x_m: widthXM,
+        depth_z_m: depthZM,
         terrain_min_y_m: 1400,
         terrain_max_y_m: 2600,
         skiable_min_y_m: 1450,
@@ -110,8 +144,17 @@ function makePack(slug: string, originLat?: number, originLon?: number): Loaded3
       attributions: [],
     },
     elevations: new Float32Array(9).fill(1800),
-    vectors: makeEmptyVectors(),
+    vectors,
   };
+}
+
+function bboxAreaKm2(originLat: number, originLon: number, b: GeoBbox): number {
+  const proj = new EnuProjector(originLon, originLat);
+  const sw = proj.toEnu(b.south, b.west);
+  const ne = proj.toEnu(b.north, b.east);
+  const widthM = Math.abs(ne.xM - sw.xM);
+  const depthM = Math.abs(sw.zM - ne.zM);
+  return (widthM * depthM) / 1_000_000;
 }
 
 describe('REQ-BLD-02 height inference, roof classification & RDP simplification', () => {
@@ -176,9 +219,10 @@ describe('REQ-BLD-02 height inference, roof classification & RDP simplification'
   });
 });
 
-describe('REQ-BLD-02..03 Overpass parsing, filtering & 2,500 proximity cap', () => {
-  it('filters tiny/underground/open/out-of-bounds ways and normalizes CCW winding', () => {
+describe('REQ-BLD-02..03 Overpass parsing, deduplication, filtering & 2,500 proximity cap', () => {
+  it('filters tiny/underground/open/out-of-bounds ways, deduplicates IDs, and normalizes CCW winding', () => {
     const validChalet = makeSquareWay(101, 100, 50, 6, { building: 'chalet' }); // 144 m²
+    const duplicateChalet = makeSquareWay(101, 100, 50, 6, { building: 'chalet' });
     const tinyShed = makeSquareWay(102, 120, 50, 1.5, { building: 'shed' }); // 9 m² < 18 m²
     const underground = makeSquareWay(103, 140, 50, 8, {
       building: 'yes',
@@ -192,7 +236,7 @@ describe('REQ-BLD-02..03 Overpass parsing, filtering & 2,500 proximity cap', () 
     };
 
     const res = parseOverpassBuildings(
-      [validChalet, tinyShed, underground, outOfBounds, openWay],
+      [validChalet, duplicateChalet, tinyShed, underground, outOfBounds, openWay],
       ORIGIN_LAT,
       ORIGIN_LON,
       6000,
@@ -252,7 +296,99 @@ describe('REQ-BLD-02..03 Overpass parsing, filtering & 2,500 proximity cap', () 
   });
 });
 
-describe('REQ-BLD-01 Overpass fetch, fallback, concurrency queue & caching', () => {
+describe('REQ-BLD-05 village cluster bbox compactness & Overpass union query', () => {
+  it('clusters a 28 km × 28 km mega-domain into <= 6 tight 1.2 km × 1.2 km village boxes (< 10 km² total)', () => {
+    // Construct 9 separated resort village centers across a 28 km × 28 km mega-domain (~784 km²)
+    const villageCenters: Array<{ x: number; z: number; count: number }> = [
+      { x: -11000, z: -10000, count: 14 }, // Dense village 1 (e.g. Val Thorens)
+      { x: -4000, z: -6000, count: 12 },   // Dense village 2 (e.g. Les Menuires)
+      { x: 1000, z: 0, count: 16 },        // Dense village 3 (e.g. Méribel)
+      { x: 8500, z: -3000, count: 15 },    // Dense village 4 (e.g. Courchevel 1850)
+      { x: 9500, z: 5000, count: 10 },     // Dense village 5 (e.g. Courchevel Le Praz)
+      { x: -9000, z: 9000, count: 9 },     // Dense village 6 (e.g. Saint-Martin)
+      { x: -12000, z: 11000, count: 1 },   // Sparse remote outpost 7 (dropped)
+      { x: 12000, z: -11000, count: 1 },   // Sparse remote outpost 8 (dropped)
+      { x: 11000, z: 11000, count: 2 },    // Sparse remote outpost 9 (dropped)
+    ];
+
+    const runs: Domain3DVectors['runs'] = [];
+    const lifts: Domain3DVectors['lifts'] = [];
+    let idx = 0;
+    for (const v of villageCenters) {
+      for (let k = 0; k < v.count; k++) {
+        idx++;
+        const jitterX = ((k % 4) - 1.5) * 80;
+        const jitterZ = (Math.floor(k / 4) - 1) * 80;
+        runs.push({
+          id: `r-${idx}`,
+          name: `Run ${idx}`,
+          ref_code: null,
+          difficulty_raw: 'easy',
+          difficulty_normalized: 't2_easy',
+          grooming: 'classic',
+          snowmaking: false,
+          is_catwalk_suspect: false,
+          overlap_factor: 1,
+          length_3d_m: 1500,
+          effective_length_3d_m: 1500,
+          vertical_drop_m: 400,
+          slope_mean_deg: 15,
+          slope_p90_deg: 20,
+          slope_max_50m_deg: 24,
+          aspect_deg: 0,
+          // Top high up, bottom right in the village center
+          points: [v.x + jitterX + 400, 2500, v.z + jitterZ - 400, v.x + jitterX, 1800, v.z + jitterZ],
+        });
+        if (k % 2 === 0) {
+          lifts.push({
+            id: `l-${idx}`,
+            name: `Lift ${idx}`,
+            lift_type: 'gondola',
+            detachable: true,
+            capacity_pph: 2400,
+            vertical_rise_m: 450,
+            length_3d_m: 1200,
+            points: [v.x + jitterX, 1800, v.z + jitterZ, v.x + jitterX + 300, 2250, v.z + jitterZ - 300],
+          });
+        }
+      }
+    }
+
+    const vectors: Domain3DVectors = {
+      schema_version: 'domain3dpack-v1',
+      runs,
+      lifts,
+      longest_vertical_chain: { drop_m: 400, start_elev_m: 2500, end_elev_m: 1800, run_ids: [], points: [] },
+    };
+
+    const legacyBbox = computeActiveBuildingBboxGeo(ORIGIN_LAT, ORIGIN_LON, 28_000, 28_000, vectors);
+    const legacyAreaKm2 = bboxAreaKm2(ORIGIN_LAT, ORIGIN_LON, legacyBbox);
+    expect(legacyAreaKm2).toBeGreaterThan(500); // Giant legacy mega-domain bbox!
+
+    const clusters = computeVillageClusterBboxesGeo(ORIGIN_LAT, ORIGIN_LON, 28_000, 28_000, vectors);
+    expect(clusters.length).toBeLessThanOrEqual(MAX_VILLAGE_CLUSTERS);
+    expect(clusters.length).toBe(6);
+
+    let totalClusterAreaKm2 = 0;
+    for (const box of clusters) {
+      const a = bboxAreaKm2(ORIGIN_LAT, ORIGIN_LON, box);
+      expect(a).toBeGreaterThan(1.3);
+      expect(a).toBeLessThanOrEqual(1.5); // Tight 1.2 km × 1.2 km = 1.44 km²
+      totalClusterAreaKm2 += a;
+    }
+    expect(totalClusterAreaKm2).toBeLessThan(10.0); // Strictly < 10 km² total!
+
+    // Verify compact union Overpass query format with [timeout:20]
+    const query = buildOverpassBuildingsQuery(clusters);
+    expect(query).toContain('[timeout:20]');
+    expect(query).toContain(';(');
+    expect(query).toContain(');out tags geom;');
+    const wayMatches = query.match(/way\["building"\]\(/g) ?? [];
+    expect(wayMatches).toHaveLength(6);
+  });
+});
+
+describe('REQ-BLD-05 static buildings.json fast-path, 3-mirror 429/504 backoff, sequential queue & caching', () => {
   beforeEach(() => {
     clearBuildingsCache();
   });
@@ -262,14 +398,78 @@ describe('REQ-BLD-01 Overpass fetch, fallback, concurrency queue & caching', () 
     clearBuildingsCache();
   });
 
-  it('falls back to overpass.kumi.systems on primary 429 and serves subsequent reads from cache', async () => {
-    const way = makeSquareWay(77, 80, 40, 6, { building: 'hotel' });
+  it('hits static /packs/{slug}/buildings.json fast-path BEFORE Overpass and guards content-type', async () => {
+    const prebaked = [makeSampleFootprint('way/901'), makeSampleFootprint('way/902')];
     const fetchMock = vi.fn(async (url: string | URL | Request) => {
       const u = String(url);
+      if (u === '/packs/val-thorens/buildings.json') {
+        return new Response(JSON.stringify(prebaked), {
+          status: 200,
+          headers: { 'content-type': 'application/json; charset=utf-8' },
+        });
+      }
+      if (u === '/api/packs/zermatt/buildings.json') {
+        return new Response(JSON.stringify([prebaked[0]]), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      throw new Error(`Unexpected URL ${u}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    // 1. Default static mode -> `/packs/{slug}/buildings.json`
+    const packStatic = makePack('val-thorens', ORIGIN_LAT, ORIGIN_LON);
+    const res1 = await fetchDomainBuildings(packStatic);
+    expect(res1.fromCache).toBe(false);
+    expect(res1.source).toBe('pack');
+    expect(res1.buildings).toHaveLength(2);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    // Second read hits memory cache (0 additional network calls)
+    const res2 = await fetchDomainBuildings(packStatic);
+    expect(res2.fromCache).toBe(true);
+    expect(res2.source).toBe('pack');
+    expect(res2.buildings).toHaveLength(2);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    // 2. Local server mode -> `/api/packs/{slug}/buildings.json`
+    const packLocal = makePack('zermatt', ORIGIN_LAT, ORIGIN_LON);
+    const resLocal = await fetchDomainBuildings(packLocal, undefined, {
+      healthMode: 'local_server',
+    });
+    expect(resLocal.fromCache).toBe(false);
+    expect(resLocal.source).toBe('pack');
+    expect(resLocal.buildings).toHaveLength(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('rejects HTML SPA fallback on buildings.json and falls back across all 3 Overpass mirrors on 429/504', async () => {
+    expect(OVERPASS_MIRRORS).toEqual([
+      OVERPASS_PRIMARY_URL,
+      OVERPASS_FALLBACK_URL,
+      OVERPASS_THIRD_URL,
+    ]);
+
+    const way = makeSquareWay(77, 80, 40, 6, { building: 'hotel' });
+    const calledUrls: string[] = [];
+    const fetchMock = vi.fn(async (url: string | URL | Request) => {
+      const u = String(url);
+      calledUrls.push(u);
+      if (u === '/packs/test-resort/buildings.json') {
+        // SPA HTML fallback (wrong content-type) must NOT be treated as JSON!
+        return new Response('<!doctype html><html></html>', {
+          status: 200,
+          headers: { 'content-type': 'text/html' },
+        });
+      }
       if (u === OVERPASS_PRIMARY_URL) {
         return new Response('Too Many Requests', { status: 429 });
       }
       if (u === OVERPASS_FALLBACK_URL) {
+        return new Response('Gateway Timeout', { status: 504 });
+      }
+      if (u === OVERPASS_THIRD_URL) {
         return new Response(JSON.stringify({ elements: [way] }), {
           status: 200,
           headers: { 'content-type': 'application/json' },
@@ -280,62 +480,118 @@ describe('REQ-BLD-01 Overpass fetch, fallback, concurrency queue & caching', () 
     vi.stubGlobal('fetch', fetchMock);
 
     const pack = makePack('test-resort', ORIGIN_LAT, ORIGIN_LON);
-    const first = await fetchDomainBuildings(pack);
+    const first = await fetchDomainBuildings(pack, undefined, {
+      retryBaseDelayMs: 1,
+      overpassSpacingMs: 0,
+    });
     expect(first.fromCache).toBe(false);
+    expect(first.source).toBe('overpass');
     expect(first.buildings).toHaveLength(1);
     expect(first.buildings[0].heightM).toBe(10.5);
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(calledUrls).toEqual([
+      '/packs/test-resort/buildings.json',
+      OVERPASS_PRIMARY_URL,
+      OVERPASS_FALLBACK_URL,
+      OVERPASS_THIRD_URL,
+    ]);
 
     // Second call hits memory cache (0 additional fetch calls)
     const second = await fetchDomainBuildings(pack);
     expect(second.fromCache).toBe(true);
+    expect(second.source).toBe('overpass');
     expect(second.buildings).toHaveLength(1);
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
   });
 
-  it('enforces <= 2 concurrent Overpass requests and supports AbortSignal', async () => {
-    let inFlight = 0;
-    let peakInFlight = 0;
-    const resolvers: Array<() => void> = [];
+  it('retries 429/504 mirrors with backoff on pass 2 when all 3 fail transiently on pass 1', async () => {
+    const way = makeSquareWay(81, 40, 20, 6, { building: 'chalet' });
+    let primaryCalls = 0;
 
-    const fetchMock = vi.fn(
-      () =>
-        new Promise<Response>((resolve) => {
-          inFlight++;
-          peakInFlight = Math.max(peakInFlight, inFlight);
-          resolvers.push(() => {
-            inFlight--;
-            resolve(
-              new Response(JSON.stringify({ elements: [] }), {
-                status: 200,
-                headers: { 'content-type': 'application/json' },
-              }),
-            );
-          });
-        }),
-    );
+    const fetchMock = vi.fn(async (url: string | URL | Request) => {
+      const u = String(url);
+      if (u.endsWith('/buildings.json')) {
+        return new Response('Not Found', { status: 404 });
+      }
+      if (u === OVERPASS_PRIMARY_URL) {
+        primaryCalls++;
+        if (primaryCalls === 1) return new Response('Rate limited', { status: 429 });
+        return new Response(JSON.stringify({ elements: [way] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (u === OVERPASS_FALLBACK_URL) {
+        return new Response('Service Unavailable', { status: 503 });
+      }
+      if (u === OVERPASS_THIRD_URL) {
+        return new Response('Gateway Timeout', { status: 504 });
+      }
+      throw new Error(`Unexpected URL ${u}`);
+    });
     vi.stubGlobal('fetch', fetchMock);
 
-    const p1 = fetchDomainBuildings(makePack('r-1', ORIGIN_LAT, ORIGIN_LON));
-    const p2 = fetchDomainBuildings(makePack('r-2', ORIGIN_LAT + 0.2, ORIGIN_LON));
-    const p3 = fetchDomainBuildings(makePack('r-3', ORIGIN_LAT + 0.4, ORIGIN_LON));
+    const res = await fetchDomainBuildings(makePack('retry-resort', ORIGIN_LAT, ORIGIN_LON), undefined, {
+      retryBaseDelayMs: 1,
+      overpassSpacingMs: 0,
+    });
+    expect(res.source).toBe('overpass');
+    expect(res.buildings).toHaveLength(1);
+    expect(primaryCalls).toBe(2);
+  });
 
-    // Allow queued acquires to start
-    await vi.waitFor(() => expect(resolvers.length).toBe(2));
-    expect(peakInFlight).toBe(2);
+  it('enforces sequential Overpass concurrency (MAX_CONCURRENT_OVERPASS = 1) and supports AbortSignal', async () => {
+    expect(MAX_CONCURRENT_OVERPASS).toBe(1);
 
-    // Finish first request -> third request should now enter the 2nd slot
+    let inFlightOverpass = 0;
+    let peakInFlightOverpass = 0;
+    const resolvers: Array<() => void> = [];
+
+    const fetchMock = vi.fn((url: string | URL | Request) => {
+      const u = String(url);
+      if (u.endsWith('/buildings.json')) {
+        return Promise.resolve(new Response('Not Found', { status: 404 }));
+      }
+      return new Promise<Response>((resolve) => {
+        inFlightOverpass++;
+        peakInFlightOverpass = Math.max(peakInFlightOverpass, inFlightOverpass);
+        resolvers.push(() => {
+          inFlightOverpass--;
+          resolve(
+            new Response(JSON.stringify({ elements: [] }), {
+              status: 200,
+              headers: { 'content-type': 'application/json' },
+            }),
+          );
+        });
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const opts = { overpassSpacingMs: 0, retryBaseDelayMs: 1 };
+    const p1 = fetchDomainBuildings(makePack('r-1', ORIGIN_LAT, ORIGIN_LON), undefined, opts);
+    const p2 = fetchDomainBuildings(makePack('r-2', ORIGIN_LAT + 0.2, ORIGIN_LON), undefined, opts);
+    const p3 = fetchDomainBuildings(makePack('r-3', ORIGIN_LAT + 0.4, ORIGIN_LON), undefined, opts);
+
+    // Strictly 1 Overpass request active at a time!
+    await vi.waitFor(() => expect(resolvers.length).toBe(1));
+    expect(peakInFlightOverpass).toBe(1);
+
+    // Finish 1st -> 2nd enters sequentially
     resolvers.shift()!();
     await p1;
-    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
-    expect(peakInFlight).toBe(2);
+    await vi.waitFor(() => expect(resolvers.length).toBe(1));
+    expect(peakInFlightOverpass).toBe(1);
 
-    // Finish remaining two in-flight requests
-    while (resolvers.length > 0) {
-      resolvers.shift()!();
-    }
-    await Promise.all([p2, p3]);
-    expect(peakInFlight).toBe(2);
+    // Finish 2nd -> 3rd enters sequentially
+    resolvers.shift()!();
+    await p2;
+    await vi.waitFor(() => expect(resolvers.length).toBe(1));
+    expect(peakInFlightOverpass).toBe(1);
+
+    // Finish 3rd
+    resolvers.shift()!();
+    await p3;
+    expect(peakInFlightOverpass).toBe(1);
 
     // Pre-aborted signal rejects cleanly with AbortError
     const ac = new AbortController();
@@ -371,39 +627,45 @@ describe('REQ-BLD-01 Overpass fetch, fallback, concurrency queue & caching', () 
     vi.stubGlobal('localStorage', mockStorage);
 
     const way = makeSquareWay(88, 60, 20, 6, { building: 'chalet' });
-    const fetchMock = vi.fn(
-      async () =>
-        new Response(JSON.stringify({ elements: [way] }), {
-          status: 200,
-          headers: { 'content-type': 'application/json' },
-        }),
-    );
+    const fetchMock = vi.fn(async (url: string | URL | Request) => {
+      const u = String(url);
+      if (u.endsWith('/buildings.json')) {
+        return new Response('Not Found', { status: 404 });
+      }
+      return new Response(JSON.stringify({ elements: [way] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
     vi.stubGlobal('fetch', fetchMock);
+
+    const opts = { overpassSpacingMs: 0, retryBaseDelayMs: 1 };
 
     // 1. QuotaExceededError does not break fetching
     throwOnSet = true;
     const packA = makePack('quota-resort', ORIGIN_LAT, ORIGIN_LON);
-    const resA = await fetchDomainBuildings(packA);
+    const resA = await fetchDomainBuildings(packA, undefined, opts);
     expect(resA.buildings).toHaveLength(1);
     expect(resA.fromCache).toBe(false);
+    expect(resA.source).toBe('overpass');
 
     // 2. Normal localStorage write persists across memory-cache clear (7-day Tier 2)
     throwOnSet = false;
     clearBuildingsCache();
     const packB = makePack('persisted-resort', ORIGIN_LAT, ORIGIN_LON);
-    const resB1 = await fetchDomainBuildings(packB);
+    const resB1 = await fetchDomainBuildings(packB, undefined, opts);
     expect(resB1.fromCache).toBe(false);
     expect(store.size).toBe(1);
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const callsAfterFirst = fetchMock.mock.calls.length;
 
     // Clear only memory cache by saving store, clearing, then restoring localStorage
     const savedEntries = Array.from(store.entries());
     clearBuildingsCache();
     for (const [k, v] of savedEntries) store.set(k, v);
 
-    const resB2 = await fetchDomainBuildings(packB);
+    const resB2 = await fetchDomainBuildings(packB, undefined, opts);
     expect(resB2.fromCache).toBe(true);
     expect(resB2.buildings).toHaveLength(1);
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledTimes(callsAfterFirst);
   });
 });

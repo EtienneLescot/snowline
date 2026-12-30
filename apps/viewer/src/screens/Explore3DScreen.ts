@@ -86,7 +86,6 @@ export class Explore3DScreen {
   private diorama: BuiltDiorama | null = null;
   private selectedRunLine: THREE.Line | null = null;
   private cursorBeacon: THREE.Mesh | null = null;
-  private snowPlane: THREE.Mesh | null = null;
   private pack: Loaded3DPack | null = null;
   private selectedRun: VectorRun3D | null = null;
   private inspectorTab: 'summary' | 'runs' | 'hypso' = 'summary';
@@ -109,8 +108,10 @@ export class Explore3DScreen {
     dur: number;
   } | null = null;
 
-  // v1.2 Buildings state
+  // v1.2/v1.3 Buildings state
   private buildingsLoadedForSlug: string | null = null;
+  private buildingsFailedSlug: string | null = null;
+  private buildingsUnavailableSlug: string | null = null;
   private buildingsLoading = false;
   private buildingsCount = 0;
   private buildingsAbort: AbortController | null = null;
@@ -166,6 +167,7 @@ export class Explore3DScreen {
             <div class="c3d-loading-banner" id="exp-loading"></div>
             <div class="c3d-overlay-empty" id="exp-error"></div>
             <div class="exp-pin-banner hidden" id="exp-pin-banner"></div>
+            <div class="exp-visual-key hidden" id="exp-visual-key"></div>
             <div class="exp-pick-hint hidden" id="exp-pick-hint"></div>
           </div>
           <div class="profile-drawer hidden" id="exp-profile-drawer"></div>
@@ -226,22 +228,6 @@ export class Explore3DScreen {
     );
     this.cursorBeacon.visible = false;
     this.scene.add(this.cursorBeacon);
-
-    // Unit manual snowline plane dynamically scaled tightly to diorama bounds
-    const pGeo = new THREE.PlaneGeometry(1, 1);
-    pGeo.rotateX(-Math.PI / 2);
-    this.snowPlane = new THREE.Mesh(
-      pGeo,
-      new THREE.MeshBasicMaterial({
-        color: 0x38bdf8,
-        transparent: true,
-        opacity: 0.16,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-      }),
-    );
-    this.snowPlane.visible = false;
-    this.scene.add(this.snowPlane);
 
     // Screen-space accurate run picking on click (ignoring drags)
     this.renderer.domElement.addEventListener('pointerdown', (e) => {
@@ -387,11 +373,13 @@ export class Explore3DScreen {
       this.recomputeActivePinProximity();
       this.applyVisuals();
       this.updatePickHint();
+      this.renderVisualKey();
       this.renderPinViews();
       this.renderLiveWeatherCard();
       this.renderInspectorTabs();
       this.renderProfileDrawer();
     } else if (this.loadErrorSlug) {
+      this.renderVisualKey();
       this.renderLoadError(this.loadErrorSlug);
       this.renderLiveWeatherCard();
       this.renderInspectorTabs();
@@ -402,6 +390,8 @@ export class Explore3DScreen {
     this.buildingsAbort?.abort();
     this.buildingsAbort = null;
     this.buildingsLoadedForSlug = null;
+    this.buildingsFailedSlug = null;
+    this.buildingsUnavailableSlug = null;
     this.buildingsLoading = false;
     this.buildingsCount = 0;
 
@@ -458,6 +448,7 @@ export class Explore3DScreen {
     this.loadErrorSlug = null;
     this.renderProfileDrawer();
     this.updatePickHint();
+    this.renderVisualKey();
 
     const errEl = this.root.querySelector<HTMLElement>('#exp-error');
     if (errEl) errEl.innerHTML = '';
@@ -508,6 +499,7 @@ export class Explore3DScreen {
       this.syncBuildingsState();
       this.syncLiveWeatherState();
       this.updatePickHint();
+      this.renderVisualKey();
       this.renderHud();
       this.renderGeoSearchBox();
       this.renderLiveWeatherCard();
@@ -516,13 +508,14 @@ export class Explore3DScreen {
       if (store.state.exploreSlug !== slug) return;
       loadEl.innerHTML = '';
       this.loadErrorSlug = slug;
+      this.renderVisualKey();
       this.renderLoadError(slug);
       this.renderLiveWeatherCard();
       this.renderInspectorTabs();
     }
   }
 
-  // ---------- v1.2 3D Buildings Lazy Fetch ----------
+  // ---------- v1.2/v1.3 3D Buildings Lazy Fetch & Clean Retry ----------
   private syncBuildingsState(): void {
     const s = store.state;
     if (!this.diorama || !this.pack) return;
@@ -532,9 +525,17 @@ export class Explore3DScreen {
         this.buildingsAbort.abort();
         this.buildingsAbort = null;
       }
-      if (this.buildingsLoadedForSlug !== null || this.buildingsLoading || this.buildingsCount > 0) {
+      if (
+        this.buildingsLoadedForSlug !== null ||
+        this.buildingsFailedSlug !== null ||
+        this.buildingsUnavailableSlug !== null ||
+        this.buildingsLoading ||
+        this.buildingsCount > 0
+      ) {
         this.diorama.setBuildings(null);
         this.buildingsLoadedForSlug = null;
+        this.buildingsFailedSlug = null;
+        this.buildingsUnavailableSlug = null;
         this.buildingsLoading = false;
         this.buildingsCount = 0;
         this.renderHud();
@@ -542,12 +543,17 @@ export class Explore3DScreen {
       return;
     }
 
-    if (this.buildingsLoadedForSlug === this.currentSlug || this.buildingsLoading) {
+    if (
+      this.buildingsLoadedForSlug === this.currentSlug ||
+      this.buildingsFailedSlug === this.currentSlug ||
+      this.buildingsUnavailableSlug === this.currentSlug ||
+      this.buildingsLoading
+    ) {
       return;
     }
 
     if (!hasValidGeoOrigin(this.pack.manifest)) {
-      this.buildingsLoadedForSlug = this.currentSlug;
+      this.buildingsUnavailableSlug = this.currentSlug;
       store.showToast(t(s.lang, 'buildings_unavailable'));
       this.renderHud();
       return;
@@ -562,17 +568,21 @@ export class Explore3DScreen {
     this.buildingsAbort?.abort();
     const ctrl = new AbortController();
     this.buildingsAbort = ctrl;
+    this.buildingsFailedSlug = null;
     this.buildingsLoading = true;
     this.renderHud();
 
     try {
-      const res = await fetchDomainBuildings(this.pack, ctrl.signal);
+      const res = await fetchDomainBuildings(this.pack, ctrl.signal, {
+        healthMode: store.state.health.mode,
+      });
       if (ctrl.signal.aborted || this.currentSlug !== slug || !store.state.showBuildings || !this.diorama) {
         return;
       }
       this.diorama.setBuildings(res.buildings);
       this.buildingsCount = this.diorama.getBuildingCount();
       this.buildingsLoadedForSlug = slug;
+      this.buildingsFailedSlug = null;
       this.buildingsLoading = false;
       if (this.buildingsCount === 0) {
         store.showToast(t(store.state.lang, 'buildings_empty'));
@@ -581,12 +591,13 @@ export class Explore3DScreen {
     } catch (err) {
       if (ctrl.signal.aborted || this.currentSlug !== slug) return;
       this.buildingsLoading = false;
-      this.buildingsLoadedForSlug = slug;
-      const msg =
-        err instanceof Error && err.message === 'PACK_MISSING_GEO_ORIGIN'
-          ? t(store.state.lang, 'buildings_unavailable')
-          : t(store.state.lang, 'buildings_error');
-      store.showToast(msg);
+      if (err instanceof Error && err.message === 'PACK_MISSING_GEO_ORIGIN') {
+        this.buildingsUnavailableSlug = slug;
+        store.showToast(t(store.state.lang, 'buildings_unavailable'));
+      } else {
+        this.buildingsFailedSlug = slug;
+        store.showToast(t(store.state.lang, 'buildings_error'));
+      }
       this.renderHud();
     }
   }
@@ -614,6 +625,7 @@ export class Explore3DScreen {
       this.weatherError = null;
       this.liveMoodOverridden = false;
       this.diorama?.setWeather(null);
+      this.diorama?.setSnowpack(null);
 
       const patch: Partial<typeof store.state> = {
         liveWeatherEnabled: false,
@@ -643,6 +655,7 @@ export class Explore3DScreen {
         this.weatherLoading = false;
         this.weatherLoadedKey = '';
         this.diorama?.setWeather(null);
+      this.diorama?.setSnowpack(null);
       }
       return;
     }
@@ -703,6 +716,7 @@ export class Explore3DScreen {
       this.recomputeActivePinProximity();
       this.applyScenePalette();
       this.applyVisuals();
+      this.renderVisualKey();
       this.renderHud();
       this.renderLiveDateBar();
       this.renderLiveWeatherCard();
@@ -715,6 +729,7 @@ export class Explore3DScreen {
       this.liveWeather = null;
       this.weatherError = t(store.state.lang, 'live_unavailable');
       this.diorama?.setWeather(null);
+      this.diorama?.setSnowpack(null);
       this.applyVisuals();
       this.renderLiveDateBar();
       this.renderLiveWeatherCard();
@@ -1002,7 +1017,11 @@ export class Explore3DScreen {
       activeSnowM,
       effectiveMood,
     );
-    this.diorama.setSnowline(activeSnowEnabled, activeSnowM, isLiveActive);
+    this.diorama.setSnowline(activeSnowEnabled, activeSnowM, activeSnowEnabled);
+    this.diorama.setSnowpack(
+      isLiveActive ? this.liveWeather!.snowDepthCm : null,
+      isLiveActive ? this.liveWeather!.gridElevM : undefined,
+    );
     this.diorama.updateRunColors(s.colorBy, activeSnowEnabled, activeSnowM);
     this.diorama.setWeather(isLiveActive ? this.liveWeather : null);
     this.diorama.liftsLines.visible = s.showLifts;
@@ -1016,17 +1035,28 @@ export class Explore3DScreen {
         light ? 0x0284c7 : 0x38bdf8,
       );
     }
-
-    // In Live View, the diorama renders its own `localSnowPlane`; hide external manual plane
-    if (this.snowPlane) {
-      this.snowPlane.visible = !isLiveActive && activeSnowEnabled;
-      this.snowPlane.scale.set(this.diorama.widthWorld + 24, 1, this.diorama.depthWorld + 24);
-      this.snowPlane.position.set(0, activeSnowM * WORLD_SCALE * s.exag, 0);
-      const mat = this.snowPlane.material as THREE.MeshBasicMaterial;
-      mat.color.setHex(light ? 0x0284c7 : 0x38bdf8);
-      mat.opacity = light ? 0.2 : 0.16;
-    }
     if (this.selectedRun) this.highlightRun3D(this.selectedRun);
+  }
+
+  private renderVisualKey(): void {
+    const el = this.root.querySelector<HTMLElement>('#exp-visual-key');
+    if (!el) return;
+    const s = store.state;
+    const active = Boolean(this.pack && (s.liveWeatherEnabled || s.snowlineEnabled));
+    if (!active) {
+      el.classList.add('hidden');
+      el.innerHTML = '';
+      return;
+    }
+    el.classList.remove('hidden');
+    el.innerHTML = `
+      <span class="vk-item"><i class="vk-cyan-line"></i><span>${t(s.lang, 'vkey_cyan_isoline')}</span> = <strong>${t(s.lang, 'vkey_lpn_precip')}</strong></span>
+      ${
+        s.liveWeatherEnabled
+          ? `<span class="vk-sep" aria-hidden="true">·</span><span class="vk-item">🏔 <span>${t(s.lang, 'vkey_ground_surface')}</span> = <strong>${t(s.lang, 'vkey_real_snowpack')}</strong></span>`
+          : ''
+      }
+    `;
   }
 
   private pickRunAtClientXY(clientX: number, clientY: number): void {
@@ -1360,6 +1390,15 @@ export class Explore3DScreen {
     });
 
     hud.querySelector('#exp-buildings')?.addEventListener('click', () => {
+      if (
+        store.state.showBuildings &&
+        !this.buildingsLoading &&
+        this.buildingsFailedSlug === this.currentSlug
+      ) {
+        this.buildingsFailedSlug = null;
+        void this.loadBuildingsForCurrentPack();
+        return;
+      }
       store.update({ showBuildings: !store.state.showBuildings });
     });
 
@@ -1413,7 +1452,7 @@ export class Explore3DScreen {
       : t(s.lang, 'snowline_label');
     snowBtn.textContent = s.liveWeatherEnabled
       ? `❄ ${this.liveWeather ? fmtElevM(this.liveWeather.rainSnowLineM, s.units, s.lang) : 'Live'}`
-      : `❄ ${s.snowlineEnabled ? fmtElevM(s.snowlineM, s.units, s.lang) : fr ? 'Neige' : 'Snowline'}`;
+      : `❄ ${s.snowlineEnabled ? fmtElevM(s.snowlineM, s.units, s.lang) : fr ? 'LPN' : 'Snowline'}`;
 
     const snowInput = hud.querySelector<HTMLInputElement>('#exp-snow-val')!;
     snowInput.classList.toggle('hidden', s.liveWeatherEnabled || !s.snowlineEnabled);
@@ -1449,14 +1488,21 @@ export class Explore3DScreen {
           : `mood:${this.getEffectiveMood()}`;
 
     const bldBtn = hud.querySelector<HTMLButtonElement>('#exp-buildings')!;
+    const bldFailed =
+      s.showBuildings && !this.buildingsLoading && this.buildingsFailedSlug === this.currentSlug;
     bldBtn.classList.toggle('active', s.showBuildings);
+    bldBtn.classList.toggle('is-retry', bldFailed);
     const bldCountStr =
       s.showBuildings && !this.buildingsLoading && this.buildingsCount > 0
         ? `<span class="pill-count tabular">${fmtNumber(this.buildingsCount, s.lang)}</span>`
         : '';
-    bldBtn.innerHTML = `${this.buildingsLoading ? '<span class="spinner-xs"></span>' : '🏢'} <span>${t(s.lang, 'buildings_toggle')}</span>${bldCountStr}`;
-    bldBtn.title =
-      s.showBuildings && this.buildingsCount > 0
+    const bldRetryStr = bldFailed
+      ? `<span class="pill-retry" title="${t(s.lang, 'buildings_retry')}">↻</span>`
+      : '';
+    bldBtn.innerHTML = `${this.buildingsLoading ? '<span class="spinner-xs"></span>' : '🏢'} <span>${t(s.lang, 'buildings_toggle')}</span>${bldCountStr}${bldRetryStr}`;
+    bldBtn.title = bldFailed
+      ? `${t(s.lang, 'buildings_error')} — ${t(s.lang, 'buildings_retry')}`
+      : s.showBuildings && this.buildingsCount > 0
         ? `${fmtNumber(this.buildingsCount, s.lang)} ${t(s.lang, 'buildings_count_tooltip')} · ${OVERPASS_ATTRIBUTION}`
         : t(s.lang, 'bld_attribution');
 
@@ -1716,6 +1762,7 @@ export class Explore3DScreen {
   private renderPinViews(): void {
     const slot = this.root.querySelector<HTMLElement>('#exp-pin-card-slot');
     const banner = this.root.querySelector<HTMLElement>('#exp-pin-banner');
+    const host = this.root.querySelector<HTMLElement>('#exp-canvas-host');
     if (!slot || !banner) return;
 
     const s = store.state;
@@ -1727,8 +1774,10 @@ export class Explore3DScreen {
       slot.innerHTML = '';
       banner.classList.add('hidden');
       banner.innerHTML = '';
+      host?.classList.remove('has-pin');
       return;
     }
+    host?.classList.add('has-pin');
 
     const nr = rep.nearestRun;
     const nl = rep.nearestLift;
@@ -1889,6 +1938,18 @@ export class Explore3DScreen {
 
     const fresh24Str = formatFreshSnow(wx.freshSnow24hCm, s.units, s.lang);
     const fresh72Str = formatFreshSnow(wx.freshSnow72hCm, s.units, s.lang);
+    const sp = classifySnowpack(wx.snowDepthCm);
+
+    const depthPrimaryHtml =
+      sp.tier === 'bare'
+        ? `<span class="snowpack-bare-badge">${t(s.lang, 'snowpack_bare_ground')} (${fmtSnowCm(0, s.units, s.lang)})</span>`
+        : sp.tier === 'unknown'
+          ? `<strong class="wx-snowpack-depth muted">—</strong>`
+          : `<strong class="wx-snowpack-depth tabular">${fmtSnowCm(wx.snowDepthCm, s.units, s.lang)}</strong>`;
+
+    const levelPillHtml = sp.labelKey
+      ? `<span class="snowpack-level-pill is-${sp.tier}">${t(s.lang, sp.labelKey)}</span>`
+      : '';
 
     slot.innerHTML = `
       <div class="live-wx-card ${wx.mode === 'historical' ? 'is-hist' : ''}">
@@ -1905,29 +1966,56 @@ export class Explore3DScreen {
             <span>${t(s.lang, 'live_temp_p50')} (${fmtElevM(wx.p50ElevM, s.units, s.lang)})</span>
             <strong>${fmtTempC(wx.tempP50C, s.units, s.lang)}</strong>
           </div>
-          <div class="live-wx-cell" title="0°C: ${fmtElevM(wx.freezingLevelM, s.units, s.lang)} (${wx.freezingLevelSource})">
-            <span>${t(s.lang, 'live_rainsnow_full')}</span>
-            <strong>❄ ${fmtElevM(wx.rainSnowLineM, s.units, s.lang)}${surv ? ` · ${fmtPct(surv.survivingSurfacePct, s.lang, 0)}` : ''}</strong>
-          </div>
           <div class="live-wx-cell">
             <span>${t(s.lang, 'live_wind')}</span>
             <strong>💨 ${fmtWindKmh(wx.windSpeedKmh, s.units, s.lang)}</strong>
           </div>
-          <div class="live-wx-cell">
+          <div class="live-wx-cell is-full-row">
             <span>${t(s.lang, 'live_precip')}</span>
             <strong>${precipStr}</strong>
           </div>
         </div>
 
-        <div class="live-wx-snowpack tabular">
-          <div class="live-wx-snowpack-item" title="${t(s.lang, 'live_snow_depth')} @ ${t(s.lang, 'live_at_grid')} ${fmtElevM(wx.gridElevM, s.units, s.lang)}">
-            <span>🏔 ${t(s.lang, 'live_snow_depth')}:</span>
-            <strong>${fmtSnowCm(wx.snowDepthCm, s.units, s.lang)}</strong>
-            <small class="muted">(${fmtElevM(wx.gridElevM, s.units, s.lang)})</small>
+        <div class="wx-subblock wx-lpn-block" title="0°C: ${fmtElevM(wx.freezingLevelM, s.units, s.lang)} (${wx.freezingLevelSource})">
+          <div class="wx-subblock-head">
+            <span class="wx-subblock-title">🌧/❄ ${t(s.lang, 'lpn_block_title')}</span>
           </div>
-          <div class="live-wx-snowpack-item">
-            <span class="live-wx-fresh-pill" title="${t(s.lang, 'live_fresh_snow')} 24h">${fresh24Str} / 24h</span>
-            <span class="live-wx-fresh-pill" title="${t(s.lang, 'live_fresh_snow')} 72h">${fresh72Str} / 72h</span>
+          <div class="wx-lpn-metric tabular">
+            <strong class="wx-lpn-alt">❄ ${fmtElevM(wx.rainSnowLineM, s.units, s.lang)}</strong>
+            ${
+              surv
+                ? `<span class="wx-lpn-surv">${fmtPct(surv.survivingSurfacePct, s.lang, 0)} ${t(s.lang, 'lpn_above_surface')}</span>`
+                : ''
+            }
+          </div>
+          <div class="wx-subblock-hint">${t(s.lang, 'lpn_micro_caption_explore')}</div>
+        </div>
+
+        <div class="wx-subblock wx-snowpack-block">
+          <div class="wx-subblock-head">
+            <span class="wx-subblock-title">🏔 ${t(s.lang, 'snowpack_block_title')}</span>
+            ${levelPillHtml}
+          </div>
+          <div class="wx-snowpack-val">
+            ${depthPrimaryHtml}
+            <span class="wx-grid-elev tabular">${t(s.lang, 'live_at_grid')} ${fmtElevM(wx.gridElevM, s.units, s.lang)}</span>
+          </div>
+          <div class="snowpack-bar-wrap">
+            <div class="snowpack-bar-track">
+              <span class="snowpack-bar-fill is-${sp.tier}" style="width:${sp.pct.toFixed(1)}%"></span>
+            </div>
+            <div class="snowpack-bar-axis tabular">
+              <span>0</span>
+              ${s.units === 'dual' ? '' : `<span>${fmtSnowCm(100, s.units, s.lang)}</span>`}
+              <span>${fmtSnowCm(200, s.units, s.lang)}</span>
+            </div>
+          </div>
+          <div class="wx-snowpack-fresh tabular">
+            <span>${t(s.lang, 'live_fresh_snow')}</span>
+            <span class="wx-snowpack-fresh-pills">
+              <span class="live-wx-fresh-pill" title="${t(s.lang, 'live_fresh_snow')} 24h">${fresh24Str} / 24h</span>
+              <span class="live-wx-fresh-pill" title="${t(s.lang, 'live_fresh_snow')} 72h">${fresh72Str} / 72h</span>
+            </span>
           </div>
         </div>
 
@@ -2020,10 +2108,16 @@ export class Explore3DScreen {
           <div class="kpi-card"><span>${fr ? 'Pente P90 / Max' : 'Slope P90 / Max'}</span><strong>${fmtSlopeDeg(m.slopes.weighted_p90_slope_deg, s.lang)}</strong><small>Max ${fmtElevM(50, s.units, s.lang)}: ${fmtSlopeDeg(m.slopes.max_50m_slope_deg, s.lang)}</small></div>
         </div>
         ${
-          slSurv && activeSnowM !== null
-            ? `<div class="snow-live-card" style="margin-top:10px">
-                <strong>❄ ${fr ? 'Au-dessus de' : 'Above'} ${fmtElevM(activeSnowM, s.units, s.lang)}${fr ? ' :' : ':'}</strong>
-                <span class="tabular">${fmtPct(slSurv.survivingSurfacePct, s.lang, 0)} surface (${fmtAreaHa(slSurv.survivingSurfaceHa, s.units, s.lang)})</span>
+          !s.liveWeatherEnabled && slSurv && activeSnowM !== null
+            ? `<div class="wx-subblock wx-lpn-block" style="margin-top:10px">
+                <div class="wx-subblock-head">
+                  <span class="wx-subblock-title">🌧/❄ ${t(s.lang, 'lpn_block_title')}</span>
+                </div>
+                <div class="wx-lpn-metric tabular">
+                  <strong class="wx-lpn-alt">❄ ${fmtElevM(activeSnowM, s.units, s.lang)}</strong>
+                  <span class="wx-lpn-surv">${fmtPct(slSurv.survivingSurfacePct, s.lang, 0)} (${fmtAreaHa(slSurv.survivingSurfaceHa, s.units, s.lang)})</span>
+                </div>
+                <div class="wx-subblock-hint">${t(s.lang, 'lpn_micro_caption_explore')}</div>
               </div>`
             : ''
         }
@@ -2251,6 +2345,34 @@ export class Explore3DScreen {
     this.controls?.dispose();
     this.renderer?.dispose();
   }
+}
+
+type SnowpackTier = 'bare' | 'thin' | 'good' | 'deep' | 'unknown';
+
+function classifySnowpack(snowDepthCm: number | null): {
+  tier: SnowpackTier;
+  pct: number;
+  labelKey:
+    | 'snowpack_level_bare'
+    | 'snowpack_level_thin'
+    | 'snowpack_level_good'
+    | 'snowpack_level_deep'
+    | null;
+} {
+  if (snowDepthCm === null || !Number.isFinite(snowDepthCm)) {
+    return { tier: 'unknown', pct: 0, labelKey: null };
+  }
+  if (snowDepthCm <= 0.5) {
+    return { tier: 'bare', pct: 0, labelKey: 'snowpack_level_bare' };
+  }
+  const pct = Math.max(4, Math.min(100, (snowDepthCm / 200) * 100));
+  if (snowDepthCm < 30) {
+    return { tier: 'thin', pct, labelKey: 'snowpack_level_thin' };
+  }
+  if (snowDepthCm < 90) {
+    return { tier: 'good', pct, labelKey: 'snowpack_level_good' };
+  }
+  return { tier: 'deep', pct, labelKey: 'snowpack_level_deep' };
 }
 
 function escapeHtml(s: string): string {

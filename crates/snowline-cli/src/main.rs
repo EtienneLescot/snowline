@@ -2,13 +2,16 @@
 
 mod serve;
 
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use chrono::Utc;
-use clap::{Parser, Subcommand};
+use clap::{ArgAction, Parser, Subcommand};
 use schemars::schema_for;
 use snowline_core::standards::scoring::{ScoringConfig, ScoringPreset, rank_catalog};
 use snowline_core::{CatalogEntry, DomainProfile};
@@ -23,6 +26,8 @@ use snowline_ingest::wikidata::{WIKIDATA_ATTRIBUTION, WikidataClient};
 use snowline_ingest::{IngestState, SourceConnector};
 use snowline_normalize::db::{SnowlineDb, SourceStatusRow};
 use snowline_normalize::pipeline::{NormalizeOptions, normalize_openskidata_gpkg};
+use tokio::sync::Semaphore;
+use tokio::task::JoinSet;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -71,12 +76,33 @@ enum Commands {
         #[arg(long)]
         out: Option<PathBuf>,
     },
-    /// Export `Domain3DPack v1` bundles for selected domain slugs or names.
+    /// Export `Domain3DPack v1` bundles for selected domain slugs/names or global batch filters.
     #[command(name = "export-3d")]
     Export3d {
         /// Comma-separated slugs or names (e.g., `les-trois-vallees-fr,zermatt-breuil-cervinia-ch`).
         #[arg(long)]
-        domains: String,
+        domains: Option<String>,
+        /// Export all single-block 3D eligible domains (`is_single_block_3d_eligible = true`).
+        #[arg(long, default_value_t = false)]
+        all: bool,
+        /// Export single-block 3D eligible domains with at least `<N>` downhill runs (e.g., `50`).
+        #[arg(long)]
+        min_runs: Option<u32>,
+        /// Maximum concurrent domain exports / AWS Terrarium DEM fetches.
+        #[arg(long, default_value_t = 12)]
+        concurrency: usize,
+        /// Skip slugs whose `manifest.json` already exists with a valid non-zero `origin_lat` (override with `--force`).
+        #[arg(
+            long,
+            default_value_t = true,
+            num_args = 0..=1,
+            default_missing_value = "true",
+            action = ArgAction::Set
+        )]
+        skip_existing: bool,
+        /// Force re-export even if a valid `manifest.json` already exists (overrides `--skip-existing`).
+        #[arg(long, default_value_t = false)]
+        force: bool,
         #[arg(long)]
         out: Option<PathBuf>,
     },
@@ -158,6 +184,37 @@ fn parse_preset(s: &str) -> Result<ScoringPreset> {
         "family_cruiser" | "family" => Ok(ScoringPreset::FamilyCruiser),
         _ => anyhow::bail!("Unknown preset '{s}'"),
     }
+}
+
+/// Checks whether `packs/<slug>` already contains a complete v1.2+ `Domain3DPack`
+/// (`manifest.json`, `heightmap.bin`, `vectors.json`) with a valid non-zero `origin_lat`.
+fn has_valid_existing_pack(packs_root: &Path, slug: &str) -> bool {
+    let pack_dir = packs_root.join(slug);
+    let manifest_path = pack_dir.join("manifest.json");
+    if !manifest_path.is_file()
+        || !pack_dir.join("heightmap.bin").is_file()
+        || !pack_dir.join("vectors.json").is_file()
+    {
+        return false;
+    }
+    let Ok(bytes) = fs::read(&manifest_path) else {
+        return false;
+    };
+    let Ok(manifest) = serde_json::from_slice::<Domain3DPackManifest>(&bytes) else {
+        return false;
+    };
+    manifest.origin_lat.is_finite()
+        && manifest.origin_lon.is_finite()
+        && manifest.origin_lat.abs() > 1e-6
+}
+
+fn count_existing_packs(packs_root: &Path) -> u64 {
+    let Ok(rd) = fs::read_dir(packs_root) else {
+        return 0;
+    };
+    rd.filter_map(|e| e.ok())
+        .filter(|e| e.path().join("manifest.json").is_file())
+        .count() as u64
 }
 
 #[tokio::main]
@@ -358,55 +415,195 @@ async fn main() -> Result<()> {
             );
         }
 
-        Commands::Export3d { domains, out } => {
-            let db = SnowlineDb::open(&db_file)?;
-            let dem = TerrariumDemClient::new(cache_dir.join("dem").join("terrarium"))?;
-            let packs_root = out.unwrap_or_else(|| viewer_dir.join("packs"));
-            let queries: Vec<&str> = domains
-                .split(',')
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .collect();
+        Commands::Export3d {
+            domains,
+            all,
+            min_runs,
+            concurrency,
+            skip_existing,
+            force,
+            out,
+        } => {
+            if domains.is_none() && !all && min_runs.is_none() {
+                anyhow::bail!(
+                    "Specify at least one selector: `--domains <slug,...>`, `--all`, or `--min-runs <N>`"
+                );
+            }
 
-            let mut exported = 0u64;
-            for q in queries {
-                let t0 = Instant::now();
-                let Some(profile) = db.get_domain_profile(q)? else {
-                    eprintln!("WARN: domain '{q}' not found");
+            let db = SnowlineDb::open(&db_file)?;
+            let dem = Arc::new(TerrariumDemClient::new(
+                cache_dir.join("dem").join("terrarium"),
+            )?);
+            let packs_root = out.unwrap_or_else(|| viewer_dir.join("packs"));
+            fs::create_dir_all(&packs_root)?;
+
+            // Resolve unique ordered list of target slugs.
+            let mut target_slugs: Vec<String> = Vec::new();
+            let mut seen_slugs: HashSet<String> = HashSet::new();
+
+            if let Some(ref domain_list) = domains {
+                for q in domain_list
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    let Some(profile) = db.get_domain_profile(q)? else {
+                        eprintln!("WARN: domain '{q}' not found");
+                        continue;
+                    };
+                    if seen_slugs.insert(profile.domain.slug.clone()) {
+                        target_slugs.push(profile.domain.slug);
+                    }
+                }
+            }
+
+            if all || min_runs.is_some() {
+                let threshold = min_runs.unwrap_or(0);
+                for entry in db.list_catalog_entries()? {
+                    if !entry.is_single_block_3d_eligible {
+                        continue;
+                    }
+                    if entry.downhill_run_count < threshold {
+                        continue;
+                    }
+                    if seen_slugs.insert(entry.slug.clone()) {
+                        target_slugs.push(entry.slug);
+                    }
+                }
+            }
+
+            let effective_skip = skip_existing && !force;
+            let mut skipped = 0usize;
+            let mut to_export: Vec<String> = Vec::with_capacity(target_slugs.len());
+            for slug in target_slugs {
+                if effective_skip && has_valid_existing_pack(&packs_root, &slug) {
+                    skipped += 1;
+                } else {
+                    to_export.push(slug);
+                }
+            }
+
+            let total_to_export = to_export.len();
+            let max_conc = concurrency.max(1);
+            println!(
+                "Export-3D plan: {} to export, {} skipped (existing valid packs), concurrency={}",
+                total_to_export, skipped, max_conc
+            );
+
+            let batch_t0 = Instant::now();
+            let sem = Arc::new(Semaphore::new(max_conc));
+            let completed_counter = Arc::new(AtomicUsize::new(0));
+            let mut join_set: JoinSet<Result<String, (String, String)>> = JoinSet::new();
+
+            for slug in to_export {
+                let permit = sem
+                    .clone()
+                    .acquire_owned()
+                    .await
+                    .context("export-3d semaphore closed unexpectedly")?;
+
+                let Some(profile) = db.get_domain_profile(&slug)? else {
+                    eprintln!("WARN: domain '{slug}' disappeared from DB, skipping");
+                    drop(permit);
                     continue;
                 };
                 let (runs, lifts) = db.get_domain_runs_and_lifts(&profile.domain.id)?;
-                let (pack_dir, manifest) = build_domain_3d_pack(
-                    &profile.domain,
-                    &profile.metrics,
-                    &runs,
-                    &lifts,
-                    &dem,
-                    &packs_root,
-                )
-                .await?;
-                exported += 1;
-                println!(
-                    "3D Pack [{exported}] {} ({:.1}x{:.1} km, z={}) -> {} in {:.2}s (median DEM delta {:.1} m)",
-                    manifest.slug,
-                    manifest.bounds_m.width_x_m / 1000.0,
-                    manifest.bounds_m.depth_z_m / 1000.0,
-                    manifest.heightmap.dem_source,
-                    pack_dir.display(),
-                    t0.elapsed().as_secs_f64(),
-                    manifest.dem_reconciliation_median_delta_m,
-                );
+
+                let dem_ref = Arc::clone(&dem);
+                let root_ref = packs_root.clone();
+                let counter_ref = Arc::clone(&completed_counter);
+
+                join_set.spawn(async move {
+                    let _permit = permit;
+                    let t0 = Instant::now();
+                    let domain_slug = profile.domain.slug.clone();
+
+                    // Retry transiently (e.g. concurrent shared Terrarium DEM tile write on Windows or brief S3 hiccup).
+                    let mut last_err = String::new();
+                    for attempt in 1..=4u32 {
+                        match build_domain_3d_pack(
+                            &profile.domain,
+                            &profile.metrics,
+                            &runs,
+                            &lifts,
+                            &dem_ref,
+                            &root_ref,
+                        )
+                        .await
+                        {
+                            Ok((pack_dir, manifest)) => {
+                                let done = counter_ref.fetch_add(1, Ordering::Relaxed) + 1;
+                                println!(
+                                    "3D Pack [{done}/{total_to_export}] {} ({:.1}x{:.1} km, {}) -> {} in {:.2}s (median DEM delta {:.1} m)",
+                                    manifest.slug,
+                                    manifest.bounds_m.width_x_m / 1000.0,
+                                    manifest.bounds_m.depth_z_m / 1000.0,
+                                    manifest.heightmap.dem_source,
+                                    pack_dir.display(),
+                                    t0.elapsed().as_secs_f64(),
+                                    manifest.dem_reconciliation_median_delta_m,
+                                );
+                                return Ok(manifest.slug);
+                            }
+                            Err(err) => {
+                                last_err = err.to_string();
+                                if attempt < 4 {
+                                    let backoff_ms = 200 * u64::from(attempt) * u64::from(attempt);
+                                    tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
+                                }
+                            }
+                        }
+                    }
+
+                    let done = counter_ref.fetch_add(1, Ordering::Relaxed) + 1;
+                    eprintln!(
+                        "ERROR [{done}/{total_to_export}] failed to export '{domain_slug}': {last_err}"
+                    );
+                    Err((domain_slug, last_err))
+                });
             }
+
+            let mut exported = 0u64;
+            let mut failed = 0u64;
+            while let Some(res) = join_set.join_next().await {
+                match res {
+                    Ok(Ok(_slug)) => exported += 1,
+                    Ok(Err(_)) => failed += 1,
+                    Err(join_err) => {
+                        failed += 1;
+                        eprintln!("ERROR: export-3d worker task panicked: {join_err}");
+                    }
+                }
+            }
+
+            let total_packs_on_disk = count_existing_packs(&packs_root);
+            println!(
+                "Export-3D complete in {:.2}s: exported={}, skipped={}, failed={}, total_packs_on_disk={}",
+                batch_t0.elapsed().as_secs_f64(),
+                exported,
+                skipped,
+                failed,
+                total_packs_on_disk,
+            );
 
             db.upsert_source_status(&SourceStatusRow {
                 source_id: "aws-terrarium-dem".to_string(),
                 snapshot_id: Utc::now().format("%Y-%m-%d").to_string(),
                 fetched_at: Utc::now(),
-                item_count: exported,
+                item_count: total_packs_on_disk,
                 license: "AWS Open Data (various open DEM licenses)".to_string(),
                 attribution: TERRARIUM_ATTRIBUTION.to_string(),
-                metadata: serde_json::json!({ "exported_packs": exported }),
+                metadata: serde_json::json!({
+                    "exported_packs": total_packs_on_disk,
+                    "newly_exported": exported,
+                    "skipped_existing": skipped,
+                    "failed": failed
+                }),
             })?;
+
+            if failed > 0 {
+                anyhow::bail!("export-3d completed with {failed} failed domain(s)");
+            }
         }
 
         Commands::Compare { domains, format } => {

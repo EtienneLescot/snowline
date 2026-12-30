@@ -1,8 +1,9 @@
-// Sculpted 1:1 Metric 3D Diorama Builder (`REQ-3D-03`, `REQ-3D-05`, `REQ-3D-06`, SDD v1.2).
+// Sculpted 1:1 Metric 3D Diorama Builder (`REQ-3D-03`, `REQ-3D-05`, `REQ-3D-06`, SDD v1.2/v1.3).
 // Strict global constant: 1 Three.js unit = 100 real meters (`WORLD_SCALE = 0.01`).
 // Invariant: terrain, skirts, runs, lifts, DAG chain, 3D buildings, weather particles,
-// geocoded pin beacon, and per-diorama live snowline plane ALL live inside `contentGroup`
-// so they rotate cleanly with `recommended_bearing_deg` and scale accurately with `exag` & `align`.
+// geocoded pin beacon, and non-occluding perimeter snowline rim (`localSnowRim`) ALL live
+// inside `contentGroup` so they rotate cleanly with `recommended_bearing_deg` and scale
+// accurately with `exag` & `align`.
 
 import * as THREE from 'three';
 import type { PisteColorMode, TerrainRenderMode } from '../state';
@@ -40,7 +41,8 @@ export interface BuiltDiorama {
   runsLines: THREE.LineSegments;
   liftsLines: THREE.LineSegments;
   dagLine: THREE.Line | null;
-  localSnowPlane: THREE.Mesh;
+  /** Non-occluding dashed cyan perimeter elevation frame along outer diorama rim (`REQ-LIVE-06`). */
+  localSnowRim: THREE.LineLoop;
   widthWorld: number;
   depthWorld: number;
   updateVerticalExaggeration: (exag: number, floorYWorld: number) => void;
@@ -54,7 +56,13 @@ export interface BuiltDiorama {
   ) => void;
   setHypsometryHighlight: (minM: number | null, maxM: number | null) => void;
   setMood: (mood: AtmosphereMood, lightTheme: boolean) => void;
-  setSnowline: (enabled: boolean, snowlineM: number, showLocalPlane?: boolean) => void;
+  setSnowline: (enabled: boolean, snowlineM: number, showPerimeterRim?: boolean) => void;
+  /**
+   * Drives the 3D terrain Real Ground Snowpack shader layer (`REQ-LIVE-06`), strictly
+   * independent of the cyan precipitation Rain-Snow Line (`setSnowline`).
+   * Pass `null` to restore standard stylized winter rendering.
+   */
+  setSnowpack: (snowDepthCm: number | null, gridElevM?: number) => void;
   setBuildings: (footprints: BuildingFootprint3D[] | null) => void;
   getBuildingCount: () => number;
   setWeather: (snapshot: LiveWeatherSnapshot | null) => void;
@@ -267,7 +275,7 @@ export function buildDiorama(
   let currentLightTheme = opts.lightTheme;
   let currentSnowlineEnabled = opts.snowlineEnabled;
   let currentSnowlineM = opts.snowlineM;
-  let showLocalSnowPlane = false;
+  let showLocalSnowRim = true;
 
   const root = new THREE.Group();
   root.name = `diorama:${manifest.slug}`;
@@ -426,20 +434,33 @@ export function buildDiorama(
     contentGroup.add(dagLine);
   }
 
-  // 7. Per-Diorama Local Snowline Cutting Plane (for independent rain-snow lines in `Vue Live`)
-  const localSnowGeo = new THREE.PlaneGeometry(widthWorld + 4, depthWorld + 4);
-  localSnowGeo.rotateX(-Math.PI / 2);
-  const localSnowMat = new THREE.MeshBasicMaterial({
+  // 7. Non-occluding Per-Diorama Rain-Snow Line Perimeter Elevation Frame (`REQ-LIVE-06`)
+  // Dashed cyan wireframe ONLY along the outer rectangular rim of the plinth (ZERO interior fill!).
+  // Closing point repeated so `computeLineDistances()` produces uniform dash spacing on all 4 edges.
+  const snowRimPad = 0.25;
+  const snowRimHalfW = widthWorld * 0.5 + snowRimPad;
+  const snowRimHalfD = depthWorld * 0.5 + snowRimPad;
+  const snowRimPts = [
+    new THREE.Vector3(-snowRimHalfW, 0, -snowRimHalfD),
+    new THREE.Vector3(snowRimHalfW, 0, -snowRimHalfD),
+    new THREE.Vector3(snowRimHalfW, 0, snowRimHalfD),
+    new THREE.Vector3(-snowRimHalfW, 0, snowRimHalfD),
+    new THREE.Vector3(-snowRimHalfW, 0, -snowRimHalfD),
+  ];
+  const localSnowRimGeo = new THREE.BufferGeometry().setFromPoints(snowRimPts);
+  const localSnowRimMat = new THREE.LineDashedMaterial({
     color: currentLightTheme ? 0x0284c7 : 0x38bdf8,
+    dashSize: 2.2,
+    gapSize: 1.4,
     transparent: true,
-    opacity: currentLightTheme ? 0.2 : 0.16,
-    side: THREE.DoubleSide,
-    depthWrite: false,
+    opacity: 0.9,
   });
-  const localSnowPlane = new THREE.Mesh(localSnowGeo, localSnowMat);
-  localSnowPlane.position.y = currentSnowlineM * WORLD_SCALE * currentExag;
-  localSnowPlane.visible = false;
-  contentGroup.add(localSnowPlane);
+  const localSnowRim = new THREE.LineLoop(localSnowRimGeo, localSnowRimMat);
+  localSnowRim.name = 'localSnowRim';
+  localSnowRim.computeLineDistances();
+  localSnowRim.position.y = currentSnowlineM * WORLD_SCALE * currentExag;
+  localSnowRim.visible = currentSnowlineEnabled && showLocalSnowRim;
+  contentGroup.add(localSnowRim);
 
   // 8. SDD v1.2 Modules mounted inside `contentGroup` (strictly rotating & scaling with terrain!)
   let buildingsLayer: BuildingsLayer | null = null;
@@ -478,7 +499,8 @@ export function buildDiorama(
       }
 
       if (currentSnowlineEnabled && runElevsM[v] < currentSnowlineM) {
-        const dim = brightSurface ? 0.42 : 0.35;
+        // Gentle dimming keeps lower pistes 100% legible while indicating below-LPN zone (`REQ-LIVE-06`)
+        const dim = brightSurface ? 0.62 : 0.58;
         r *= dim;
         g *= dim;
         b *= dim;
@@ -489,12 +511,12 @@ export function buildDiorama(
   };
   refreshRunColors();
 
-  const syncLocalSnowPlaneVisual = () => {
-    localSnowPlane.visible = currentSnowlineEnabled && showLocalSnowPlane;
-    localSnowPlane.position.y = currentSnowlineM * WORLD_SCALE * currentExag;
+  const syncLocalSnowRimVisual = () => {
+    localSnowRim.visible = currentSnowlineEnabled && showLocalSnowRim;
+    localSnowRim.position.y = currentSnowlineM * WORLD_SCALE * currentExag;
     const bright = isBrightTerrainSurface(currentMood, currentLightTheme, currentTerrainMode);
-    localSnowMat.color.setHex(bright ? 0x0284c7 : 0x38bdf8);
-    localSnowMat.opacity = bright ? 0.2 : 0.16;
+    localSnowRimMat.color.setHex(bright ? 0x0284c7 : 0x38bdf8);
+    localSnowRimMat.opacity = bright ? 0.92 : 0.88;
   };
 
   const updateRunColors = (
@@ -554,8 +576,8 @@ export function buildDiorama(
     for (let i = 0; i < rimPos.count; i++) rimPos.setY(i, floorYWorld);
     rimPos.needsUpdate = true;
 
-    // Synchronize all v1.2 layers cleanly with `exag`
-    localSnowPlane.position.y = currentSnowlineM * WORLD_SCALE * exag;
+    // Synchronize all v1.2/v1.3 layers cleanly with `exag`
+    localSnowRim.position.y = currentSnowlineM * WORLD_SCALE * exag;
     buildingsLayer?.updateExag(exag);
     weatherParticles.updateExag(exag);
     pinBeacon.updateExag(exag);
@@ -569,21 +591,51 @@ export function buildDiorama(
     liftsMat.color.setHex(liftHexForMood(mood, lightTheme));
     liftsMat.opacity = mood === 'night_ski' ? 0.52 : mood === 'bluebird_snow' ? 0.72 : 0.65;
     buildingsLayer?.updateMood(mood, lightTheme);
-    syncLocalSnowPlaneVisual();
+    syncLocalSnowRimVisual();
     refreshRunColors();
   };
 
-  const setSnowline = (enabled: boolean, snowlineM: number, showLocalPlane?: boolean) => {
+  const setSnowline = (enabled: boolean, snowlineM: number, showPerimeterRim = true) => {
     currentSnowlineEnabled = enabled;
     currentSnowlineM = snowlineM;
-    if (showLocalPlane !== undefined) {
-      showLocalSnowPlane = showLocalPlane;
-    }
+    showLocalSnowRim = showPerimeterRim;
     terrainMat.uniforms.uSnowlineEnabled.value = enabled ? 1 : 0;
     terrainMat.uniforms.uSnowlineM.value = snowlineM;
     buildingsLayer?.updateSnowline(enabled, snowlineM);
-    syncLocalSnowPlaneVisual();
+    syncLocalSnowRimVisual();
     refreshRunColors();
+  };
+
+  const setSnowpack = (snowDepthCm: number | null, gridElevM?: number) => {
+    if (snowDepthCm === null || !Number.isFinite(snowDepthCm)) {
+      terrainMat.uniforms.uSnowpackActive.value = 0.0;
+      terrainMat.uniforms.uSnowpackCover.value = 1.0;
+      terrainMat.uniforms.uSnowpackBaseM.value = 0.0;
+      return;
+    }
+
+    const depthCm = Math.max(0, snowDepthCm);
+    const cover = Math.max(0, Math.min(1, depthCm / 60));
+
+    const fallbackElevM =
+      typeof manifest.metrics?.elevation_p50_m === 'number' &&
+      Number.isFinite(manifest.metrics.elevation_p50_m) &&
+      manifest.metrics.elevation_p50_m > 0
+        ? manifest.metrics.elevation_p50_m
+        : (manifest.bounds_m.skiable_min_y_m + manifest.bounds_m.skiable_max_y_m) * 0.5;
+    const refElevM =
+      typeof gridElevM === 'number' && Number.isFinite(gridElevM) ? gridElevM : fallbackElevM;
+
+    // Alpine snowpack depth gradient (~12.5 cm per 100 m -> ~8 m per cm below model grid elevation).
+    // At 0 cm, place base well above summit and set cover = 0.0 so entire terrain shows bare ground.
+    const baseM =
+      depthCm <= 0
+        ? manifest.bounds_m.terrain_max_y_m + 500
+        : Math.max(0, refElevM - Math.min(depthCm, 200) * 8.0);
+
+    terrainMat.uniforms.uSnowpackActive.value = 1.0;
+    terrainMat.uniforms.uSnowpackCover.value = cover;
+    terrainMat.uniforms.uSnowpackBaseM.value = baseM;
   };
 
   const updateTerrainStyle = (
@@ -610,7 +662,7 @@ export function buildDiorama(
     liftsMat.color.setHex(liftHexForMood(currentMood, lightTheme));
     buildingsLayer?.updateMood(currentMood, lightTheme);
     buildingsLayer?.updateSnowline(snowlineEnabled, snowlineM);
-    syncLocalSnowPlaneVisual();
+    syncLocalSnowRimVisual();
     refreshRunColors();
   };
 
@@ -666,8 +718,8 @@ export function buildDiorama(
     runsMat.dispose();
     liftsGeo.dispose();
     liftsMat.dispose();
-    localSnowGeo.dispose();
-    localSnowMat.dispose();
+    localSnowRimGeo.dispose();
+    localSnowRimMat.dispose();
     if (dagLine) {
       dagLine.geometry.dispose();
       (dagLine.material as THREE.Material).dispose();
@@ -693,7 +745,7 @@ export function buildDiorama(
     runsLines,
     liftsLines,
     dagLine,
-    localSnowPlane,
+    localSnowRim,
     widthWorld,
     depthWorld,
     updateVerticalExaggeration,
@@ -702,6 +754,7 @@ export function buildDiorama(
     setHypsometryHighlight,
     setMood,
     setSnowline,
+    setSnowpack,
     setBuildings,
     getBuildingCount,
     setWeather,

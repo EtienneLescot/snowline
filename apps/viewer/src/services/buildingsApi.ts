@@ -1,7 +1,14 @@
-// On-demand OpenStreetMap 3D Building Footprint Client (`REQ-BLD-01..03`).
-// Fetches `way["building"]` via Overpass (`overpass-api.de` + `overpass.kumi.systems` fallback),
-// simplifies footprints with Ramer-Douglas-Peucker, infers alpine heights & roof styles,
-// prioritizes up to `2,500` buildings nearest ski runs/lifts, and caches in memory + localStorage (7d TTL).
+// On-demand OpenStreetMap 3D Building Footprint Client (`REQ-BLD-01..05`, SDD v1.3).
+// 1. Static/R2 pre-baked `buildings.json` fast-path (`/packs/{slug}/buildings.json` or
+//    `/api/packs/{slug}/buildings.json` in `local_server` mode) BEFORE touching Overpass.
+// 2. Upgraded Overpass fallback on 404:
+//    - Clustered village bboxes (`<= 6` tight `1.2 km × 1.2 km` boxes around lift terminals
+//      & run bottom endpoints, `< 10 km²` total instead of 800 km² domain bboxes).
+//    - Sequential concurrency (`MAX_CONCURRENT_OVERPASS = 1`) with polite `400 ms` spacing.
+//    - 3 Overpass mirrors (`overpass-api.de`, `overpass.kumi.systems`, `maps.mail.ru`)
+//      with progressive backoff retry on HTTP `429` / `504`.
+// 3. Simplifies footprints with Ramer-Douglas-Peucker, infers alpine heights & roof styles,
+//    prioritizes up to `2,500` buildings nearest ski runs/lifts, and caches in memory + localStorage (7d TTL).
 
 import { EnuProjector, hasValidGeoOrigin, type GeoBbox } from '../geo/enu';
 import type {
@@ -13,17 +20,42 @@ import type {
 
 export const OVERPASS_PRIMARY_URL = 'https://overpass-api.de/api/interpreter';
 export const OVERPASS_FALLBACK_URL = 'https://overpass.kumi.systems/api/interpreter';
+export const OVERPASS_THIRD_URL = 'https://maps.mail.ru/osm/tools/overpass/api/interpreter';
+export const OVERPASS_MIRRORS = [
+  OVERPASS_PRIMARY_URL,
+  OVERPASS_FALLBACK_URL,
+  OVERPASS_THIRD_URL,
+] as const;
+
 export const OVERPASS_ATTRIBUTION = '© OpenStreetMap contributors (ODbL)';
 export const MAX_BUILDINGS_PER_DOMAIN = 2500;
 export const BUILDINGS_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+export const MAX_CONCURRENT_OVERPASS = 1;
+export const OVERPASS_MIN_SPACING_MS = 400;
+export const MAX_VILLAGE_CLUSTERS = 6;
+export const VILLAGE_CLUSTER_RADIUS_M = 1100;
+export const VILLAGE_CLUSTER_BOX_M = 1200;
 
-const OVERPASS_TIMEOUT_MS = 15_000;
-const MAX_CONCURRENT_OVERPASS = 2;
-const STORAGE_PREFIX = 'snowline:bld:v1:';
+const OVERPASS_TIMEOUT_MS = 22_000;
+const DEFAULT_RETRY_BASE_DELAY_MS = 600;
+const STORAGE_PREFIX_V1 = 'snowline:bld:v1:';
+const STORAGE_PREFIX = 'snowline:bld:v2:';
 const MAX_LOCAL_STORAGE_BYTES = 512 * 1024;
 const MIN_FOOTPRINT_AREA_SQM = 18.0;
 const DEFAULT_RDP_EPSILON_M = 1.2;
 const MAX_POLYGON_VERTICES = 24;
+
+export type BuildingsHealthMode = 'local_server' | 'static';
+export type BuildingsSource = 'pack' | 'overpass';
+
+export interface FetchBuildingsOptions {
+  /** Selects `/api/packs/{slug}/buildings.json` (`local_server`) vs `/packs/{slug}/buildings.json` (`static`, default). */
+  healthMode?: BuildingsHealthMode;
+  /** Polite inter-request delay in ms between sequential Overpass requests (default `400`). */
+  overpassSpacingMs?: number;
+  /** Base backoff delay in ms when retrying / failing over after HTTP `429` or `504` (default `600`). */
+  retryBaseDelayMs?: number;
+}
 
 export interface OverpassGeomNode {
   lat: number;
@@ -42,6 +74,7 @@ export interface FetchBuildingsResult {
   totalMatched: number;
   truncated: boolean;
   fromCache: boolean;
+  source: BuildingsSource;
   attribution: string;
 }
 
@@ -50,15 +83,61 @@ interface CachedBuildingsRecord {
   expiresAt: number;
   totalMatched: number;
   truncated: boolean;
+  source?: BuildingsSource;
   buildings: BuildingFootprint3D[];
+}
+
+class OverpassHttpError extends Error {
+  readonly status: number;
+  readonly retryAfterMs?: number;
+
+  constructor(status: number, retryAfterMs?: number) {
+    super(`Overpass HTTP ${status}`);
+    this.name = 'OverpassHttpError';
+    this.status = status;
+    this.retryAfterMs = retryAfterMs;
+  }
 }
 
 const memoryCache = new Map<string, CachedBuildingsRecord>();
 const inFlightMap = new Map<string, Promise<FetchBuildingsResult>>();
 
-// Concurrency semaphore (`<= 2` simultaneous Overpass requests)
+// Strict sequential Overpass queue (`MAX_CONCURRENT_OVERPASS = 1`) + polite spacing (`400 ms`)
 let activeOverpassCount = 0;
+let lastOverpassFinishMs = 0;
 const pendingQueue: Array<() => void> = [];
+
+function makeAbortError(): Error {
+  if (typeof DOMException !== 'undefined') {
+    return new DOMException('The operation was aborted.', 'AbortError');
+  }
+  const err = new Error('The operation was aborted.');
+  err.name = 'AbortError';
+  return err;
+}
+
+function isAbortError(err: unknown): boolean {
+  return err instanceof Error && err.name === 'AbortError';
+}
+
+function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0) {
+    if (signal?.aborted) return Promise.reject(makeAbortError());
+    return Promise.resolve();
+  }
+  if (signal?.aborted) return Promise.reject(makeAbortError());
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(makeAbortError());
+    };
+    const timer = setTimeout(() => {
+      if (signal) signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    if (signal) signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
 
 function acquireOverpassSlot(signal?: AbortSignal): Promise<void> {
   if (signal?.aborted) {
@@ -90,19 +169,6 @@ function releaseOverpassSlot(): void {
   if (next) next();
 }
 
-function makeAbortError(): Error {
-  if (typeof DOMException !== 'undefined') {
-    return new DOMException('The operation was aborted.', 'AbortError');
-  }
-  const err = new Error('The operation was aborted.');
-  err.name = 'AbortError';
-  return err;
-}
-
-function isAbortError(err: unknown): boolean {
-  return err instanceof Error && err.name === 'AbortError';
-}
-
 /** Deterministic FNV-1a hash in `[0, 1)` from an OSM element identifier. */
 export function hashBuildingId(id: string): number {
   let h = 0x811c9dc5;
@@ -114,7 +180,7 @@ export function hashBuildingId(id: string): number {
 }
 
 /**
- * Computes the active skiable + village WGS84 bounding box (`REQ-BLD-01`):
+ * Computes the legacy full skiable + village WGS84 bounding box (`REQ-BLD-01`):
  * envelopes all runs & lifts, expands by `+500 m` (or `+350 m` if area > `180 km²`),
  * and clamps inside the terrain block with a `15 m` inset.
  */
@@ -186,6 +252,184 @@ export function computeActiveBuildingBboxGeo(
     north: ne.lat,
     east: ne.lon,
   };
+}
+
+interface VillageAnchor {
+  x: number;
+  z: number;
+  weight: number;
+}
+
+interface VillageCluster {
+  cx: number;
+  cz: number;
+  sumWX: number;
+  sumWZ: number;
+  totalW: number;
+}
+
+/**
+ * Computes compact clustered village WGS84 bounding boxes (`REQ-BLD-05`):
+ * 1. Extracts lift start/end terminals (with slight priority on lower base terminals)
+ *    and run bottom endpoints.
+ * 2. Spatially clusters anchor points at `~1.1 km` grid/radius resolution.
+ * 3. Keeps the top `<= 6` densest village clusters.
+ * 4. Expands each cluster to a tight `1.2 km × 1.2 km` bbox clamped inside the terrain block
+ *    (at most `6 × 1.44 = 8.64 km² < 10 km²`, vs up to `800 km²` for a full mega-domain bbox).
+ */
+export function computeVillageClusterBboxesGeo(
+  originLat: number,
+  originLon: number,
+  widthXM: number,
+  depthZM: number,
+  vectors: Domain3DVectors,
+  maxClusters = MAX_VILLAGE_CLUSTERS,
+): GeoBbox[] {
+  const halfW = Math.max(50, widthXM * 0.5 - 15);
+  const halfD = Math.max(50, depthZM * 0.5 - 15);
+  const anchors: VillageAnchor[] = [];
+
+  const pushIfValid = (x: number, z: number, weight: number) => {
+    if (!Number.isFinite(x) || !Number.isFinite(z)) return;
+    if (Math.abs(x) > halfW + 250 || Math.abs(z) > halfD + 250) return;
+    anchors.push({
+      x: Math.max(-halfW, Math.min(halfW, x)),
+      z: Math.max(-halfD, Math.min(halfD, z)),
+      weight,
+    });
+  };
+
+  // Extract lift start & end terminals (lower base terminal weighted 1.5, upper 1.0)
+  for (const lift of vectors.lifts) {
+    const pts = lift.points;
+    if (pts.length < 6) continue;
+    const last = pts.length - 3;
+    const x0 = pts[0];
+    const y0 = pts[1];
+    const z0 = pts[2];
+    const x1 = pts[last];
+    const y1 = pts[last + 1];
+    const z1 = pts[last + 2];
+    if (y0 < y1) {
+      pushIfValid(x0, z0, 1.5);
+      pushIfValid(x1, z1, 1.0);
+    } else if (y1 < y0) {
+      pushIfValid(x0, z0, 1.0);
+      pushIfValid(x1, z1, 1.5);
+    } else {
+      pushIfValid(x0, z0, 1.25);
+      pushIfValid(x1, z1, 1.25);
+    }
+  }
+
+  // Extract run bottom endpoints (pick lower-elevation end; fallback to last vertex)
+  for (const run of vectors.runs) {
+    const pts = run.points;
+    if (pts.length < 6) continue;
+    const last = pts.length - 3;
+    const yStart = pts[1];
+    const yEnd = pts[last + 1];
+    if (yStart < yEnd) {
+      pushIfValid(pts[0], pts[2], 1.0);
+    } else {
+      pushIfValid(pts[last], pts[last + 2], 1.0);
+    }
+  }
+
+  if (anchors.length === 0) {
+    anchors.push({ x: 0, z: 0, weight: 1.0 });
+  }
+
+  // 1. Grid bucket anchors at `1.1 km` resolution
+  const cellMap = new Map<string, VillageCluster>();
+  for (const a of anchors) {
+    const gx = Math.floor(a.x / VILLAGE_CLUSTER_RADIUS_M);
+    const gz = Math.floor(a.z / VILLAGE_CLUSTER_RADIUS_M);
+    const key = `${gx},${gz}`;
+    const existing = cellMap.get(key);
+    if (existing) {
+      existing.sumWX += a.x * a.weight;
+      existing.sumWZ += a.z * a.weight;
+      existing.totalW += a.weight;
+      existing.cx = existing.sumWX / existing.totalW;
+      existing.cz = existing.sumWZ / existing.totalW;
+    } else {
+      cellMap.set(key, {
+        cx: a.x,
+        cz: a.z,
+        sumWX: a.x * a.weight,
+        sumWZ: a.z * a.weight,
+        totalW: a.weight,
+      });
+    }
+  }
+
+  const cells = Array.from(cellMap.values());
+  cells.sort((a, b) => b.totalW - a.totalW || a.cx - b.cx || a.cz - b.cz);
+
+  // 2. Merge adjacent grid cells whose centroids fall within `1.1 km` radius of a denser village
+  const radiusSq = VILLAGE_CLUSTER_RADIUS_M * VILLAGE_CLUSTER_RADIUS_M;
+  const mergedClusters: VillageCluster[] = [];
+  for (const cell of cells) {
+    let target: VillageCluster | null = null;
+    let bestDistSq = radiusSq;
+    for (const cl of mergedClusters) {
+      const dx = cell.cx - cl.cx;
+      const dz = cell.cz - cl.cz;
+      const dSq = dx * dx + dz * dz;
+      if (dSq <= bestDistSq) {
+        bestDistSq = dSq;
+        target = cl;
+      }
+    }
+    if (target) {
+      target.sumWX += cell.sumWX;
+      target.sumWZ += cell.sumWZ;
+      target.totalW += cell.totalW;
+      target.cx = target.sumWX / target.totalW;
+      target.cz = target.sumWZ / target.totalW;
+    } else {
+      mergedClusters.push({ ...cell });
+    }
+  }
+
+  mergedClusters.sort((a, b) => b.totalW - a.totalW || a.cx - b.cx || a.cz - b.cz);
+  const kept = mergedClusters.slice(0, Math.max(1, Math.min(MAX_VILLAGE_CLUSTERS, maxClusters)));
+
+  // 3. Expand each cluster to a tight `1.2 km × 1.2 km` bbox clamped strictly inside terrain bounds
+  const proj = new EnuProjector(originLon, originLat);
+  const halfBox = VILLAGE_CLUSTER_BOX_M * 0.5; // 600 m
+  const effHalfW = Math.min(halfBox, halfW);
+  const effHalfD = Math.min(halfBox, halfD);
+
+  return kept.map((cl) => {
+    const cx = Math.max(-halfW + effHalfW, Math.min(halfW - effHalfW, cl.cx));
+    const cz = Math.max(-halfD + effHalfD, Math.min(halfD - effHalfD, cl.cz));
+    const x0 = cx - effHalfW;
+    const x1 = cx + effHalfW;
+    const z0 = cz - effHalfD;
+    const z1 = cz + effHalfD;
+    // South is +Z (z1), North is -Z (z0)
+    const sw = proj.fromEnu(x0, z1);
+    const ne = proj.fromEnu(x1, z0);
+    return {
+      south: sw.lat,
+      west: sw.lon,
+      north: ne.lat,
+      east: ne.lon,
+    };
+  });
+}
+
+/** Builds a compact Overpass union query over clustered village bboxes (`REQ-BLD-05`). */
+export function buildOverpassBuildingsQuery(bboxes: GeoBbox[]): string {
+  const clauses = bboxes
+    .map(
+      (b) =>
+        `way["building"](${b.south.toFixed(5)},${b.west.toFixed(5)},${b.north.toFixed(5)},${b.east.toFixed(5)});`,
+    )
+    .join('');
+  return `[out:json][timeout:20][maxsize:12582912];(${clauses});out tags geom;`;
 }
 
 function pointToSegmentDistSq(
@@ -494,8 +738,8 @@ function minDistSqToAnchors(x: number, z: number, anchors: Float32Array): number
 
 /**
  * Parses raw Overpass `way["building"]` elements into clean, simplified, CCW-oriented
- * `BuildingFootprint3D[]` in local metric Three.js ENU coordinates, capped at `2,500` buildings
- * prioritized by proximity to ski runs and lifts (`REQ-BLD-02..03`).
+ * `BuildingFootprint3D[]` in local metric Three.js ENU coordinates, deduplicated by OSM ID
+ * and capped at `2,500` buildings prioritized by proximity to ski runs and lifts (`REQ-BLD-02..03`).
  */
 export function parseOverpassBuildings(
   elements: OverpassWayElement[],
@@ -509,11 +753,15 @@ export function parseOverpassBuildings(
   const proj = new EnuProjector(originLon, originLat);
   const maxX = Math.max(0, widthXM * 0.5 - 10);
   const maxZ = Math.max(0, depthZM * 0.5 - 10);
+  const seenIds = new Set<string>();
   const parsed: BuildingFootprint3D[] = [];
 
   for (const el of elements) {
     const geom = el.geometry;
     if (!geom || geom.length < 4) continue;
+
+    const id = `way/${el.id}`;
+    if (seenIds.has(id)) continue;
 
     const tags = el.tags ?? {};
     if (tags.building === 'no') continue;
@@ -567,7 +815,6 @@ export function parseOverpassBuildings(
 
     const heightM = inferBuildingHeightM(tags);
     const roofStyle = classifyRoofStyle(tags, simplified, areaSqM, heightM);
-    const id = `way/${el.id}`;
     const buildingType = (tags.tourism || tags.building || 'yes').trim().toLowerCase();
 
     // Round to 0.01 m for compact caching & deterministic output
@@ -576,6 +823,7 @@ export function parseOverpassBuildings(
       Math.round(z * 100) / 100,
     ]);
 
+    seenIds.add(id);
     parsed.push({
       id,
       polygon: roundedPoly,
@@ -612,6 +860,103 @@ export function parseOverpassBuildings(
   };
 }
 
+function isJsonContentType(res: Response): boolean {
+  const ct = (res.headers.get('content-type') ?? '').toLowerCase();
+  return ct.includes('application/json') || ct.includes('+json');
+}
+
+function normalizePackBuilding(raw: unknown): BuildingFootprint3D | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.id !== 'string' || !Array.isArray(obj.polygon) || obj.polygon.length < 3) {
+    return null;
+  }
+  const polygon: [number, number][] = [];
+  for (const pt of obj.polygon) {
+    if (
+      !Array.isArray(pt) ||
+      pt.length < 2 ||
+      typeof pt[0] !== 'number' ||
+      typeof pt[1] !== 'number' ||
+      !Number.isFinite(pt[0]) ||
+      !Number.isFinite(pt[1])
+    ) {
+      return null;
+    }
+    polygon.push([pt[0], pt[1]]);
+  }
+  if (
+    typeof obj.centroidXM !== 'number' ||
+    !Number.isFinite(obj.centroidXM) ||
+    typeof obj.centroidZM !== 'number' ||
+    !Number.isFinite(obj.centroidZM) ||
+    typeof obj.heightM !== 'number' ||
+    !Number.isFinite(obj.heightM)
+  ) {
+    return null;
+  }
+  const roofStyle: BuildingRoofStyle = obj.roofStyle === 'flat' ? 'flat' : 'pitched';
+  const buildingType = typeof obj.buildingType === 'string' ? obj.buildingType : 'yes';
+  const areaSqM =
+    typeof obj.areaSqM === 'number' && Number.isFinite(obj.areaSqM) ? obj.areaSqM : 0;
+  const hash =
+    typeof obj.hash === 'number' && Number.isFinite(obj.hash)
+      ? obj.hash
+      : hashBuildingId(obj.id);
+  return {
+    id: obj.id,
+    polygon,
+    centroidXM: obj.centroidXM,
+    centroidZM: obj.centroidZM,
+    heightM: obj.heightM,
+    roofStyle,
+    buildingType,
+    areaSqM,
+    hash,
+  };
+}
+
+async function tryFetchPrebakedPackBuildings(
+  slug: string,
+  healthMode: BuildingsHealthMode,
+  signal?: AbortSignal,
+): Promise<{ buildings: BuildingFootprint3D[]; totalMatched: number; truncated: boolean } | null> {
+  if (signal?.aborted) throw makeAbortError();
+  const encodedSlug = encodeURIComponent(slug);
+  const url =
+    healthMode === 'local_server'
+      ? `/api/packs/${encodedSlug}/buildings.json`
+      : `/packs/${encodedSlug}/buildings.json`;
+
+  try {
+    const res = await fetch(url, { method: 'GET', signal });
+    if (!res.ok || !isJsonContentType(res)) {
+      return null;
+    }
+    const raw = (await res.json()) as unknown;
+    if (!Array.isArray(raw)) {
+      return null;
+    }
+    const validated: BuildingFootprint3D[] = [];
+    for (const item of raw) {
+      const normalized = normalizePackBuilding(item);
+      if (normalized) validated.push(normalized);
+    }
+    if (raw.length > 0 && validated.length === 0) {
+      return null;
+    }
+    const truncated = validated.length > MAX_BUILDINGS_PER_DOMAIN;
+    return {
+      buildings: truncated ? validated.slice(0, MAX_BUILDINGS_PER_DOMAIN) : validated,
+      totalMatched: validated.length,
+      truncated,
+    };
+  } catch (err) {
+    if (signal?.aborted || isAbortError(err)) throw makeAbortError();
+    return null;
+  }
+}
+
 function readLocalStorageCache(key: string): CachedBuildingsRecord | null {
   if (typeof localStorage === 'undefined') return null;
   try {
@@ -639,7 +984,7 @@ function evictOldestBuildingCacheEntry(): boolean {
   try {
     for (let i = 0; i < localStorage.length; i++) {
       const k = localStorage.key(i);
-      if (!k || !k.startsWith(STORAGE_PREFIX)) continue;
+      if (!k || (!k.startsWith(STORAGE_PREFIX) && !k.startsWith(STORAGE_PREFIX_V1))) continue;
       try {
         const raw = localStorage.getItem(k);
         const rec = raw ? (JSON.parse(raw) as Partial<CachedBuildingsRecord>) : null;
@@ -713,7 +1058,13 @@ async function fetchOverpassEndpoint(
       signal: ctrl.signal,
     });
     if (!res.ok) {
-      throw new Error(`Overpass HTTP ${res.status}`);
+      const retryHeader = res.headers.get('retry-after');
+      const retrySec = retryHeader ? parseFloat(retryHeader) : NaN;
+      const retryAfterMs =
+        Number.isFinite(retrySec) && retrySec > 0
+          ? Math.min(4000, Math.round(retrySec * 1000))
+          : undefined;
+      throw new OverpassHttpError(res.status, retryAfterMs);
     }
     return (await res.json()) as { elements?: OverpassWayElement[] };
   } catch (err) {
@@ -725,13 +1076,91 @@ async function fetchOverpassEndpoint(
   }
 }
 
+function isRetryableOverpassError(err: unknown): err is OverpassHttpError {
+  return err instanceof OverpassHttpError && (err.status === 429 || err.status === 504);
+}
+
+async function fetchOverpassWithMirrorsAndBackoff(
+  query: string,
+  signal: AbortSignal | undefined,
+  overpassSpacingMs: number,
+  retryBaseDelayMs: number,
+): Promise<{ elements?: OverpassWayElement[] }> {
+  await acquireOverpassSlot(signal);
+  try {
+    // Enforce polite spacing between sequential Overpass calls (`400 ms` default)
+    if (lastOverpassFinishMs > 0 && overpassSpacingMs > 0) {
+      const elapsed = Date.now() - lastOverpassFinishMs;
+      const waitMs = overpassSpacingMs - elapsed;
+      if (waitMs > 0) {
+        await sleepAbortable(waitMs, signal);
+      }
+    }
+
+    let lastErr: unknown = null;
+    const retryableMirrorIndices: number[] = [];
+
+    // Pass 1: try all 3 mirrors with progressive backoff after 429 / 504
+    for (let i = 0; i < OVERPASS_MIRRORS.length; i++) {
+      const url = OVERPASS_MIRRORS[i];
+      try {
+        return await fetchOverpassEndpoint(url, query, signal);
+      } catch (err) {
+        if (signal?.aborted && isAbortError(err)) throw err;
+        lastErr = err;
+        if (isRetryableOverpassError(err)) {
+          retryableMirrorIndices.push(i);
+          if (i < OVERPASS_MIRRORS.length - 1) {
+            const delayMs = Math.min(
+              4000,
+              Math.max(retryBaseDelayMs * (i + 1), err.retryAfterMs ?? 0),
+            );
+            await sleepAbortable(delayMs, signal);
+          }
+        }
+      }
+    }
+
+    // Pass 2: backoff retry for mirrors that reported transient HTTP 429 / 504
+    if (retryableMirrorIndices.length > 0) {
+      await sleepAbortable(Math.min(4000, retryBaseDelayMs * 2), signal);
+      for (let k = 0; k < retryableMirrorIndices.length; k++) {
+        const url = OVERPASS_MIRRORS[retryableMirrorIndices[k]];
+        try {
+          return await fetchOverpassEndpoint(url, query, signal);
+        } catch (err) {
+          if (signal?.aborted && isAbortError(err)) throw err;
+          lastErr = err;
+          if (isRetryableOverpassError(err) && k < retryableMirrorIndices.length - 1) {
+            const delayMs = Math.min(
+              4000,
+              Math.max(retryBaseDelayMs * (k + 2), err.retryAfterMs ?? 0),
+            );
+            await sleepAbortable(delayMs, signal);
+          }
+        }
+      }
+    }
+
+    throw lastErr instanceof Error ? lastErr : new Error('All Overpass mirrors failed');
+  } finally {
+    lastOverpassFinishMs = Date.now();
+    releaseOverpassSlot();
+  }
+}
+
 /**
- * Fetches 3D village building footprints for a loaded `Domain3DPack` on demand (`REQ-BLD-01..03`).
- * Requires a v1.2 manifest with valid `origin_lat` / `origin_lon`.
+ * Fetches 3D village building footprints for a loaded `Domain3DPack` (`REQ-BLD-01..05`).
+ * 1. Checks memory + localStorage (7d TTL) cache.
+ * 2. Tries pre-baked static/R2 `buildings.json` (`/packs/{slug}/buildings.json` or
+ *    `/api/packs/{slug}/buildings.json` when `opts.healthMode === 'local_server'`).
+ * 3. Falls back on 404 to sequential clustered-village Overpass (`<= 6` tight `1.2 km × 1.2 km`
+ *    bboxes across 3 mirrors with 429/504 backoff retry).
  */
 export async function fetchDomainBuildings(
   pack: Loaded3DPack,
   signal?: AbortSignal,
+  opts?: FetchBuildingsOptions,
 ): Promise<FetchBuildingsResult> {
   const { manifest, vectors } = pack;
   if (!hasValidGeoOrigin(manifest)) {
@@ -739,9 +1168,13 @@ export async function fetchDomainBuildings(
   }
   if (signal?.aborted) throw makeAbortError();
 
+  const healthMode: BuildingsHealthMode = opts?.healthMode ?? 'static';
+  const overpassSpacingMs = opts?.overpassSpacingMs ?? OVERPASS_MIN_SPACING_MS;
+  const retryBaseDelayMs = opts?.retryBaseDelayMs ?? DEFAULT_RETRY_BASE_DELAY_MS;
+
   const originLat = manifest.origin_lat!;
   const originLon = manifest.origin_lon!;
-  const bbox = computeActiveBuildingBboxGeo(
+  const clusterBboxes = computeVillageClusterBboxesGeo(
     originLat,
     originLon,
     manifest.bounds_m.width_x_m,
@@ -749,8 +1182,10 @@ export async function fetchDomainBuildings(
     vectors,
   );
 
-  const bboxKey = `${bbox.south.toFixed(4)},${bbox.west.toFixed(4)},${bbox.north.toFixed(4)},${bbox.east.toFixed(4)}`;
-  const cacheKey = `${STORAGE_PREFIX}${manifest.slug}:${bboxKey}`;
+  const clusterKey = clusterBboxes
+    .map((b) => `${b.south.toFixed(3)},${b.west.toFixed(3)}`)
+    .join(';');
+  const cacheKey = `${STORAGE_PREFIX}${manifest.slug}:${clusterKey}`;
 
   // Tier 1: Memory cache
   const memHit = memoryCache.get(cacheKey);
@@ -760,6 +1195,7 @@ export async function fetchDomainBuildings(
       totalMatched: memHit.totalMatched,
       truncated: memHit.truncated,
       fromCache: true,
+      source: memHit.source ?? 'overpass',
       attribution: OVERPASS_ATTRIBUTION,
     };
   }
@@ -773,28 +1209,49 @@ export async function fetchDomainBuildings(
       totalMatched: lsHit.totalMatched,
       truncated: lsHit.truncated,
       fromCache: true,
+      source: lsHit.source ?? 'overpass',
       attribution: OVERPASS_ATTRIBUTION,
     };
   }
 
-  // Deduplicate in-flight requests per cacheKey
-  let shared = inFlightMap.get(cacheKey);
+  // Deduplicate in-flight requests per cacheKey + healthMode
+  const flightKey = `${cacheKey}|${healthMode}`;
+  let shared = inFlightMap.get(flightKey);
   if (!shared) {
-    const query =
-      `[out:json][timeout:18][maxsize:12582912];` +
-      `way["building"](${bbox.south.toFixed(5)},${bbox.west.toFixed(5)},${bbox.north.toFixed(5)},${bbox.east.toFixed(5)});` +
-      `out tags geom;`;
-
     shared = (async (): Promise<FetchBuildingsResult> => {
-      await acquireOverpassSlot(signal);
       try {
-        let data: { elements?: OverpassWayElement[] };
-        try {
-          data = await fetchOverpassEndpoint(OVERPASS_PRIMARY_URL, query, signal);
-        } catch (primaryErr) {
-          if (isAbortError(primaryErr) && signal?.aborted) throw primaryErr;
-          data = await fetchOverpassEndpoint(OVERPASS_FALLBACK_URL, query, signal);
+        // Fast-path (`REQ-BLD-05`): pre-baked static/R2 or local-server `buildings.json`
+        const prebaked = await tryFetchPrebakedPackBuildings(manifest.slug, healthMode, signal);
+        if (prebaked !== null) {
+          const now = Date.now();
+          const record: CachedBuildingsRecord = {
+            savedAt: now,
+            expiresAt: now + BUILDINGS_CACHE_TTL_MS,
+            totalMatched: prebaked.totalMatched,
+            truncated: prebaked.truncated,
+            source: 'pack',
+            buildings: prebaked.buildings,
+          };
+          memoryCache.set(cacheKey, record);
+          writeLocalStorageCache(cacheKey, record);
+          return {
+            buildings: prebaked.buildings,
+            totalMatched: prebaked.totalMatched,
+            truncated: prebaked.truncated,
+            fromCache: false,
+            source: 'pack',
+            attribution: OVERPASS_ATTRIBUTION,
+          };
         }
+
+        // Fallback (`REQ-BLD-05`): compact clustered-village Overpass union query across 3 mirrors
+        const query = buildOverpassBuildingsQuery(clusterBboxes);
+        const data = await fetchOverpassWithMirrorsAndBackoff(
+          query,
+          signal,
+          overpassSpacingMs,
+          retryBaseDelayMs,
+        );
 
         const elements = Array.isArray(data.elements) ? data.elements : [];
         const { buildings, totalMatched, truncated } = parseOverpassBuildings(
@@ -812,6 +1269,7 @@ export async function fetchDomainBuildings(
           expiresAt: now + BUILDINGS_CACHE_TTL_MS,
           totalMatched,
           truncated,
+          source: 'overpass',
           buildings,
         };
         memoryCache.set(cacheKey, record);
@@ -822,15 +1280,15 @@ export async function fetchDomainBuildings(
           totalMatched,
           truncated,
           fromCache: false,
+          source: 'overpass',
           attribution: OVERPASS_ATTRIBUTION,
         };
       } finally {
-        releaseOverpassSlot();
-        inFlightMap.delete(cacheKey);
+        inFlightMap.delete(flightKey);
       }
     })();
 
-    inFlightMap.set(cacheKey, shared);
+    inFlightMap.set(flightKey, shared);
   }
 
   if (!signal) return shared;
@@ -854,16 +1312,19 @@ export async function fetchDomainBuildings(
   });
 }
 
-/** Clears both memory and localStorage building caches (useful for tests or manual refresh). */
+/** Clears memory cache, localStorage building cache, and resets Overpass spacing timer (useful for tests or manual refresh). */
 export function clearBuildingsCache(): void {
   memoryCache.clear();
   inFlightMap.clear();
+  lastOverpassFinishMs = 0;
   if (typeof localStorage !== 'undefined') {
     try {
       const toRemove: string[] = [];
       for (let i = 0; i < localStorage.length; i++) {
         const k = localStorage.key(i);
-        if (k && k.startsWith(STORAGE_PREFIX)) toRemove.push(k);
+        if (k && (k.startsWith(STORAGE_PREFIX) || k.startsWith(STORAGE_PREFIX_V1))) {
+          toRemove.push(k);
+        }
       }
       for (const k of toRemove) localStorage.removeItem(k);
     } catch {

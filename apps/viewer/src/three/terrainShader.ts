@@ -1,12 +1,14 @@
-// Custom GLSL Alpine Cartography & Atmospheric Terrain Shader (`REQ-3D-05`, `REQ-MOOD-01..03`).
+// Custom GLSL Alpine Cartography & Atmospheric Terrain Shader (`REQ-3D-05`, `REQ-MOOD-01..03`, `REQ-LIVE-06`).
 // Pure 100% GPU procedural GLSL (zero external textures):
 // - Metric-invariant 3-octave FBM micro-snow grain, alpine specular & ridge rim lighting
 // - Exag-invariant true-slope granite/slate cliffs & scree (> 36°-40°)
-// - Stylized evergreen forest belt below timberline/snowline
+// - Stylized evergreen forest belt below timberline
+// - Decoupled Real Ground Snowpack (`uSnowpackActive`, `uSnowpackCover`, `uSnowpackBaseM`) driven by live `snowDepthCm`
+//   (0 cm -> bare alpine meadows/rock; 15 cm -> light patchy snow; 60+ cm -> deep snowpack blanket)
+// - Non-occluding, razor-sharp fwidth()-antialiased cyan (#38bdf8) Rain-Snow Line (LPN) terrain contour isoline
 // - 5 atmosphere moods (`carto_alpine`, `bluebird_snow`, `alpenglow`, `storm_powder`, `night_ski`)
 //   coexisting cleanly with analytical `aspect` and `hypsometry` modes
-// - Anti-aliased fwidth() 100 m & 500 m contour lines, live Snowline isotherm cut,
-//   200 m hypsometry band highlight, and cohesive exponential fog.
+// - Anti-aliased fwidth() 100 m & 500 m contour lines, 200 m hypsometry highlight, and cohesive exponential fog.
 
 import * as THREE from 'three';
 import type { AtmosphereMood } from '../types';
@@ -154,8 +156,11 @@ const FRAGMENT_SHADER = /* glsl */ `
   uniform int uMood;             // 0 = carto, 1 = bluebird, 2 = alpenglow, 3 = storm, 4 = night
   uniform int uLightTheme;       // 0 = dark alpine, 1 = topo paper light
   uniform float uExag;           // active vertical exaggeration [1.0..2.5]
-  uniform int uSnowlineEnabled;  // 0 or 1
+  uniform int uSnowlineEnabled;  // 0 or 1 (precipitation Rain-Snow Line / LPN)
   uniform float uSnowlineM;      // rain-snow line elevation in meters
+  uniform float uSnowpackActive; // 0.0 = stylized winter default, 1.0 = driven by real snowDepthCm
+  uniform float uSnowpackCover;  // 0.0 = bare ground .. 1.0 = deep snowpack blanket
+  uniform float uSnowpackBaseM;  // estimated ground snowpack lower altitude (m)
   uniform float uMinElevM;
   uniform float uMaxElevM;
   uniform float uBandMin;        // > -1e5 when hovering a 200 m hypsometry bar
@@ -216,6 +221,39 @@ const FRAGMENT_SHADER = /* glsl */ `
     return mix(cSnow, cGlac, clamp((e - 3100.0) / 700.0, 0.0, 1.0));
   }
 
+  // Real Ground Snowpack coverage mask in [0, 1], completely decoupled from precipitation LPN (REQ-LIVE-06).
+  float computeGroundSnowMask(
+    float elevM,
+    float macroN,
+    float midN,
+    float fineN,
+    float northness,
+    float slopeFactor
+  ) {
+    if (uSnowpackActive < 0.5) {
+      return 1.0;
+    }
+    float cover = clamp(uSnowpackCover, 0.0, 1.0);
+    if (cover <= 0.001) {
+      return 0.0;
+    }
+    float snowNoise = (macroN - 0.5) * 180.0 + (midN - 0.5) * 70.0;
+    // North-facing slopes (-Z) hold snowpack slightly lower than sun-exposed South faces (+Z)
+    float aspectBiasM = northness * 85.0 * smoothstep(0.05, 0.35, slopeFactor);
+    float elevSnow = smoothstep(
+      uSnowpackBaseM - 130.0 + snowNoise - aspectBiasM,
+      uSnowpackBaseM + 150.0 + snowNoise - aspectBiasM,
+      elevM
+    );
+    // Light snow (e.g. 15 cm -> cover ~0.25) renders as realistic patchy drifts;
+    // deep snow (>= 50-60 cm -> cover >= 0.85) forms a continuous snowpack blanket.
+    float patchNoise = clamp(macroN * 0.55 + midN * 0.35 + fineN * 0.10, 0.0, 1.0);
+    float threshold = mix(0.82, 0.08, smoothstep(0.0, 0.85, cover));
+    float patchMask = smoothstep(threshold - 0.14, threshold + 0.14, patchNoise);
+    float depthFill = mix(patchMask * (0.35 + 0.65 * cover), 1.0, smoothstep(0.55, 0.92, cover));
+    return clamp(elevSnow * depthFill, 0.0, 1.0);
+  }
+
   void main() {
     vec3 nWorld = normalize(vWorldNormal);
     vec3 nLocal = normalize(vLocalNormal);
@@ -257,13 +295,21 @@ const FRAGMENT_SHADER = /* glsl */ `
       } else if (uTerrainMode == 2) {
         baseColor = hypsometricRamp(vElevM);
       } else {
-        // Crisp Swiss Topo Cartography
+        // Crisp Swiss Topo Cartography (modulates subtly with real ground snowpack when Vue Live is ON)
         if (uLightTheme == 1) {
           vec3 valley = vec3(0.82, 0.85, 0.82);
           vec3 ridge = vec3(0.95, 0.96, 0.97);
           vec3 cliff = vec3(0.58, 0.60, 0.63);
           baseColor = mix(valley, ridge, smoothstep(0.0, 0.85, tElev));
           baseColor = mix(baseColor, cliff, smoothstep(0.26, 0.58, trueSlopeFactor) * 0.55);
+          if (uSnowpackActive > 0.5) {
+            float macroN = fbm3(vLocalPosM.xz * 0.0022);
+            float midN = fbm3(vLocalPosM.xz * 0.012);
+            float gsm = computeGroundSnowMask(vElevM, macroN, midN, 0.5, -nTrueLocal.z, trueSlopeFactor);
+            vec3 bareCarto = mix(vec3(0.68, 0.75, 0.62), vec3(0.66, 0.64, 0.59), smoothstep(0.25, 0.85, tElev));
+            vec3 snowCarto = vec3(0.97, 0.98, 1.00);
+            baseColor = mix(mix(baseColor, bareCarto, 0.52), mix(baseColor, snowCarto, 0.55), gsm);
+          }
         } else {
           vec3 valley = vec3(0.15, 0.20, 0.26);
           vec3 midSlope = vec3(0.27, 0.34, 0.42);
@@ -272,12 +318,20 @@ const FRAGMENT_SHADER = /* glsl */ `
           baseColor = mix(valley, midSlope, smoothstep(0.0, 0.55, tElev));
           baseColor = mix(baseColor, highSnow, smoothstep(0.45, 0.98, tElev));
           baseColor = mix(baseColor, rockCliff, smoothstep(0.28, 0.60, trueSlopeFactor) * 0.55);
+          if (uSnowpackActive > 0.5) {
+            float macroN = fbm3(vLocalPosM.xz * 0.0022);
+            float midN = fbm3(vLocalPosM.xz * 0.012);
+            float gsm = computeGroundSnowMask(vElevM, macroN, midN, 0.5, -nTrueLocal.z, trueSlopeFactor);
+            vec3 bareCarto = mix(vec3(0.19, 0.27, 0.19), vec3(0.32, 0.31, 0.28), smoothstep(0.25, 0.85, tElev));
+            vec3 snowCarto = vec3(0.74, 0.82, 0.90);
+            baseColor = mix(mix(baseColor, bareCarto, 0.58), mix(baseColor, snowCarto, 0.48), gsm);
+          }
         }
       }
 
       col = baseColor * shade;
     } else {
-      // Procedural Alpine Snow, Granite Cliff & Evergreen Forest Belt for the 4 Atmospheric Moods
+      // Procedural Alpine Snow, Bare Meadows, Granite Cliffs & Evergreen Forest Belt for the 4 Atmospheric Moods
       vec2 posXZ = vLocalPosM.xz;
       float fwM = length(fwidth(posXZ));
       float midFade = 1.0 - smoothstep(45.0, 220.0, fwM);
@@ -312,19 +366,37 @@ const FRAGMENT_SHADER = /* glsl */ `
       float canopyPattern = smoothstep(0.28, 0.72, midN + (fineN - 0.5) * 0.42);
       float forestMask = belowTimber * forestSlopeOk * canopyPattern * (1.0 - rockMask);
 
-      // 1. Crisp micro-grain snow albedo
+      // Real Ground Snowpack coverage mask (strictly independent from precipitation LPN!)
+      float groundSnowMask = computeGroundSnowMask(
+        vElevM,
+        macroN,
+        midN,
+        fineN,
+        -nTrueLocal.z,
+        trueSlopeFactor
+      );
+
+      // 1. Crisp micro-grain snow albedo vs bare alpine meadow / high tundra ground
       vec3 snowBright = vec3(0.93, 0.96, 0.99);
       vec3 snowGlacier = vec3(0.86, 0.93, 0.99);
       vec3 snowAlbedo = mix(snowBright, snowGlacier, smoothstep(0.68, 1.0, tElev) * 0.45);
       snowAlbedo *= 0.96 + 0.055 * (midN - 0.5) + 0.045 * (grainN - 0.5);
 
-      // 2. Stylized evergreen conifer forest belt (snow-dusted above snowline, richer pine below)
+      vec3 meadowLush = vec3(0.22, 0.34, 0.18);
+      vec3 meadowDry = vec3(0.36, 0.39, 0.24);
+      vec3 alpineTundra = vec3(0.42, 0.40, 0.34);
+      vec3 meadowCol = mix(meadowLush, meadowDry, clamp(midN * 0.7 + macroN * 0.3, 0.0, 1.0));
+      float aboveTimber = smoothstep(timberlineM - 80.0, timberlineM + 260.0, vElevM);
+      vec3 bareGroundAlbedo = mix(meadowCol, alpineTundra, aboveTimber);
+      bareGroundAlbedo *= 0.92 + 0.14 * (fineN - 0.5);
+
+      vec3 groundAlbedo = mix(bareGroundAlbedo, snowAlbedo, groundSnowMask);
+
+      // 2. Stylized evergreen conifer forest belt (snow-dusted ONLY where real ground snowpack exists)
       vec3 pineDark = vec3(0.09, 0.19, 0.14);
       vec3 pineLight = vec3(0.16, 0.30, 0.22);
       vec3 pineBase = mix(pineDark, pineLight, clamp(fineN * 0.8 + macroN * 0.3, 0.0, 1.0));
-      float snowOnPines = (uSnowlineEnabled == 1 && vElevM < uSnowlineM)
-        ? 0.08
-        : (0.36 + 0.18 * smoothstep(0.2, 0.8, macroN));
+      float snowOnPines = (0.36 + 0.18 * smoothstep(0.2, 0.8, macroN)) * groundSnowMask;
       vec3 forestAlbedo = mix(pineBase, snowAlbedo * 0.94, snowOnPines);
 
       // 3. Exposed alpine granite / slate cliff rock with geological strata
@@ -332,16 +404,16 @@ const FRAGMENT_SHADER = /* glsl */ `
       vec3 slateDark = vec3(0.25, 0.28, 0.33);
       vec3 graniteLight = vec3(0.45, 0.48, 0.53);
       vec3 rockAlbedo = mix(slateDark, graniteLight, clamp(strata * 0.55 + fineN * 0.45, 0.0, 1.0));
-      // Wind-caught snow ledges on steep faces
+      // Wind-caught snow ledges on steep faces (scaled by real ground snowpack)
       float ledgeSnow = smoothstep(0.64, 0.90, fineN) * (1.0 - smoothstep(42.0, 58.0, slopeDeg));
-      rockAlbedo = mix(rockAlbedo, snowAlbedo * 0.88, ledgeSnow * 0.32);
+      rockAlbedo = mix(rockAlbedo, snowAlbedo * 0.88, ledgeSnow * 0.32 * groundSnowMask);
 
       // Compose base alpine surface albedo
-      vec3 albedo = mix(snowAlbedo, forestAlbedo, forestMask * 0.82);
-      albedo = mix(albedo, mix(snowAlbedo, rockAlbedo, 0.52), screeMask * 0.65);
+      vec3 albedo = mix(groundAlbedo, forestAlbedo, forestMask * 0.82);
+      albedo = mix(albedo, mix(groundAlbedo, rockAlbedo, 0.52), screeMask * 0.65);
       albedo = mix(albedo, rockAlbedo, rockMask);
 
-      float snowWeight = clamp((1.0 - rockMask) * (1.0 - forestMask * 0.72), 0.0, 1.0);
+      float snowWeight = clamp(groundSnowMask * (1.0 - rockMask) * (1.0 - forestMask * 0.72), 0.0, 1.0);
 
       // Perturb world normal slightly for tactile snow drifts & rock crags
       float bumpStrength = mix(0.22, 0.65, rockMask);
@@ -435,28 +507,25 @@ const FRAGMENT_SHADER = /* glsl */ `
     col = mix(col, contourCol, c100 * c100Alpha);
     col = mix(col, contourCol, c500 * c500Alpha);
 
-    // Interactive Snowline / Live Rain-Snow Line cut
+    // Non-occluding Rain-Snow Line (LPN) terrain contour isoline (REQ-LIVE-06)
     if (uSnowlineEnabled == 1) {
+      // Very subtle surface-only tonal shift below LPN (preserves 100% visibility of pistes,
+      // buildings, and valley topography — NO washed-out haze and strictly independent of ground snowpack!)
       if (vElevM < uSnowlineM) {
-        float luma = dot(col, vec3(0.299, 0.587, 0.114));
-        vec3 dryCol;
-        if (uMood == 4) {
-          dryCol = vec3(luma * 0.42 + 0.03, luma * 0.38 + 0.03, luma * 0.44 + 0.04);
-        } else if (uMood == 2) {
-          dryCol = vec3(luma * 0.58 + 0.05, luma * 0.44 + 0.03, luma * 0.40 + 0.03);
-        } else if (uLightTheme == 1 || uMood == 1 || uMood == 3) {
-          dryCol = vec3(luma * 0.68 + 0.06, luma * 0.62 + 0.05, luma * 0.50 + 0.03);
-        } else {
-          dryCol = vec3(luma * 0.52 + 0.05, luma * 0.45 + 0.03, luma * 0.40 + 0.02);
-        }
-        col = mix(col, dryCol, 0.76);
-      } else if (uMood == 0 || uTerrainMode > 0) {
-        col = mix(col, vec3(0.86, 0.95, 1.0), 0.12);
+        vec3 lpnBelowTint = uLightTheme == 1
+          ? vec3(0.93, 0.91, 0.88)
+          : vec3(0.90, 0.89, 0.87);
+        col = mix(col, col * lpnBelowTint, 0.20);
       }
-      // Crisp glowing isotherm band right at uSnowlineM
-      float distLine = abs(vElevM - uSnowlineM) / max(fwidth(vElevM), 1.0);
-      float iso = 1.0 - smoothstep(0.0, 2.2, distLine);
-      col = mix(col, vec3(0.22, 0.82, 1.0), iso * 0.95);
+      // Razor-sharp 2-3 px fwidth-antialiased glowing cyan (#38bdf8) contour isoline hugging uSnowlineM
+      float fwElev = max(fwidth(vElevM), 0.15);
+      float distPx = abs(vElevM - uSnowlineM) / fwElev;
+      float isoEdge = 1.0 - smoothstep(1.1, 2.8, distPx);
+      float isoCore = 1.0 - smoothstep(0.45, 1.55, distPx);
+      vec3 cyanIso = vec3(0.220, 0.741, 0.973); // #38bdf8
+      vec3 cyanCore = vec3(0.72, 0.94, 1.00);   // luminous cyan-white core
+      col = mix(col, cyanIso, isoEdge * 0.92);
+      col = mix(col, cyanCore, isoCore * 0.58);
     }
 
     // Interactive 200 m Hypsometry band highlight (Explore Solo hover)
@@ -485,6 +554,9 @@ export function createAlpineTerrainMaterial(params: {
   exag?: number;
   snowlineEnabled: boolean;
   snowlineM: number;
+  snowpackActive?: boolean;
+  snowpackCover?: number;
+  snowpackBaseM?: number;
 }): THREE.ShaderMaterial {
   const mood = params.mood ?? 'carto_alpine';
   const palette = getMoodScenePalette(mood, params.lightTheme);
@@ -498,6 +570,9 @@ export function createAlpineTerrainMaterial(params: {
       uExag: { value: params.exag ?? 1.0 },
       uSnowlineEnabled: { value: params.snowlineEnabled ? 1 : 0 },
       uSnowlineM: { value: params.snowlineM },
+      uSnowpackActive: { value: params.snowpackActive ? 1.0 : 0.0 },
+      uSnowpackCover: { value: params.snowpackCover ?? 1.0 },
+      uSnowpackBaseM: { value: params.snowpackBaseM ?? 0.0 },
       uMinElevM: { value: params.minElevM },
       uMaxElevM: { value: params.maxElevM },
       uBandMin: { value: -99999.0 },

@@ -1,7 +1,7 @@
 # 04 — Format `Domain3DPack v1` & Viewer Three.js 1:1
 
-**Statut** : Validé v1.2.1  
-**Version du contrat 3D** : `domain3dpack-v1` (extension additive v1.2 `origin_lat`/`origin_lon`)  
+**Statut** : Validé v1.3  
+**Version du contrat 3D** : `domain3dpack-v1` (extensions additives v1.2 `origin_lat`/`origin_lon` & v1.3 `buildings.json` optionnel + distribution R2)  
 **Dépendances** : [00-constitution.md](00-constitution.md), [01-data-model-and-standards.md](01-data-model-and-standards.md), [06-functional-screens-and-ux.md](06-functional-screens-and-ux.md), [07-buildings-geocoding-moods-and-live-weather.md](07-buildings-geocoding-moods-and-live-weather.md)
 
 ---
@@ -9,18 +9,20 @@
 ## 1. Séparation stricte Data / Rendu & Mode Hybride (`REQ-3D-01`)
 
 Le viewer `apps/viewer/` (Vite + TypeScript + Three.js) est un **client découplé** qui consomme uniquement les contrats `catalog.json`, `presets.json` et `Domain3DPack v1`. Il fonctionne de manière identique dans deux modes transparents :
-1. **Mode Statique autonome** (déploiement web / dossier statique) : charge les packs pré-exportés dans `packs/<slug>/`.
+1. **Mode Statique / Edge Cloudflare Workers + R2** (déploiement web public) : charge `catalog.json`, `presets.json`, `sources.json` depuis les Static Assets et les packs pré-exportés `packs/<slug>/` depuis le bucket Cloudflare R2 **`snowline-packs`** via le Worker (`REQ-R2-01`).
 2. **Mode Local `snowline serve`** : détecté automatiquement via `GET /api/health` ; lorsqu'un utilisateur ouvre en 3D n'importe lequel des ~6 900 domaines mondiaux non encore mis en cache, le serveur Rust génère son `Domain3DPack v1` **à la volée en `< 2 s`** et le renvoie au viewer.
 
 ```text
 data/exports/viewer/
 ├── catalog.json                     # Index mondial compact (tous les domaines alpins comparables + métriques clés)
 ├── presets.json                     # Profils de pondération synchronisés avec snowline-core
+├── sources.json                     # État de fraîcheur et licences des connecteurs Tier 1
 └── packs/
     └── <domain_slug>/
         ├── manifest.json            # Métadonnées ENU, bornes métriques, stats complètes, attributions
         ├── heightmap.bin            # Grille d'élévation Uint16 quantifiée (little-endian, optionnellement gzip)
-        └── vectors.json             # Pistes & remontées en coordonnées métriques locales (x_m, y_m, z_m)
+        ├── vectors.json             # Pistes & remontées en coordonnées métriques locales (x_m, y_m, z_m)
+        └── buildings.json           # [Optionnel v1.3] Empreintes 3D pré-calculées des villages (BuildingFootprint3D[])
 ```
 
 > **Pourquoi ce format ?** Aucune dépendance à un serveur de tuiles externe ni à un backend obligatoire lors de la consultation : un pack complet d'un méga-domaine comme Les 3 Vallées pèse **< 600 Ko** compressé (grille `257×257` `Uint16` = 132 Ko brut, ~55 Ko gzip + pistes/remontées simplifiées), permettant un chargement quasi instantané de 4 domaines simultanés à 60 FPS.
@@ -85,6 +87,12 @@ La précision verticale sur un massif de 3 000 m d'amplitude est de **4,6 cm** (
 - **Remontées (`lifts[]`)** : `id`, `name`, `lift_type`, `detachable`, `capacity_pph`, `vertical_rise_m`, `length_3d_m`, `points: [x0, y0, z0, ...]`.
 - **Chemin DAG du plus long dénivelé continu (`longest_vertical_chain`)** : tableau ordonné d'IDs de pistes + séquence de points ENU permettant une surbrillance animée instantanée en 3D !
 
+### 2.5. `buildings.json` (Asset optionnel pré-calculé, v1.3)
+Pour supprimer la latence et les erreurs de quota Overpass API sur les stations phares et les déploiements publics, un `Domain3DPack v1` peut embarquer un 4ᵉ fichier optionnel `packs/<slug>/buildings.json` (`Content-Type: application/json`) :
+- **Format** : tableau JSON de `BuildingFootprint3D[]` (jusqu'à `2 500` empreintes simplifiées et orientées CCW en coordonnées métriques ENU locales `(xM, zM)`, hauteur inférée `heightM`, style de toit `roofStyle: "pitched" | "flat"`, `buildingType`, `areaSqM`, `hash`), strictement conforme à `REQ-BLD-02..03` et `REQ-BLD-05` ([07-buildings-geocoding-moods-and-live-weather.md](07-buildings-geocoding-moods-and-live-weather.md)).
+- **Statut optionnel & absence propre** : l'absence de `buildings.json` ne rend jamais un pack invalide ; le Worker Cloudflare et `snowline serve` (`GET /packs/<slug>/buildings.json` et `GET /api/packs/<slug>/buildings.json`) renvoient proprement **`404 Not Found`** en JSON (sans jamais déclencher de reconstruction DEM côté serveur ni de fallback HTML SPA), permettant au viewer de basculer de façon transparente sur la requête Overpass par clusters villages.
+- **Pré-génération hors ligne** : script dédié `apps/viewer/scripts/bake-buildings.mjs` interrogeant Overpass par clusters serrés (`<= 6` zones de `1,2 km × 1,2 km` autour des gares de remontées et bas de pistes) avec repli multi-miroirs.
+
 ---
 
 ## 3. Garantie d'Échelle Commune 1:1 (`REQ-3D-03`)
@@ -138,3 +146,29 @@ Résumé des 5 écrans :
   - Courbes de niveau et ligne de neige calculées **en shader fragment** (anti-aliasing `fwidth`), zéro surcoût géométrique ;
   - Libération propre (`dispose()`) de toutes les géométries, textures et matériaux lors du changement de domaines comparés (zéro fuite mémoire WebGL).
 - **Mode dégradé sans pack 3D** : si un domaine du catalogue mondial n'a pas encore son `Domain3DPack` généré localement, il reste pleinement consultable et comparable dans la **Bible / Classement / Face-à-Face 2D**, avec une indication claire de la commande `snowline export-3d --domains <slug>` pour générer sa maquette 3D.
+
+---
+
+## 7. Distribution Edge Cloudflare Workers & Stockage R2 (`REQ-R2-01`)
+
+Afin de pré-déployer des centaines puis des milliers de `Domain3DPack v1` mondiaux (`--min-runs 50` → 564+ grands domaines skiables, jusqu'à `--all`) sans dépasser les limites ni alourdir le déploiement des Static Assets Cloudflare, les packs 3D sont découplés du bundle applicatif et stockés dans **Cloudflare R2** :
+
+1. **Bucket R2 dédié** :
+   - Nom du bucket : **`snowline-packs`** (région `WEUR`), lié au Worker sous le binding **`PACKS`**.
+   - Convention de clés d'objet : `packs/<slug>/<file>` où `<file>` ∈ `{manifest.json, heightmap.bin, vectors.json, buildings.json}`.
+2. **Passerelle Worker (`apps/viewer/src/worker.ts`)** :
+   - Configuration Wrangler (`apps/viewer/wrangler.jsonc`) : `main: "src/worker.ts"`, binding `r2_buckets: [{ binding: "PACKS", bucket_name: "snowline-packs" }]`, et `assets: { directory: "./dist-deploy", binding: "ASSETS", not_found_handling: "single-page-application", run_worker_first: ["/packs/*"] }`.
+   - Intercepte `GET` et `HEAD` sur `/packs/{slug}/{file}` :
+     - Valide strictement `slug` (aucun caractère de traversée) et la liste blanche des 4 fichiers autorisés (`manifest.json`, `heightmap.bin`, `vectors.json`, `buildings.json`).
+     - Lit l'objet depuis `env.PACKS.get("packs/" + slug + "/" + file)` (ou `head(...)` sur `HEAD`), exploite le cache edge Cloudflare (`caches.default`) et renvoie :
+       - `Content-Type` exact : `application/json; charset=utf-8` (fichiers `.json`) ou `application/octet-stream` (`heightmap.bin`) ;
+       - `Cache-Control: public, max-age=86400` ;
+       - `ETag` (avec support `If-None-Match` → `304 Not Modified`) ;
+       - `Access-Control-Allow-Origin: *`.
+     - Si l'objet est absent dans R2, retourne **impérativement un `404 Not Found` JSON** (`{"error":"pack_not_found"}`) — **jamais** le fallback SPA `index.html` — garantissant une détection fiable des packs ou `buildings.json` absents côté client.
+   - Toute route hors `/packs/*` délègue directement à `env.ASSETS.fetch(request)`.
+3. **Déploiement statique ultra-léger & synchronisation R2** :
+   - `apps/viewer/scripts/stage-deploy.mjs` copie uniquement `apps/viewer/dist/` + `catalog.json`, `presets.json`, `sources.json` dans `dist-deploy/` (sans `packs/`), maintenant `wrangler deploy` à ~10 fichiers (~3 s).
+   - `apps/viewer/scripts/upload-r2.mjs` synchronise de façon incrémentale et parallèle `data/exports/viewer/packs/<slug>/*` vers le bucket R2 `snowline-packs` (avec suivi d'état local par empreinte taille/mtime pour ignorer les objets déjà synchronisés).
+4. **Export massif parallèle CLI (`snowline export-3d`)** :
+   - Supporte `--all` (tous les domaines `is_single_block_3d_eligible`), `--min-runs <N>` (ex. `50`), `--concurrency <N>` (défaut `12`, sémaphore Tokio parallèle sur les tuiles DEM AWS Terrarium) et `--skip-existing` (défaut `true`, ignore les packs déjà dotés d'un `manifest.json` valide avec `origin_lat` non nul ; outrepassable via `--force`).

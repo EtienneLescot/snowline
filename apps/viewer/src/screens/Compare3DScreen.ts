@@ -91,9 +91,9 @@ export class Compare3DScreen {
   private hemiLight: THREE.HemisphereLight | null = null;
   private slots: DioramaSlot[] = [];
   private towerTicks: TowerTickItem[] = [];
+  private towerSnowlineTick: TowerTickItem | null = null;
   private gridGroup = new THREE.Group();
   private towerGroup = new THREE.Group();
-  private snowPlane: THREE.Mesh | null = null;
   private rafId = 0;
   private lastFrameMs = 0;
   private elapsedSec = 0;
@@ -115,6 +115,8 @@ export class Compare3DScreen {
   // v1.2 3D Buildings per-slot tracking
   private buildingsLoadedSlugs = new Set<string>();
   private buildingsLoadingSlugs = new Set<string>();
+  private buildingsFailedSlugs = new Set<string>();
+  private buildingsUnavailableSlugs = new Set<string>();
   private buildingsAbort: AbortController | null = null;
 
   // v1.2 Live / Historical Weather per-slot tracking
@@ -213,20 +215,6 @@ export class Compare3DScreen {
 
     this.scene.add(this.gridGroup);
     this.scene.add(this.towerGroup);
-
-    // Translucent ice-blue shared manual Snowline cutting plane
-    const planeGeo = new THREE.PlaneGeometry(1, 1);
-    planeGeo.rotateX(-Math.PI / 2);
-    const planeMat = new THREE.MeshBasicMaterial({
-      color: 0x38bdf8,
-      transparent: true,
-      opacity: 0.16,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-    });
-    this.snowPlane = new THREE.Mesh(planeGeo, planeMat);
-    this.snowPlane.visible = false;
-    this.scene.add(this.snowPlane);
 
     this.lastFrameMs = performance.now();
     const tick = () => {
@@ -428,7 +416,7 @@ export class Compare3DScreen {
   }
 
   private resolveTowerTickLayout(cw: number, ch: number): void {
-    if (!this.camera || this.towerTicks.length === 0) return;
+    if (!this.camera || (this.towerTicks.length === 0 && !this.towerSnowlineTick)) return;
 
     type TickProj = {
       item: TowerTickItem;
@@ -443,11 +431,10 @@ export class Compare3DScreen {
     const topSafeY = 46;
     const bottomSafeY = ch - 36;
     const isNarrow = cw < 520;
-    const projected: TickProj[] = [];
 
-    for (const item of this.towerTicks) {
+    const projectTick = (item: TowerTickItem): TickProj => {
       item.obj.getWorldPosition(this.tmpVec);
-      this.tmpVec.project(this.camera);
+      this.tmpVec.project(this.camera!);
       const sx = (this.tmpVec.x * 0.5 + 0.5) * cw;
       const sy = (-this.tmpVec.y * 0.5 + 0.5) * ch;
       const tw = item.inner.offsetWidth || 54;
@@ -463,7 +450,7 @@ export class Compare3DScreen {
           ok = false;
         } else if (leftEdge < 4) {
           const needed = 6 - leftEdge;
-          if (sx < (isNarrow ? -6 : -18) || needed > 36) {
+          if (sx < (isNarrow ? -6 : -18) || needed > 48) {
             ok = false;
           } else {
             shiftX = needed;
@@ -471,13 +458,36 @@ export class Compare3DScreen {
         }
       }
 
-      projected.push({ item, sx, sy, tw, th, shiftX, ok });
+      return { item, sx, sy, tw, th, shiftX, ok };
+    };
+
+    const keptYs: number[] = [];
+    const minGapPx = 20;
+
+    // Prioritize the manual rain-snow line reference tick on the elevation tower so it never collides
+    if (this.towerSnowlineTick) {
+      const sp = projectTick(this.towerSnowlineTick);
+      const show = sp.ok;
+      if (sp.item.lastVisible !== show) {
+        sp.item.lastVisible = show;
+        sp.item.inner.style.visibility = show ? 'visible' : 'hidden';
+      }
+      if (show) {
+        keptYs.push(sp.sy);
+        if (
+          Number.isNaN(sp.item.lastShiftX) ||
+          Math.abs(sp.shiftX - sp.item.lastShiftX) > 0.5
+        ) {
+          sp.item.lastShiftX = sp.shiftX;
+          sp.item.inner.style.transform = `translateX(${sp.shiftX.toFixed(1)}px)`;
+        }
+      }
     }
+
+    const projected: TickProj[] = this.towerTicks.map(projectTick);
 
     const visibleCandidates = projected.filter((p) => p.ok).sort((a, b) => a.sy - b.sy);
     const kept = new Set<TowerTickItem>();
-    const keptYs: number[] = [];
-    const minGapPx = 20;
 
     const tryKeep = (cand: TickProj | undefined) => {
       if (!cand || kept.has(cand.item)) return;
@@ -523,6 +533,10 @@ export class Compare3DScreen {
     for (const tk of this.towerTicks) {
       tk.lastVisible = null;
       tk.lastShiftX = Number.NaN;
+    }
+    if (this.towerSnowlineTick) {
+      this.towerSnowlineTick.lastVisible = null;
+      this.towerSnowlineTick.lastShiftX = Number.NaN;
     }
   }
 
@@ -591,7 +605,10 @@ export class Compare3DScreen {
       this.weatherLoadedKey = '';
       this.weatherLoading = false;
       this.liveMoodOverridden = false;
-      for (const sl of this.slots) sl.built.setWeather(null);
+      for (const sl of this.slots) {
+        sl.built.setWeather(null);
+        sl.built.setSnowpack(null);
+      }
 
       const patch: Partial<typeof store.state> = {
         liveWeatherEnabled: false,
@@ -645,7 +662,7 @@ export class Compare3DScreen {
     }
   }
 
-  // ---------- v1.2 Lazy 3D Buildings Across All Visible Dioramas ----------
+  // ---------- v1.2/v1.3 Lazy 3D Buildings Across All Visible Dioramas ----------
   private syncBuildingsState(): void {
     const s = store.state;
     if (!s.showBuildings) {
@@ -653,22 +670,58 @@ export class Compare3DScreen {
         this.buildingsAbort.abort();
         this.buildingsAbort = null;
       }
-      if (this.buildingsLoadedSlugs.size > 0 || this.buildingsLoadingSlugs.size > 0) {
+      if (
+        this.buildingsLoadedSlugs.size > 0 ||
+        this.buildingsLoadingSlugs.size > 0 ||
+        this.buildingsFailedSlugs.size > 0 ||
+        this.buildingsUnavailableSlugs.size > 0
+      ) {
         for (const sl of this.slots) sl.built.setBuildings(null);
         this.buildingsLoadedSlugs.clear();
         this.buildingsLoadingSlugs.clear();
+        this.buildingsFailedSlugs.clear();
+        this.buildingsUnavailableSlugs.clear();
         this.renderHud();
+        this.renderRightPanel();
       }
       return;
     }
 
     if (this.slots.length === 0) return;
     const pendingSlots = this.slots.filter(
-      (sl) => !this.buildingsLoadedSlugs.has(sl.slug) && !this.buildingsLoadingSlugs.has(sl.slug),
+      (sl) =>
+        !this.buildingsLoadedSlugs.has(sl.slug) &&
+        !this.buildingsLoadingSlugs.has(sl.slug) &&
+        !this.buildingsFailedSlugs.has(sl.slug) &&
+        !this.buildingsUnavailableSlugs.has(sl.slug),
     );
     if (pendingSlots.length === 0) return;
 
     void this.loadBuildingsForSlots(pendingSlots);
+  }
+
+  private retryFailedBuildings(targetSlug?: string): void {
+    if (!store.state.showBuildings) {
+      store.update({ showBuildings: true });
+      return;
+    }
+    const candidates = targetSlug
+      ? this.slots.filter(
+          (sl) =>
+            sl.slug === targetSlug &&
+            this.buildingsFailedSlugs.has(sl.slug) &&
+            !this.buildingsLoadingSlugs.has(sl.slug),
+        )
+      : this.slots.filter(
+          (sl) =>
+            this.buildingsFailedSlugs.has(sl.slug) &&
+            !this.buildingsLoadingSlugs.has(sl.slug),
+        );
+    if (candidates.length === 0) return;
+    for (const sl of candidates) {
+      this.buildingsFailedSlugs.delete(sl.slug);
+    }
+    void this.loadBuildingsForSlots(candidates);
   }
 
   private async loadBuildingsForSlots(pendingSlots: DioramaSlot[]): Promise<void> {
@@ -681,47 +734,57 @@ export class Compare3DScreen {
       this.buildingsLoadingSlugs.add(sl.slug);
     }
     this.renderHud();
+    this.renderRightPanel();
 
     let missingOriginNotified = false;
     let failedNotified = false;
 
     await Promise.all(
-      pendingSlots.map(async (sl, idx) => {
+      pendingSlots.map(async (sl) => {
         if (!hasValidGeoOrigin(sl.built.pack.manifest)) {
           this.buildingsLoadingSlugs.delete(sl.slug);
-          this.buildingsLoadedSlugs.add(sl.slug);
+          this.buildingsUnavailableSlugs.add(sl.slug);
           if (!missingOriginNotified) {
             missingOriginNotified = true;
             store.showToast(t(store.state.lang, 'buildings_unavailable'));
           }
+          this.renderHud();
+          this.renderRightPanel();
           return;
         }
 
-        // Gentle stagger when 3+ dioramas fetch simultaneously (`buildingsApi` enforces <= 2 concurrent)
-        if (pendingSlots.length >= 3 && idx > 0) {
-          await new Promise<void>((resolve) => setTimeout(resolve, Math.min(idx, 4) * 280));
-          if (signal.aborted || !store.state.showBuildings) return;
-        }
-
         try {
-          const res = await fetchDomainBuildings(sl.built.pack, signal);
+          const res = await fetchDomainBuildings(sl.built.pack, signal, {
+            healthMode: store.state.health.mode,
+          });
           if (signal.aborted || !store.state.showBuildings) return;
           const liveSlot = this.slots.find((x) => x.slug === sl.slug);
           if (liveSlot) {
             liveSlot.built.setBuildings(res.buildings);
           }
           this.buildingsLoadingSlugs.delete(sl.slug);
+          this.buildingsFailedSlugs.delete(sl.slug);
           this.buildingsLoadedSlugs.add(sl.slug);
           this.renderHud();
-        } catch {
+          this.renderRightPanel();
+        } catch (err) {
           if (signal.aborted) return;
           this.buildingsLoadingSlugs.delete(sl.slug);
-          this.buildingsLoadedSlugs.add(sl.slug);
-          if (!failedNotified) {
-            failedNotified = true;
-            store.showToast(t(store.state.lang, 'buildings_error'));
+          if (err instanceof Error && err.message === 'PACK_MISSING_GEO_ORIGIN') {
+            this.buildingsUnavailableSlugs.add(sl.slug);
+            if (!missingOriginNotified) {
+              missingOriginNotified = true;
+              store.showToast(t(store.state.lang, 'buildings_unavailable'));
+            }
+          } else {
+            this.buildingsFailedSlugs.add(sl.slug);
+            if (!failedNotified) {
+              failedNotified = true;
+              store.showToast(t(store.state.lang, 'buildings_error'));
+            }
           }
           this.renderHud();
+          this.renderRightPanel();
         }
       }),
     );
@@ -746,7 +809,10 @@ export class Compare3DScreen {
         this.weatherFailedSlugs.clear();
         this.weatherLoadedKey = '';
         this.weatherLoading = false;
-        for (const sl of this.slots) sl.built.setWeather(null);
+        for (const sl of this.slots) {
+        sl.built.setWeather(null);
+        sl.built.setSnowpack(null);
+      }
       }
       return;
     }
@@ -1073,8 +1139,12 @@ export class Compare3DScreen {
         slotSnowM,
         effectiveMood,
       );
-      // In Live View, each mountain renders its OWN independent local snowline plane!
-      sl.built.setSnowline(slotSnowEnabled, slotSnowM, isLive && wx !== null);
+      // Non-occluding cyan GLSL terrain isoline + outer perimeter wire rim (no flat glass sheet!)
+      sl.built.setSnowline(slotSnowEnabled, slotSnowM, slotSnowEnabled);
+      sl.built.setSnowpack(
+        isLive && wx ? wx.snowDepthCm : null,
+        isLive && wx ? wx.gridElevM : undefined,
+      );
       sl.built.updateRunColors(s.colorBy, slotSnowEnabled, slotSnowM);
       sl.built.setWeather(wx);
       sl.built.liftsLines.visible = s.showLifts;
@@ -1100,24 +1170,7 @@ export class Compare3DScreen {
 
     if (this.slots.length > 0) {
       const bounds = this.getTableBoundsWorld();
-
-      // Hide shared table-wide snowplane when Vue Live is active (each mountain owns its own!)
-      if (this.snowPlane) {
-        this.snowPlane.visible = !isLive && s.snowlineEnabled;
-        this.snowPlane.scale.set(bounds.spanX + 40, 1, bounds.spanZ + 40);
-        this.snowPlane.position.set(
-          bounds.centerX,
-          s.snowlineM * WORLD_SCALE * s.exag,
-          bounds.centerZ,
-        );
-        const mat = this.snowPlane.material as THREE.MeshBasicMaterial;
-        mat.color.setHex(light ? 0x0284c7 : 0x38bdf8);
-        mat.opacity = light ? 0.2 : 0.16;
-      }
-
       this.rebuildGridAndTower(bounds);
-    } else if (this.snowPlane) {
-      this.snowPlane.visible = false;
     }
 
     this.renderScaleBanner();
@@ -1162,6 +1215,7 @@ export class Compare3DScreen {
 
   private clearGridAndTower(): void {
     this.towerTicks = [];
+    this.towerSnowlineTick = null;
     while (this.gridGroup.children.length) {
       const c = this.gridGroup.children[0];
       this.gridGroup.remove(c);
@@ -1215,8 +1269,11 @@ export class Compare3DScreen {
 
     const leftX = bounds.minX - 28;
     const towerZ = bounds.centerZ;
+    const showManualSnowMarker =
+      !s.liveWeatherEnabled && s.snowlineEnabled && s.align === 'absolute';
     const maxElev = Math.max(
       ...this.slots.map((sl) => sl.built.pack.manifest.bounds_m.terrain_max_y_m),
+      showManualSnowMarker ? s.snowlineM : 0,
       3500,
     );
     const tickStepM = s.exag < 1.5 ? 1000 : 500;
@@ -1272,6 +1329,49 @@ export class Compare3DScreen {
         lastVisible: null,
         lastShiftX: Number.NaN,
       });
+    }
+
+    // Non-occluding cyan Rain-Snow Line reference tick on the left elevation tower (`REQ-LIVE-06`)
+    if (showManualSnowMarker) {
+      const ySnow = s.snowlineM * WORLD_SCALE * s.exag;
+      const snowCol = light ? 0x0284c7 : 0x38bdf8;
+      const snowTick = new THREE.Line(
+        new THREE.BufferGeometry().setFromPoints([
+          new THREE.Vector3(leftX - 5, ySnow, towerZ),
+          new THREE.Vector3(leftX + 10, ySnow, towerZ),
+        ]),
+        new THREE.LineBasicMaterial({ color: snowCol }),
+      );
+      this.towerGroup.add(snowTick);
+
+      const ptrEndX = Math.min(leftX + 20, bounds.minX - 4);
+      if (ptrEndX > leftX + 10) {
+        const ptrLine = new THREE.Line(
+          new THREE.BufferGeometry().setFromPoints([
+            new THREE.Vector3(leftX + 10, ySnow, towerZ),
+            new THREE.Vector3(ptrEndX, ySnow, towerZ),
+          ]),
+          new THREE.LineBasicMaterial({ color: snowCol, transparent: true, opacity: 0.62 }),
+        );
+        this.towerGroup.add(ptrLine);
+      }
+
+      const sAnchor = document.createElement('div');
+      sAnchor.style.pointerEvents = 'none';
+      const sTag = document.createElement('div');
+      sTag.className = 'tower-snowline-tick tabular';
+      sTag.textContent = `❄ ${t(s.lang, 'live_rainsnow')} ${fmtElevM(s.snowlineM, s.units, s.lang)}`;
+      sAnchor.appendChild(sTag);
+      const sObj = new CSS2DObject(sAnchor);
+      sObj.position.set(leftX - 7, ySnow, towerZ);
+      this.towerGroup.add(sObj);
+      this.towerSnowlineTick = {
+        obj: sObj,
+        inner: sTag,
+        elevM: s.snowlineM,
+        lastVisible: null,
+        lastShiftX: Number.NaN,
+      };
     }
   }
 
@@ -1463,7 +1563,14 @@ export class Compare3DScreen {
       }
     });
 
-    hud.querySelector('#hud-buildings')?.addEventListener('click', () => {
+    hud.querySelector('#hud-buildings')?.addEventListener('click', (ev) => {
+      const clickedRetry = Boolean((ev.target as HTMLElement | null)?.closest('.pill-retry'));
+      if (store.state.showBuildings && this.buildingsFailedSlugs.size > 0) {
+        if (clickedRetry || this.buildingsLoadingSlugs.size === 0) {
+          this.retryFailedBuildings();
+          return;
+        }
+      }
       store.update({ showBuildings: !store.state.showBuildings });
     });
 
@@ -1564,16 +1671,29 @@ export class Compare3DScreen {
     const bldBtn = hud.querySelector<HTMLButtonElement>('#hud-buildings')!;
     const bldLoading = this.buildingsLoadingSlugs.size > 0;
     const bldTotal = this.totalBuildingCount();
+    const bldFailedCount = this.buildingsFailedSlugs.size;
     bldBtn.classList.toggle('active', s.showBuildings);
+    bldBtn.classList.toggle('is-retry', s.showBuildings && !bldLoading && bldFailedCount > 0);
     const bldBadge =
       s.showBuildings && !bldLoading && bldTotal > 0
         ? `<span class="pill-count tabular">${fmtNumber(bldTotal, s.lang)}</span>`
         : '';
-    bldBtn.innerHTML = `${bldLoading ? '<span class="spinner-xs"></span>' : '🏢'} <span>${t(s.lang, 'buildings_toggle')}</span>${bldBadge}`;
-    bldBtn.title =
-      s.showBuildings && bldTotal > 0
-        ? `${fmtNumber(bldTotal, s.lang)} ${t(s.lang, 'buildings_count_tooltip')} · ${OVERPASS_ATTRIBUTION}`
-        : t(s.lang, 'bld_attribution');
+    const bldRetryBadge =
+      s.showBuildings && !bldLoading && bldFailedCount > 0
+        ? `<span class="pill-retry" title="${t(s.lang, 'buildings_retry')}">↻</span>`
+        : '';
+    bldBtn.innerHTML = `${bldLoading ? '<span class="spinner-xs"></span>' : '🏢'} <span>${t(s.lang, 'buildings_toggle')}</span>${bldBadge}${bldRetryBadge}`;
+    if (s.showBuildings && bldFailedCount > 0) {
+      bldBtn.title = `${bldFailedCount} ${t(s.lang, 'buildings_partial_failed')} · ${OVERPASS_ATTRIBUTION}`;
+    } else if (s.showBuildings && bldTotal > 0) {
+      const perResort = this.slots
+        .filter((sl) => this.buildingsLoadedSlugs.has(sl.slug))
+        .map((sl) => `${sl.built.pack.manifest.name}: ${fmtNumber(sl.built.getBuildingCount(), s.lang)}`)
+        .join(' · ');
+      bldBtn.title = `${perResort || `${fmtNumber(bldTotal, s.lang)} ${t(s.lang, 'buildings_count_tooltip')}`} · ${OVERPASS_ATTRIBUTION}`;
+    } else {
+      bldBtn.title = t(s.lang, 'bld_attribution');
+    }
 
     const liveBtn = hud.querySelector<HTMLButtonElement>('#hud-live')!;
     const isHist = s.liveWeatherEnabled && s.liveWeatherDate !== null;
@@ -1737,7 +1857,7 @@ export class Compare3DScreen {
           }</span>`
         : `<span class="muted">${
             fr
-              ? `Touches 1–${maxKey} Focus · 0 Vue globale · A Alt/Base · S Neige`
+              ? `Touches 1–${maxKey} Focus · 0 Vue globale · A Alt/Base · S LPN`
               : `Keys 1–${maxKey} Focus · 0 Overview · A Elev/Base · S Snowline`
           }</span>`;
 
@@ -1808,7 +1928,20 @@ export class Compare3DScreen {
         `
         : '';
 
-    el.innerHTML = `${runLegend}${aspectLegend}`;
+    const visualKeyLegend =
+      s.liveWeatherEnabled || s.snowlineEnabled
+        ? `
+          <span class="muted" style="opacity:0.45">|</span>
+          <span class="leg-item"><i class="leg-cyan-isoline"></i>${t(s.lang, 'vkey_lpn_short')}</span>
+          ${
+            s.liveWeatherEnabled
+              ? `<span class="leg-item"><i class="leg-snowpack-swatch"></i>${t(s.lang, 'vkey_snowpack_short')}</span>`
+              : ''
+          }
+        `
+        : '';
+
+    el.innerHTML = `${runLegend}${aspectLegend}${visualKeyLegend}`;
   }
 
   private renderRightPanel(): void {
@@ -1835,21 +1968,23 @@ export class Compare3DScreen {
     const readyCount = s.catalog.filter((e) => e.has_3d_pack).length;
 
     let snowBlock = '';
+    let snowpackBlock = '';
     if (s.liveWeatherEnabled && this.slots.length > 0) {
       const hasAnyWx = this.liveWeatherMap.size > 0;
       const dateLbl = s.liveWeatherDate
         ? formatShortDateIso(s.liveWeatherDate, s.lang)
         : t(s.lang, 'live_now');
       snowBlock = `
-        <div class="panel-block snow-live-card">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:6px">
-            <h4 style="margin:0">⚡ ${fr ? 'Survie LPN réelle' : 'Live Snowline Survival'} · ${dateLbl}</h4>
+        <div class="panel-block snow-live-card lpn-panel-card">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:3px">
+            <h4 style="margin:0">🌧/❄ ${t(s.lang, 'lpn_block_title')} · ${dateLbl}</h4>
             ${
               this.weatherFailedSlugs.size > 0 && !this.weatherLoading
                 ? `<button class="btn-secondary btn-xs" id="c3d-wx-retry">${t(s.lang, 'live_retry')}</button>`
                 : ''
             }
           </div>
+          <p class="panel-micro-hint">${t(s.lang, 'lpn_micro_caption_compare')}</p>
           ${
             this.weatherLoading && !hasAnyWx
               ? `<div class="muted" style="font-size:11.5px"><span class="spinner-xs"></span> ${t(s.lang, 'live_loading')}</div>`
@@ -1884,13 +2019,67 @@ export class Compare3DScreen {
                   })
                   .join('')
           }
+        </div>
+      `;
+
+      snowpackBlock = `
+        <div class="panel-block snowpack-panel-card">
+          <h4>🏔 ${t(s.lang, 'snowpack_block_title')} · ${dateLbl}</h4>
+          <p class="panel-micro-hint">${t(s.lang, 'snowpack_scale_label')}: 0–${fmtSnowCm(200, s.units, s.lang)}</p>
+          ${
+            this.weatherLoading && !hasAnyWx
+              ? `<div class="muted" style="font-size:11.5px"><span class="spinner-xs"></span> ${t(s.lang, 'live_loading')}</div>`
+              : this.slots
+                  .map((sl) => {
+                    const wx = this.liveWeatherMap.get(sl.slug);
+                    const col = slotColor(sl.slotIndex, light);
+                    if (!wx) {
+                      return `
+                        <div class="sp-row">
+                          <div class="sp-head">
+                            <span class="sp-name"><i class="dot" style="background:${col}"></i>${sl.built.pack.manifest.name}</span>
+                            <span class="muted">—</span>
+                          </div>
+                        </div>
+                      `;
+                    }
+                    const sp = classifySnowpack(wx.snowDepthCm);
+                    const fresh24 = formatFreshSnow(wx.freshSnow24hCm, s.units, s.lang);
+                    const fresh72 = formatFreshSnow(wx.freshSnow72hCm, s.units, s.lang);
+                    const depthHtml =
+                      sp.tier === 'bare'
+                        ? `<span class="snowpack-bare-badge">${t(s.lang, 'snowpack_bare_ground')} (${fmtSnowCm(0, s.units, s.lang)})</span>`
+                        : sp.tier === 'unknown'
+                          ? `<strong class="muted">—</strong>`
+                          : `<strong class="tabular">${fmtSnowCm(wx.snowDepthCm, s.units, s.lang)}</strong>${
+                              sp.labelKey
+                                ? `<span class="snowpack-level-pill is-${sp.tier}">${t(s.lang, sp.labelKey)}</span>`
+                                : ''
+                            }`;
+                    return `
+                      <div class="sp-row">
+                        <div class="sp-head">
+                          <span class="sp-name"><i class="dot" style="background:${col}"></i>${sl.built.pack.manifest.name}</span>
+                          <span class="sp-val-wrap">${depthHtml}</span>
+                        </div>
+                        <div class="snowpack-bar-track"><span class="snowpack-bar-fill is-${sp.tier}" style="width:${sp.pct.toFixed(1)}%"></span></div>
+                        <div class="sp-sub tabular">
+                          <span>${t(s.lang, 'live_at_grid')} ${fmtElevM(wx.gridElevM, s.units, s.lang)}</span>
+                          <span class="mdc-wx-fresh">${fresh24}/24h · ${fresh72}/72h</span>
+                        </div>
+                      </div>
+                    `;
+                  })
+                  .join('')
+          }
           <div style="font-size:10px;color:var(--text-muted);margin-top:4px">${t(s.lang, 'live_attribution')}</div>
         </div>
       `;
     } else if (s.snowlineEnabled && this.slots.length > 0) {
       snowBlock = `
-        <div class="panel-block snow-live-card">
-          <h4>❄ ${fr ? 'Survie au-dessus de' : 'Surviving above'} ${fmtElevM(s.snowlineM, s.units, s.lang)}</h4>
+        <div class="panel-block snow-live-card lpn-panel-card">
+          <h4>🌧/❄ ${t(s.lang, 'lpn_block_title')} · ${fmtElevM(s.snowlineM, s.units, s.lang)}</h4>
+          <p class="panel-micro-hint">${t(s.lang, 'lpn_micro_caption_compare')}</p>
           ${this.slots
             .map((sl) => {
               const surv = computeAboveSnowline(
@@ -1960,6 +2149,7 @@ export class Compare3DScreen {
 
     panel.innerHTML = `
       ${snowBlock}
+      ${snowpackBlock}
       ${missingHtml}
       <div class="panel-block">
         <h4>${fr ? 'Maquettes sur la table (1:1)' : 'Dioramas on Table (1:1)'}</h4>
@@ -1973,6 +2163,7 @@ export class Compare3DScreen {
               const wxChipHtml = s.liveWeatherEnabled
                 ? this.renderResortWeatherChipHtml(sl)
                 : '';
+              const bldChipHtml = this.renderResortBuildingsChipHtml(sl);
               return `
                 <div class="mini-diorama-card" style="border-left: 3px solid ${col}">
                   <div class="mdc-head">
@@ -1980,7 +2171,10 @@ export class Compare3DScreen {
                       <span class="slot-dot" style="background:${col};color:${txtCol}">${slotLabel(sl.slotIndex)}</span>
                       ${m.name}
                     </button>
-                    <button class="btn-ghost btn-xs" data-explore-slug="${sl.slug}" title="${fr ? 'Explorer en solo 3D' : 'Explore Solo 3D'}">Solo ↗</button>
+                    <div class="mdc-head-actions">
+                      ${bldChipHtml}
+                      <button class="btn-ghost btn-xs" data-explore-slug="${sl.slug}" title="${fr ? 'Explorer en solo 3D' : 'Explore Solo 3D'}">Solo ↗</button>
+                    </div>
                   </div>
                   ${wxChipHtml}
                   <div class="mdc-grid tabular">
@@ -2009,6 +2203,9 @@ export class Compare3DScreen {
     panel.querySelector('#c3d-wx-retry')?.addEventListener('click', () => {
       void this.loadLiveWeatherBatch(true);
     });
+    panel.querySelectorAll<HTMLButtonElement>('[data-bld-retry-slug]').forEach((b) => {
+      b.onclick = () => this.retryFailedBuildings(b.dataset.bldRetrySlug!);
+    });
     panel.querySelectorAll<HTMLButtonElement>('[data-focus-idx]').forEach((b) => {
       b.onclick = () => this.focusSlot(Number(b.dataset.focusIdx));
     });
@@ -2027,6 +2224,25 @@ export class Compare3DScreen {
     panel.querySelector('#c3d-add-more')?.addEventListener('click', () => {
       store.openCommandPalette('add');
     });
+  }
+
+  private renderResortBuildingsChipHtml(sl: DioramaSlot): string {
+    const s = store.state;
+    if (!s.showBuildings) return '';
+    if (this.buildingsLoadingSlugs.has(sl.slug)) {
+      return `<span class="mdc-bld-chip" title="${t(s.lang, 'buildings_loading')}"><span class="spinner-xs"></span></span>`;
+    }
+    if (this.buildingsFailedSlugs.has(sl.slug)) {
+      return `<button type="button" class="mdc-bld-chip is-retry" data-bld-retry-slug="${sl.slug}" title="${t(s.lang, 'buildings_retry')}">🏢 ↻</button>`;
+    }
+    if (this.buildingsUnavailableSlugs.has(sl.slug)) {
+      return `<span class="mdc-bld-chip" title="${t(s.lang, 'buildings_unavailable')}">🏢 —</span>`;
+    }
+    if (this.buildingsLoadedSlugs.has(sl.slug)) {
+      const count = sl.built.getBuildingCount();
+      return `<span class="mdc-bld-chip is-loaded tabular" title="${fmtNumber(count, s.lang)} ${t(s.lang, 'buildings_count_tooltip')}">🏢 ${fmtNumber(count, s.lang)}</span>`;
+    }
+    return '';
   }
 
   private renderResortWeatherChipHtml(sl: DioramaSlot): string {
@@ -2053,14 +2269,19 @@ export class Compare3DScreen {
 
     const fresh24 = formatFreshSnow(wx.freshSnow24hCm, s.units, s.lang);
     const fresh72 = formatFreshSnow(wx.freshSnow72hCm, s.units, s.lang);
-    const snowpackTitle = `${t(s.lang, 'live_snow_depth')} @ ${t(s.lang, 'live_at_grid')} ${fmtElevM(wx.gridElevM, s.units, s.lang)}`;
+    const snowpackTitle = `${t(s.lang, 'snowpack_block_title')} @ ${t(s.lang, 'live_at_grid')} ${fmtElevM(wx.gridElevM, s.units, s.lang)}`;
+    const sp = classifySnowpack(wx.snowDepthCm);
+    const depthLabel =
+      sp.tier === 'bare'
+        ? `${t(s.lang, 'snowpack_bare_ground')} (${fmtSnowCm(0, s.units, s.lang)})`
+        : fmtSnowCm(wx.snowDepthCm, s.units, s.lang);
 
     return `
       <div class="mdc-wx-chip ${toneClass} tabular" title="${t(s.lang, 'live_wind')}: ${fmtWindKmh(wx.windSpeedKmh, s.units, s.lang)} · ${snowpackTitle}">
         <span class="mdc-wx-main">${icon} ${label} · ${fmtTempC(wx.tempP50C, s.units, s.lang)}</span>
-        <span class="mdc-wx-lpn">${t(s.lang, 'live_rainsnow')} ${fmtElevM(wx.rainSnowLineM, s.units, s.lang)}</span>
+        <span class="mdc-wx-lpn" title="${t(s.lang, 'lpn_micro_caption_compare')}">🌧/❄ ${t(s.lang, 'live_rainsnow')} ${fmtElevM(wx.rainSnowLineM, s.units, s.lang)}</span>
         <div class="mdc-wx-snow">
-          <span title="${snowpackTitle}">🏔 <strong>${fmtSnowCm(wx.snowDepthCm, s.units, s.lang)}</strong></span>
+          <span title="${snowpackTitle}">🏔 <strong>${depthLabel}</strong></span>
           <span class="mdc-wx-fresh" title="${t(s.lang, 'live_fresh_snow')} 24h / 72h">${fresh24}/24h · ${fresh72}/72h</span>
           <span>💨 ${fmtWindKmh(wx.windSpeedKmh, s.units, s.lang)}</span>
         </div>
@@ -2205,6 +2426,8 @@ export class Compare3DScreen {
     this.buildingsAbort = null;
     this.buildingsLoadedSlugs.clear();
     this.buildingsLoadingSlugs.clear();
+    this.buildingsFailedSlugs.clear();
+    this.buildingsUnavailableSlugs.clear();
 
     this.weatherAbort?.abort();
     this.weatherAbort = null;
@@ -2232,6 +2455,34 @@ export class Compare3DScreen {
     this.controls?.dispose();
     this.renderer?.dispose();
   }
+}
+
+type SnowpackTier = 'bare' | 'thin' | 'good' | 'deep' | 'unknown';
+
+function classifySnowpack(snowDepthCm: number | null): {
+  tier: SnowpackTier;
+  pct: number;
+  labelKey:
+    | 'snowpack_level_bare'
+    | 'snowpack_level_thin'
+    | 'snowpack_level_good'
+    | 'snowpack_level_deep'
+    | null;
+} {
+  if (snowDepthCm === null || !Number.isFinite(snowDepthCm)) {
+    return { tier: 'unknown', pct: 0, labelKey: null };
+  }
+  if (snowDepthCm <= 0.5) {
+    return { tier: 'bare', pct: 0, labelKey: 'snowpack_level_bare' };
+  }
+  const pct = Math.max(4, Math.min(100, (snowDepthCm / 200) * 100));
+  if (snowDepthCm < 30) {
+    return { tier: 'thin', pct, labelKey: 'snowpack_level_thin' };
+  }
+  if (snowDepthCm < 90) {
+    return { tier: 'good', pct, labelKey: 'snowpack_level_good' };
+  }
+  return { tier: 'deep', pct, labelKey: 'snowpack_level_deep' };
 }
 
 function formatLocalTodayIso(): string {

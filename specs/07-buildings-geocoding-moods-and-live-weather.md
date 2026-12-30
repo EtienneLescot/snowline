@@ -1,6 +1,6 @@
-# 07 — Bâtiments 3D, Géocodage Adresse/Hôtel, Ambiances Alpines & Météo Live / Historique (SDD v1.2)
+# 07 — Bâtiments 3D, Géocodage Adresse/Hôtel, Ambiances Alpines & Météo Live / Historique (SDD v1.3)
 
-**Statut** : Validé v1.2  
+**Statut** : Validé v1.3  
 **Version des contrats** : `domain3dpack-v1` (extension additive rétrocompatible) · `catalog-v1` (extension additive rétrocompatible)  
 **Dépendances** : [00-constitution.md](00-constitution.md), [01-data-model-and-standards.md](01-data-model-and-standards.md), [04-threejs-viewer-and-3d-pack.md](04-threejs-viewer-and-3d-pack.md), [06-functional-screens-and-ux.md](06-functional-screens-and-ux.md)
 
@@ -8,13 +8,13 @@
 
 ## 0. Portée & Conformité Constitutionnelle
 
-Cette spécification définit l'extension **SDD v1.2** de Snowline autour de 5 piliers complémentaires destinés à ancrer les maquettes topographiques 1:1 dans la réalité spatiale et météorologique des stations :
+Cette spécification définit l'extension **SDD v1.2 / v1.3** de Snowline autour de 5 piliers complémentaires destinés à ancrer les maquettes topographiques 1:1 dans la réalité spatiale et météorologique des stations :
 
 1. **Contrat de géoréférencement exact WGS84 ↔ ENU** (`REQ-GEO-00`) partagé à l'identique entre Rust (`snowline-core` / `snowline-export`) et TypeScript (`apps/viewer`).
-2. **Bâtiments 3D des villages de station** (`REQ-BLD-01..04`) chargés à la demande depuis OpenStreetMap (Overpass) et fusionnés en **1 seul *draw call*** par domaine.
+2. **Bâtiments 3D des villages de station** (`REQ-BLD-01..05`) chargés en priorité via `buildings.json` pré-calculé (statique/R2) avec repli Overpass par grappes villageoises compactes, et fusionnés en **1 seul *draw call*** par domaine.
 3. **Recherche non commerciale d'adresses, hôtels et chalets + proximité *Ski-in / Ski-out*** (`REQ-GEO-01..04`) dans `/explore/:slug`.
 4. **Textures neige/roche/forêt procédurales GLSL & 5 Ambiances Atmosphériques** (`REQ-MOOD-01..03`) sans aucune texture externe.
-5. **Mode Météo Live & Date Historique par maquette** (`REQ-LIVE-01..05`) avec limite pluie-neige individuelle, particules 3D neige/pluie différenciées par altitude et fiches météo compactes.
+5. **Mode Météo Live & Date Historique par maquette** (`REQ-LIVE-01..06`) avec isoligne limite pluie-neige non occlusive, rendu distinct du manteau neigeux réel au sol (`snowDepthCm`), particules 3D neige/pluie différenciées par altitude et fiches météo compactes.
 
 ### Préservation des invariants (`00-constitution.md`)
 - **Séparation Data / Viewer (`REQ-CONST-03`)** : les appels client-side en lecture seule définis ici (Overpass bâtiments, Photon/Nominatim géocodage, Open-Meteo prévision/archive) sont strictement des **couches contextuelles éphémères d'orientation et de visualisation**. Ils ne calculent aucune métrique canonique, ne modifient jamais `catalog.json` ni les classements (`Snowline-Surf`, `Snowline-Lin`, scoring), et respectent la mise en cache locale + limitation de débit (`REQ-CONST-07`).
@@ -121,7 +121,7 @@ Le module TypeScript `apps/viewer/src/geo/enu.ts` doit implémenter **exactement
 
 ---
 
-## 2. Bâtiments 3D des Villages de Station (`REQ-BLD-01..04`)
+## 2. Bâtiments 3D des Villages de Station (`REQ-BLD-01..05`)
 
 ### `REQ-BLD-01` — Récupération à la demande via Overpass API, Emprise & Cache
 
@@ -193,6 +193,35 @@ Afin de conserver les packs statiques Cloudflare légers (`< 600 Ko`) tout en co
 | Défaut sur `/explore/:slug` | **OFF (`false`)** au chargement initial — activable manuellement via le HUD **ET activé automatiquement** dès qu'un repère adresse/hôtel est posé (`REQ-GEO-02`) |
 | Retour visuel chargement | Spinner discret dans la pilule pendant la requête Overpass, puis compteur compact (ex. `1 240`) une fois rendu |
 | Dégradation gracieuse | Si Overpass échoue ou renvoie `0` bâtiment : toast informatif non bloquant ; scène 3D inchangée |
+
+### `REQ-BLD-05` — Fast-Path Statique/R2 `buildings.json` & Repli Overpass par Grappes Villageoises (v1.3)
+
+Pour éliminer les erreurs HTTP `429` / `504` d'Overpass sur les méga-domaines (où une emprise englobante naïve peut dépasser `800 km²`) tout en assurant un chargement quasi instantané (`< 50 ms`) sur les packs pré-exportés / R2 :
+
+1. **Priorité absolue au fichier pré-calculé `buildings.json` (avant tout appel Overpass)** :
+   - `fetchDomainBuildings(pack, signal?, opts?)` accepte `opts?.healthMode?: 'local_server' | 'static'` (défaut `'static'`).
+   - Avant toute requête Overpass, tenter `GET /packs/{slug}/buildings.json` (mode `'static'`) ou `GET /api/packs/{slug}/buildings.json` (mode `'local_server'`).
+   - Vérifier impérativement l'en-tête `content-type: application/json` (ou `+json`) afin de rejeter proprement tout repli HTML SPA.
+   - Contrat JSON : tableau racine `BuildingFootprint3D[]` (conforme à `apps/viewer/src/types.ts`).
+   - Si réponse `200 OK` contenant un tableau valide : mettre en cache mémoire (et `localStorage` si `<= 512 Ko`) et retourner immédiatement `{ fromCache: false, source: 'pack' }`.
+2. **Repli Overpass par grappes villageoises compactes (`404` / absence de `buildings.json`)** :
+   - Remplacer la boîte englobante unique du domaine par **`computeVillageClusterBboxesGeo(...)`** :
+     - Extraire les gares de départ et d'arrivée de chaque remontée mécanique (`vectors.lifts`) ainsi que l'extrémité basse (pied de piste) de chaque piste (`vectors.runs`).
+     - Regrouper spatialement ces points d'ancrage par maillage/rayon de **`~1,1 km`** et conserver au maximum les **`<= 6` grappes villageoises les plus denses**.
+     - Étendre chaque centre de grappe en une boîte serrée de **`1,2 km × 1,2 km`** (`±600 m`, bornée à l'intérieur du bloc terrain), garantissant une emprise cumulée **`<= 8,64 km²`** (`< 10 km²`, contre jusqu'à `800 km²` auparavant).
+   - Construire une requête union Overpass compacte :
+     ```overpassql
+     [out:json][timeout:20][maxsize:12582912];
+     (way["building"]({s1},{w1},{n1},{e1});...way["building"]({sk},{wk},{nk},{ek}););
+     out tags geom;
+     ```
+3. **Concurrence séquentielle, 3 miroirs & reprise avec *backoff* sur `429` / `504`** :
+   - Concurrence globale strictement séquentielle : **`MAX_CONCURRENT_OVERPASS = 1`** avec espacement poli **`400 ms`** entre requêtes Overpass consécutives.
+   - Chaîne de **3 miroirs** :
+     1. `https://overpass-api.de/api/interpreter`
+     2. `https://overpass.kumi.systems/api/interpreter`
+     3. `https://maps.mail.ru/osm/tools/overpass/api/interpreter`
+   - Sur HTTP `429` ou `504`, appliquer un délai de *backoff* progressif avant bascule vers le miroir suivant et reprise automatique bornée (respectant `AbortSignal`).
 
 ---
 
@@ -300,7 +329,7 @@ Nouvel état global `atmosphereMood: AtmosphereMood` (paramètre URL `mood`, dé
 
 ---
 
-## 5. Mode Météo Live & Date Historique (`REQ-LIVE-01..05`)
+## 5. Mode Météo Live & Date Historique (`REQ-LIVE-01..06`)
 
 ### `REQ-LIVE-01` — Opt-In Explicite `Vue Live` / `Live View` & Sélecteur de Date
 
@@ -376,7 +405,7 @@ Module TypeScript pur `apps/viewer/src/weather/liveWeather.ts` (testable unitair
    - Lorsque `liveWeatherEnabled` est actif, **chaque maquette** sur `/compare-3d` (comme sur `/explore/:slug`) applique sa **propre** `rainSnowLineM` :
      - Shader terrain (`terrainMat.uniforms.uSnowlineEnabled = 1`, `uSnowlineM = wx.rainSnowLineM`) ;
      - Couleurs pistes (`updateRunColors(colorBy, true, wx.rainSnowLineM)`) ;
-     - Plan translucide d'isotherme local dimensionné à l'emprise `(widthWorld, depthWorld)` de la maquette (et non un plan unique partagé !), permettant de comparer visuellement des stations soumises à des masses d'air radicalement différentes (ex. *Zermatt* vs *La Clusaz* vs *Niseko United*) ;
+     - Cadre périmétrique en fil de fer cyan pointillé (`localSnowRim: THREE.LineLoop`) strictement limité au bord extérieur du socle de chaque maquette (zéro voile plein masquant la montagne, cf. `REQ-LIVE-06`), permettant de comparer visuellement des stations soumises à des masses d'air radicalement différentes (ex. *Zermatt* vs *La Clusaz* vs *Niseko United*) ;
      - Recalcul automatique en direct du **`%` de surface damée survivante** au-dessus de la LPN propre à chaque station.
 2. **Système de Particules Météo 3D par Maquette (`apps/viewer/src/three/weatherParticles.ts`)** :
    - Enfant de `diorama.contentGroup` (suit automatiquement l'orientation, l'échelle 1:1 et `exag`).
@@ -408,6 +437,28 @@ Module TypeScript pur `apps/viewer/src/weather/liveWeather.ts` (testable unitair
 3. **Dégradation gracieuse (hors ligne / HTTP 429 / timeout `8 s`)** :
    - Aucune exception non interceptée ; affichage d'un badge discret `"Météo indisponible (hors ligne / limite)"` / `"Weather unavailable (offline / rate-limited)"` avec bouton `[Réessayer]` / `[Retry]`, tout en laissant la scène 3D et le curseur manuel de limite pluie-neige pleinement opérationnels.
 
+### `REQ-LIVE-06` — Visualisation Non Occlusive de la Limite Pluie-Neige & Distinction Stricte du Manteau Neigeux Réel au Sol (v1.3)
+
+La **Limite Pluie-Neige (LPN)** caractérise uniquement la phase des *précipitations* (pluie vs neige qui tombe) et ne mesure en aucun cas l'enneigement réel présent au sol (`snowDepthCm`). La visualisation 3D et l'interface doivent rendre cette séparation immédiatement lisible sans jamais obstruer le relief :
+
+1. **Suppression totale des plans translucides occlusifs (`localSnowPlane` / `snowPlane`)** :
+   - Les nappes planes translucides (`PlaneGeometry` + `MeshBasicMaterial`) qui recouvraient l'intérieur du massif et masquaient vallées, villages et pistes sous la LPN sont **supprimées**.
+2. **Isoligne topographique cyan lumineuse directement drapée sur le maillage 3D (`terrainShader.ts`)** :
+   - La LPN (`uSnowlineM`) est tracée directement dans le fragment shader comme une **isoligne cyan nette et lumineuse (`#38bdf8`, épaisseur `2–3 px`, anti-aliasée par `fwidth(vElevM)`)** épousant exactement le relief.
+   - Sous `uSnowlineM`, seule une nuance de surface très subtile est autorisée — aucune brume laiteuse ni désaturation lourde — garantissant une visibilité de `100 %` sur les pistes, bâtiments 3D et vallées.
+3. **Cadre périmétrique altimétrique non occlusif (`localSnowRim: THREE.LineLoop`)** :
+   - Chaque maquette affiche un fin **cadre rectangulaire pointillé cyan (`THREE.LineLoop` + `THREE.LineDashedMaterial`)** positionné **uniquement sur le pourtour extérieur du socle** à `y = snowlineM * WORLD_SCALE * exag` (zéro remplissage sur le massif), fournissant un repère horizontal d'altitude comparable entre maquettes voisines.
+4. **Rendu distinct du Manteau Neigeux Réel au Sol (`snowDepthCm`) sur le terrain 3D** :
+   - Le shader terrain expose trois uniformes dédiés, totalement découplés de `uSnowlineM` :
+     - `uSnowpackActive` (`0.0` par défaut = rendu hivernal stylisé standard ; `1.0` = piloté par la hauteur réelle `snowDepthCm` fournie par `Vue Live`) ;
+     - `uSnowpackCover` (`0.0` = sol nu .. `1.0` = manteau profond, `clamp(snowDepthCm / 60, 0, 1)`) ;
+     - `uSnowpackBaseM` (altitude de base estimée du manteau neigeux réel dérivée de `gridElevM` et `snowDepthCm`).
+   - API `BuiltDiorama.setSnowpack(snowDepthCm: number | null, gridElevM?: number): void` :
+     - `null` restaure le rendu hivernal stylisé par défaut (`uSnowpackActive = 0.0`).
+     - `0 cm` affiche des versants alpins nus (prairies/alpages verts, forêts de conifères non givrées, roche/éboulis) même dans les ambiances neigeuses (`bluebird_snow`, `alpenglow`, `storm_powder`, `night_ski`).
+     - `~15 cm` affiche un saupoudrage neigeux clairsemé / en plaques au-dessus de `uSnowpackBaseM`.
+     - `>= 50–60 cm` affiche un manteau neigeux blanc continu au-dessus de `uSnowpackBaseM`, indépendant de l'isoligne cyan de LPN.
+
 ---
 
 ## 6. Critères d'Acceptation & Matrice de Vérification (`SDD v1.2`)
@@ -428,6 +479,8 @@ Module TypeScript pur `apps/viewer/src/weather/liveWeather.ts` (testable unitair
 | `REQ-BLD-02..03` | `three/buildings.test.ts` — Parsing Overpass, hauteurs, toits, budget | Hauteurs (`height` m/ft, `building:levels`, défauts `10.5 m` hôtel / `7.5 m` chalet), simplification RDP, classification `pitched`/`flat`, fondation `-2 m`, plafond `2 500` bâtiments priorisés par proximité pistes/remontées, sortie en **1 seule `BufferGeometry`** (`1 draw call`). |
 | `REQ-GEO-03` | `geo/proximity.test.ts` — Calculateur *Ski-in / Ski-out* | Distance 2D segment exacte, badges (`< 100 m` → `Ski-in / Ski-out`, `100..350 m` → `Walkable`, `> 350 m` → `Shuttle`), $\Delta z$ sol-à-sol hors offset `+3 m`, distance aux gares de remontée (et non milieu de câble), statut `above`/`below` limite pluie-neige. |
 | `REQ-LIVE-02..03, 05` | `weather/liveWeather.test.ts` — Météo, LPN, WMO & Cache | `freezing_level_height - 250 m`, repli adiabatique `z_grid + T / 0.0065 - 250 m`, température ajustée `P50`, mapping complet WMO `0..99`, séparation altitude neige/pluie, TTL `15 min` live vs cache immuable historique. |
+| `REQ-BLD-05` | `services/buildingsApi.test.ts` — Fast-path `buildings.json`, grappes villageoises & 3 miroirs | Hit `/packs/{slug}/buildings.json` (`source: 'pack'`, `fromCache: false`, garde `content-type`), repli Overpass `<= 6` boîtes `1,2 km × 1,2 km` (`< 10 km²`), concurrence `1`, bascule 3 miroirs & backoff `429`/`504`. |
+| `REQ-LIVE-06` | `three/threeEngine.test.ts` — Isoligne LPN non occlusive & `setSnowpack` | Présence de `localSnowRim` (`THREE.LineLoop` pointillé, aucun plan translucide occlusif), isoligne cyan `fwidth()` dans `terrainShader.ts`, transitions uniformes `uSnowpackActive` / `uSnowpackCover` / `uSnowpackBaseM` pour `null`, `0 cm`, `15 cm`, `90 cm`. |
 | `REQ-UX-01` / v1.2 | `state.test.ts` — Sérialisation URL | Aller-retour exact de `mood`, `buildings`, `live`, `liveDate` sans régression des paramètres v1.1. |
 
 ### 6.3. Vérification Visuelle Navigateur (Desktop `1280×800` & Mobile `390×844`)

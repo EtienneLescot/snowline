@@ -9,6 +9,8 @@
     "test": "vitest run",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
+    "bake:buildings": "node scripts/bake-buildings.mjs",
+    "upload:r2": "node scripts/upload-r2.mjs",
     "stage:deploy": "npm run build && node scripts/stage-deploy.mjs",
     "deploy:cloudflare": "npm run stage:deploy && npx wrangler deploy"
   },

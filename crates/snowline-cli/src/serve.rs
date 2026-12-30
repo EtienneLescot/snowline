@@ -127,9 +127,9 @@ async fn api_pack_file(
     State(st): State<Arc<ServeState>>,
     AxumPath((slug, filename)): AxumPath<(String, String)>,
 ) -> Response {
-    // Allow only the 3 canonical Domain3DPack files (prevents path traversal).
+    // Allow only the 4 canonical Domain3DPack files (prevents path traversal).
     let content_type = match filename.as_str() {
-        "manifest.json" | "vectors.json" => "application/json",
+        "manifest.json" | "vectors.json" | "buildings.json" => "application/json",
         "heightmap.bin" => "application/octet-stream",
         _ => return (StatusCode::BAD_REQUEST, "invalid pack file").into_response(),
     };
@@ -141,6 +141,15 @@ async fn api_pack_file(
     let target = packs_root.join(&slug).join(&filename);
 
     if !target.is_file() {
+        // Optional pre-baked buildings.json never triggers an on-demand DEM pack rebuild.
+        if filename == "buildings.json" {
+            return (
+                StatusCode::NOT_FOUND,
+                [(header::CONTENT_TYPE, "application/json")],
+                r#"{"error":"buildings_not_found"}"#,
+            )
+                .into_response();
+        }
         if !st.auto_export_3d {
             return (StatusCode::NOT_FOUND, "pack not pre-exported").into_response();
         }

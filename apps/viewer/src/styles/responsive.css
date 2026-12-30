@@ -1298,6 +1298,41 @@
     padding: 4px 8px;
     font-size: 11px;
   }
+
+  /* v1.3 Visual key pill & LPN/Snowpack blocks on 390px phone */
+  .exp-visual-key {
+    top: 8px;
+    left: 8px;
+    right: 8px;
+    border-radius: 10px;
+    padding: 4px 8px;
+    font-size: 10px;
+    gap: 3px 6px;
+    max-width: calc(100% - 16px);
+  }
+
+  .exp-canvas-host.has-pin .exp-visual-key {
+    top: 44px;
+  }
+
+  .exp-visual-key .vk-item {
+    white-space: normal;
+    line-height: 1.25;
+  }
+
+  .exp-visual-key .vk-sep {
+    display: none;
+  }
+
+  .sp-head {
+    flex-wrap: wrap;
+    gap: 3px 6px;
+  }
+
+  .mdc-head {
+    gap: 6px;
+    flex-wrap: wrap;
+  }
 }
 
 /* ==========================================================================

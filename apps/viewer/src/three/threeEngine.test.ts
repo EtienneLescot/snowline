@@ -165,7 +165,7 @@ function makeWeather(overrides: Partial<LiveWeatherSnapshot> = {}): LiveWeatherS
   return base as LiveWeatherSnapshot;
 }
 
-describe('terrainShader & atmosphere moods (REQ-MOOD-01..03)', () => {
+describe('terrainShader & atmosphere moods (REQ-MOOD-01..03, REQ-LIVE-06)', () => {
   const allMoods: AtmosphereMood[] = [
     'carto_alpine',
     'bluebird_snow',
@@ -189,7 +189,7 @@ describe('terrainShader & atmosphere moods (REQ-MOOD-01..03)', () => {
     expect(getMoodScenePalette('night_ski', false).backgroundHex).toBe(0x050a18);
   });
 
-  it('creates terrain material with exag/mood/fog uniforms and syncs moods cleanly', () => {
+  it('creates terrain material with exag/mood/fog/snowpack uniforms and fwidth cyan LPN isoline', () => {
     const mat = createAlpineTerrainMaterial({
       minElevM: 1480,
       maxElevM: 2320,
@@ -204,11 +204,24 @@ describe('terrainShader & atmosphere moods (REQ-MOOD-01..03)', () => {
     expect(mat.uniforms.uExag.value).toBe(1.6);
     expect(mat.uniforms.uFogDensity.value).toBeGreaterThan(0);
 
+    // Default snowpack uniforms (`REQ-LIVE-06`): inactive -> stylized winter mood
+    expect(mat.uniforms.uSnowpackActive.value).toBe(0.0);
+    expect(mat.uniforms.uSnowpackCover.value).toBe(1.0);
+    expect(mat.uniforms.uSnowpackBaseM.value).toBe(0.0);
+
+    // Verify GLSL defines decoupled snowpack uniforms & crisp fwidth cyan isoline
+    expect(mat.fragmentShader).toContain('uniform float uSnowpackActive');
+    expect(mat.fragmentShader).toContain('uniform float uSnowpackCover');
+    expect(mat.fragmentShader).toContain('uniform float uSnowpackBaseM');
+    expect(mat.fragmentShader).toContain('fwidth(vElevM)');
+
     syncTerrainMaterialMood(mat, 'alpenglow', false);
     expect(mat.uniforms.uMood.value).toBe(atmosphereMoodToInt('alpenglow'));
     expect((mat.uniforms.uFogColor.value as THREE.Color).getHex()).toBe(
       getMoodScenePalette('alpenglow', false).fogHex,
     );
+    // Syncing mood must not clobber snowpack uniforms
+    expect(mat.uniforms.uSnowpackActive.value).toBe(0.0);
     mat.dispose();
   });
 });
@@ -352,8 +365,90 @@ describe('weatherParticles (REQ-LIVE-04)', () => {
   });
 });
 
-describe('pinBeacon (REQ-GEO-02) & BuiltDiorama integration', () => {
-  it('mounts buildings, weather, pin, and local snowline inside contentGroup and adapts black run contrast', () => {
+describe('pinBeacon (REQ-GEO-02) & BuiltDiorama integration (REQ-LIVE-06)', () => {
+  it('replaces occluding snow plane with non-occluding perimeter LineLoop rim and supports decoupled setSnowpack', () => {
+    const pack = makeSyntheticPack();
+    const diorama = buildDiorama(pack, '#38bdf8', {
+      exag: 1.0,
+      floorYWorld: 14.0,
+      colorBy: 'difficulty',
+      terrainMode: 'alpine_topo',
+      mood: 'bluebird_snow',
+      lightTheme: false,
+      snowlineEnabled: false,
+      snowlineM: 2000,
+    });
+
+    // Must have NO filled occluding snow plane Mesh — only terrainMesh & skirtMesh are direct Meshes in contentGroup
+    const directMeshes = diorama.contentGroup.children.filter((c) => c instanceof THREE.Mesh);
+    expect(directMeshes).toEqual([diorama.terrainMesh, diorama.skirtMesh]);
+    expect('localSnowPlane' in diorama).toBe(false);
+
+    // Non-occluding perimeter rim is a dashed THREE.LineLoop mounted in contentGroup
+    expect(diorama.localSnowRim).toBeInstanceOf(THREE.LineLoop);
+    expect(diorama.localSnowRim.material).toBeInstanceOf(THREE.LineDashedMaterial);
+    expect(diorama.contentGroup.children).toContain(diorama.localSnowRim);
+    expect(diorama.localSnowRim.visible).toBe(false);
+
+    // Enabling snowline shows crisp dashed perimeter rim by default and updates shader uniforms
+    diorama.setSnowline(true, 1900);
+    expect(diorama.localSnowRim.visible).toBe(true);
+    expect(diorama.localSnowRim.position.y).toBeCloseTo(1900 * WORLD_SCALE);
+    expect(diorama.terrainMat.uniforms.uSnowlineEnabled.value).toBe(1);
+    expect(diorama.terrainMat.uniforms.uSnowlineM.value).toBe(1900);
+
+    // Explicit `showPerimeterRim = false` hides outer rim while keeping terrain isoline active
+    diorama.setSnowline(true, 1950, false);
+    expect(diorama.localSnowRim.visible).toBe(false);
+    expect(diorama.terrainMat.uniforms.uSnowlineEnabled.value).toBe(1);
+    expect(diorama.terrainMat.uniforms.uSnowlineM.value).toBe(1950);
+
+    // Re-enabling outer rim
+    diorama.setSnowline(true, 1900, true);
+    expect(diorama.localSnowRim.visible).toBe(true);
+
+    // Real Ground Snowpack (`setSnowpack`) uniform transitions — completely independent of cyan LPN!
+    expect(diorama.terrainMat.uniforms.uSnowpackActive.value).toBe(0.0);
+
+    // 0 cm -> bare ground even in bluebird_snow mood
+    diorama.setSnowpack(0, 1800);
+    expect(diorama.terrainMat.uniforms.uSnowpackActive.value).toBe(1.0);
+    expect(diorama.terrainMat.uniforms.uSnowpackCover.value).toBe(0.0);
+    expect(diorama.terrainMat.uniforms.uSnowpackBaseM.value).toBeGreaterThan(
+      pack.manifest.bounds_m.terrain_max_y_m,
+    );
+    // Cyan LPN stays untouched!
+    expect(diorama.terrainMat.uniforms.uSnowlineM.value).toBe(1900);
+
+    // 15 cm -> light patchy snow (cover = 15/60 = 0.25), realistic base below gridElevM
+    diorama.setSnowpack(15, 1800);
+    expect(diorama.terrainMat.uniforms.uSnowpackActive.value).toBe(1.0);
+    expect(diorama.terrainMat.uniforms.uSnowpackCover.value).toBeCloseTo(0.25, 5);
+    expect(diorama.terrainMat.uniforms.uSnowpackBaseM.value).toBeCloseTo(1680, 5);
+
+    // 90 cm -> deep snowpack blanket (cover clamped to 1.0), base pushed lower
+    diorama.setSnowpack(90, 1800);
+    expect(diorama.terrainMat.uniforms.uSnowpackActive.value).toBe(1.0);
+    expect(diorama.terrainMat.uniforms.uSnowpackCover.value).toBe(1.0);
+    expect(diorama.terrainMat.uniforms.uSnowpackBaseM.value).toBeCloseTo(1080, 5);
+
+    // Switching mood or snowline must preserve active real ground snowpack uniforms
+    diorama.setMood('alpenglow', false);
+    diorama.setSnowline(true, 2100, true);
+    expect(diorama.terrainMat.uniforms.uSnowpackActive.value).toBe(1.0);
+    expect(diorama.terrainMat.uniforms.uSnowpackCover.value).toBe(1.0);
+    expect(diorama.terrainMat.uniforms.uSnowpackBaseM.value).toBeCloseTo(1080, 5);
+
+    // Passing `null` restores normal stylized winter rendering
+    diorama.setSnowpack(null);
+    expect(diorama.terrainMat.uniforms.uSnowpackActive.value).toBe(0.0);
+    expect(diorama.terrainMat.uniforms.uSnowpackCover.value).toBe(1.0);
+    expect(diorama.terrainMat.uniforms.uSnowpackBaseM.value).toBe(0.0);
+
+    diorama.dispose();
+  });
+
+  it('mounts buildings, weather, pin, and localSnowRim inside contentGroup and adapts black run contrast', () => {
     const pack = makeSyntheticPack();
     const diorama = buildDiorama(pack, '#38bdf8', {
       exag: 1.0,
@@ -378,10 +473,10 @@ describe('pinBeacon (REQ-GEO-02) & BuiltDiorama integration', () => {
     diorama.setMood('night_ski', false);
     expect(runCol.getX(0)).toBeGreaterThan(0.9);
 
-    // Independent per-diorama snowline for Vue Live
+    // Independent per-diorama non-occluding snowline rim for Vue Live
     diorama.setSnowline(true, 1900, true);
-    expect(diorama.localSnowPlane.visible).toBe(true);
-    expect(diorama.localSnowPlane.position.y).toBeCloseTo(1900 * WORLD_SCALE);
+    expect(diorama.localSnowRim.visible).toBe(true);
+    expect(diorama.localSnowRim.position.y).toBeCloseTo(1900 * WORLD_SCALE);
 
     // Pin beacon rotates accurately with contentGroup
     diorama.contentGroup.rotation.y = Math.PI / 2;
@@ -428,7 +523,7 @@ describe('pinBeacon (REQ-GEO-02) & BuiltDiorama integration', () => {
     diorama.setWeather(makeWeather());
     diorama.updateVerticalExaggeration(1.8, 14.0 * 1.8);
     expect(diorama.terrainMat.uniforms.uExag.value).toBe(1.8);
-    expect(diorama.localSnowPlane.position.y).toBeCloseTo(1900 * WORLD_SCALE * 1.8);
+    expect(diorama.localSnowRim.position.y).toBeCloseTo(1900 * WORLD_SCALE * 1.8);
 
     diorama.tickEffects(0.016, 1.25);
     diorama.dispose();
