@@ -4,6 +4,8 @@ import { t } from '../i18n';
 import { MAX_COMPARE_SLOTS, store } from '../state';
 import { slotColor, slotLabel, slotTextColor } from '../units';
 
+let dockResizeObserver: ResizeObserver | null = null;
+
 function escHtml(str: string): string {
   return str
     .replace(/&/g, '&amp;')
@@ -15,6 +17,11 @@ function escHtml(str: string): string {
 export function renderComparisonDock(container: HTMLElement): void {
   const s = store.state;
   const slugs = s.compareSlugs;
+
+  if (dockResizeObserver) {
+    dockResizeObserver.disconnect();
+    dockResizeObserver = null;
+  }
 
   if (slugs.length === 0) {
     container.innerHTML = '';
@@ -114,4 +121,36 @@ export function renderComparisonDock(container: HTMLElement): void {
   container.querySelector('#dock-3d')?.addEventListener('click', () => {
     store.openCompare3D();
   });
+
+  const slotsEl = container.querySelector<HTMLElement>('.dock-slots');
+  if (slotsEl) {
+    const syncOverflowMask = () => {
+      const maxScroll = slotsEl.scrollWidth - slotsEl.clientWidth;
+      slotsEl.classList.toggle('has-overflow-left', slotsEl.scrollLeft > 2);
+      slotsEl.classList.toggle(
+        'has-overflow-right',
+        maxScroll > 2 && slotsEl.scrollLeft < maxScroll - 2,
+      );
+    };
+
+    slotsEl.addEventListener(
+      'wheel',
+      (ev) => {
+        if (
+          Math.abs(ev.deltaY) > Math.abs(ev.deltaX) &&
+          slotsEl.scrollWidth > slotsEl.clientWidth
+        ) {
+          ev.preventDefault();
+          slotsEl.scrollLeft += ev.deltaY;
+        }
+      },
+      { passive: false },
+    );
+    slotsEl.addEventListener('scroll', syncOverflowMask, { passive: true });
+    requestAnimationFrame(syncOverflowMask);
+    if (typeof ResizeObserver !== 'undefined') {
+      dockResizeObserver = new ResizeObserver(syncOverflowMask);
+      dockResizeObserver.observe(slotsEl);
+    }
+  }
 }

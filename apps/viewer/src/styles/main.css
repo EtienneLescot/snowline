@@ -2,6 +2,7 @@
 
 :root,
 [data-theme='dark'] {
+  color-scheme: dark;
   --bg-app: #0b1017;
   --bg-surface: #121a25;
   --bg-elevated: #182332;
@@ -29,6 +30,7 @@
 }
 
 [data-theme='topo_light'] {
+  color-scheme: light;
   --bg-app: #f3f2ec;
   --bg-surface: #faf9f5;
   --bg-elevated: #ffffff;
@@ -57,6 +59,30 @@
 
 * {
   box-sizing: border-box;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 99px;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: var(--text-muted);
+}
+
+*::-webkit-scrollbar-corner {
+  background: transparent;
 }
 
 html,
@@ -1711,8 +1737,40 @@ input[type='range'] {
   flex-wrap: nowrap;
   overflow-x: auto;
   overflow-y: hidden;
-  scrollbar-width: thin;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
   padding: 2px 0;
+}
+
+.dock-slots::-webkit-scrollbar {
+  display: none;
+}
+
+.dock-slots.has-overflow-right {
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent 100%);
+  mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent 100%);
+}
+
+.dock-slots.has-overflow-left {
+  -webkit-mask-image: linear-gradient(to right, transparent 0%, #000 22px);
+  mask-image: linear-gradient(to right, transparent 0%, #000 22px);
+}
+
+.dock-slots.has-overflow-left.has-overflow-right {
+  -webkit-mask-image: linear-gradient(
+    to right,
+    transparent 0%,
+    #000 22px,
+    #000 calc(100% - 28px),
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to right,
+    transparent 0%,
+    #000 22px,
+    #000 calc(100% - 28px),
+    transparent 100%
+  );
 }
 
 .dock-actions {
@@ -1746,7 +1804,7 @@ input[type='range'] {
 }
 
 .dock-pill-name {
-  max-width: 148px;
+  max-width: 158px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

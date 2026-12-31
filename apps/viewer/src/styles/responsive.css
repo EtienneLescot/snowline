@@ -27,6 +27,19 @@
   .topnav-select {
     max-width: 170px;
   }
+
+  .compare-dock {
+    padding: 7px 12px;
+    gap: 8px;
+  }
+
+  .dock-slots {
+    gap: 5px;
+  }
+
+  .dock-pill-name {
+    max-width: 126px;
+  }
 }
 
 /* ==========================================================================
