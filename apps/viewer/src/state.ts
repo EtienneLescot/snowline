@@ -8,6 +8,13 @@ import {
   type NormMethod,
   type ScoringPreset,
 } from './scoring';
+import {
+  parseCameraParam,
+  parsePinParam,
+  type ShareableScreen,
+  type ShareCameraState,
+  type SharePinState,
+} from './services/shareService';
 import type {
   AtmosphereMood,
   CatalogEntry,
@@ -75,6 +82,7 @@ export interface AppState {
   toastMessage: string | null;
   commandPaletteOpen: boolean;
   commandPaletteMode: CommandPaletteMode;
+  sharePopoverOpen: boolean;
   regionalPickerDomainSlug: string | null;
 }
 
@@ -133,6 +141,9 @@ class Store {
   state: AppState;
   private listeners = new Set<Listener>();
   private toastTimer: number | null = null;
+  private pendingShareCamera: ShareCameraState | null = null;
+  private pendingSharePin: SharePinState | null = null;
+  private shareProvider: ShareableScreen | null = null;
 
   constructor() {
     let storedSlugs: string[] = [];
@@ -189,6 +200,7 @@ class Store {
       toastMessage: null,
       commandPaletteOpen: false,
       commandPaletteMode: 'search',
+      sharePopoverOpen: false,
       regionalPickerDomainSlug: null,
     };
 
@@ -357,6 +369,36 @@ class Store {
     if (this.state.climateMode !== 'off' && this.state.route === 'compare-3d') {
       this.state.align = 'absolute';
     }
+
+    // Extended 3D share parameters (`REQ-SHR-01`, `REQ-SHR-02`)
+    const liftsRaw = qs.get('lifts');
+    if (liftsRaw !== null) {
+      const low = liftsRaw.trim().toLowerCase();
+      if (low === '0' || low === 'false' || low === 'off') this.state.showLifts = false;
+      else if (low === '1' || low === 'true' || low === 'on') this.state.showLifts = true;
+    } else {
+      this.state.showLifts = true;
+    }
+    const dagRaw = qs.get('dag');
+    if (dagRaw !== null) {
+      const low = dagRaw.trim().toLowerCase();
+      if (low === '1' || low === 'true' || low === 'on') this.state.showDagChain = true;
+      else if (low === '0' || low === 'false' || low === 'off') this.state.showDagChain = false;
+    } else {
+      this.state.showDagChain = false;
+    }
+    const contourRaw = qs.get('contour');
+    if (contourRaw !== null) {
+      const low = contourRaw.trim().toLowerCase();
+      if (low === '1' || low === 'true' || low === 'on') this.state.showHoverContour = true;
+      else if (low === '0' || low === 'false' || low === 'off') this.state.showHoverContour = false;
+    } else {
+      this.state.showHoverContour = false;
+    }
+
+    this.pendingShareCamera = parseCameraParam(qs.get('cam'));
+    this.pendingSharePin = parsePinParam(qs.get('pin'));
+    this.state.sharePopoverOpen = false;
     const preset = qs.get('preset');
     if (
       preset === 'balanced_explorer' ||
@@ -409,6 +451,9 @@ class Store {
       if (s.showBuildings) qs.set('buildings', '1');
       if (s.climateMode !== 'off') qs.set('climate', s.climateMode);
       if (s.climateMode === 'date' && s.liveWeatherDate) qs.set('liveDate', s.liveWeatherDate);
+      if (!s.showLifts) qs.set('lifts', '0');
+      if (s.showDagChain) qs.set('dag', '1');
+      if (s.showHoverContour) qs.set('contour', '1');
     }
     if (s.route === 'bible' || s.route === 'versus') {
       if (s.preset !== 'balanced_explorer') qs.set('preset', s.preset);
@@ -473,12 +518,54 @@ class Store {
   openCommandPalette(mode?: CommandPaletteMode): void {
     this.state.commandPaletteMode = mode ?? this.defaultCommandPaletteMode();
     this.state.commandPaletteOpen = true;
+    this.state.sharePopoverOpen = false;
     this.emit();
   }
 
   closeCommandPalette(): void {
     if (!this.state.commandPaletteOpen) return;
     this.state.commandPaletteOpen = false;
+    this.emit();
+  }
+
+  peekPendingShareCamera(): ShareCameraState | null {
+    return this.pendingShareCamera;
+  }
+
+  consumePendingShareCamera(): ShareCameraState | null {
+    const cam = this.pendingShareCamera;
+    this.pendingShareCamera = null;
+    return cam;
+  }
+
+  peekPendingSharePin(): SharePinState | null {
+    return this.pendingSharePin;
+  }
+
+  consumePendingSharePin(): SharePinState | null {
+    const pin = this.pendingSharePin;
+    this.pendingSharePin = null;
+    return pin;
+  }
+
+  registerShareProvider(provider: ShareableScreen | null): void {
+    this.shareProvider = provider;
+  }
+
+  getShareProvider(): ShareableScreen | null {
+    return this.shareProvider;
+  }
+
+  toggleSharePopover(): void {
+    const next = !this.state.sharePopoverOpen;
+    this.state.sharePopoverOpen = next;
+    if (next) this.state.commandPaletteOpen = false;
+    this.emit();
+  }
+
+  closeSharePopover(): void {
+    if (!this.state.sharePopoverOpen) return;
+    this.state.sharePopoverOpen = false;
     this.emit();
   }
 
@@ -493,6 +580,9 @@ class Store {
       this.state.exploreSlug = exploreSlug;
     }
     this.state.route = route;
+    this.state.sharePopoverOpen = false;
+    this.pendingShareCamera = null;
+    this.pendingSharePin = null;
     this.syncUrl(true);
     this.emit();
   }
@@ -581,6 +671,9 @@ class Store {
       this.state.align = 'absolute';
     }
     this.state.route = 'compare-3d';
+    this.state.sharePopoverOpen = false;
+    this.pendingShareCamera = null;
+    this.pendingSharePin = null;
     this.syncUrl(true);
     this.emit();
   }

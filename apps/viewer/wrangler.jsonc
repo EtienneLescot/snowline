@@ -14,7 +14,16 @@
     "directory": "./dist-deploy",
     "binding": "ASSETS",
     "not_found_handling": "single-page-application",
-    "run_worker_first": ["/packs/*"]
+    "run_worker_first": [
+      "/packs/*",
+      "/",
+      "/bible",
+      "/compare-3d",
+      "/explore",
+      "/explore/*",
+      "/versus",
+      "/methodology"
+    ]
   },
   "observability": {
     "enabled": true,

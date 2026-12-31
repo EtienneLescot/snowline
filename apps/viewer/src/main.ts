@@ -7,12 +7,14 @@ import { renderCommandPalette } from './components/CommandPalette';
 import { renderComparisonDock } from './components/ComparisonDock';
 import { MobileDrawerController } from './components/MobileDrawers';
 import { renderRegionalPassPicker } from './components/RegionalPassPicker';
+import { renderSharePopover } from './components/SharePopover';
 import { renderTopNav } from './components/TopNav';
 import { BibleScreen } from './screens/BibleScreen';
 import { Compare3DScreen } from './screens/Compare3DScreen';
 import { Explore3DScreen } from './screens/Explore3DScreen';
 import { MethodologyScreen } from './screens/MethodologyScreen';
 import { VersusScreen } from './screens/VersusScreen';
+import { buildShareSummary } from './services/shareService';
 import { store, type ScreenRoute } from './state';
 
 interface DisposableScreen {
@@ -28,6 +30,7 @@ appRoot.innerHTML = `
       <div id="slot-mobile-drawers"></div>
     </div>
     <div id="slot-dock"></div>
+    <div id="slot-share"></div>
     <div id="slot-cmd"></div>
     <div id="slot-rp"></div>
     <div id="slot-toast"></div>
@@ -39,6 +42,7 @@ const topnavHost = appRoot.querySelector<HTMLElement>('#slot-topnav')!;
 const screenHost = appRoot.querySelector<HTMLElement>('#slot-screen')!;
 const mobileDrawersHost = appRoot.querySelector<HTMLElement>('#slot-mobile-drawers')!;
 const dockHost = appRoot.querySelector<HTMLElement>('#slot-dock')!;
+const shareHost = appRoot.querySelector<HTMLElement>('#slot-share')!;
 const cmdHost = appRoot.querySelector<HTMLElement>('#slot-cmd')!;
 const rpHost = appRoot.querySelector<HTMLElement>('#slot-rp')!;
 const toastHost = appRoot.querySelector<HTMLElement>('#slot-toast')!;
@@ -83,6 +87,14 @@ function syncThemeColorMeta(): void {
   }
 }
 
+function syncDocumentTitle(): void {
+  const pin = store.getShareProvider()?.getSharePinState?.() ?? null;
+  const summary = buildShareSummary(store.state, pin);
+  if (summary.title && document.title !== summary.title) {
+    document.title = summary.title;
+  }
+}
+
 function renderChrome(): void {
   syncThemeColorMeta();
   renderTopNav(topnavHost);
@@ -97,6 +109,8 @@ function renderChrome(): void {
   const msg = store.state.toastMessage;
   toastHost.innerHTML = msg ? `<div class="toast-banner">${msg}</div>` : '';
   mountRouteIfNeeded(store.state.route);
+  renderSharePopover(shareHost);
+  syncDocumentTitle();
 }
 
 // Global Command Palette shortcut (Ctrl+K / Cmd+K / `/`)
@@ -106,6 +120,7 @@ window.addEventListener('keydown', (e) => {
     if (store.state.commandPaletteOpen) {
       store.closeCommandPalette();
     } else {
+      if (store.state.sharePopoverOpen) store.closeSharePopover();
       store.openCommandPalette();
     }
   } else if (
@@ -115,6 +130,7 @@ window.addEventListener('keydown', (e) => {
     !(e.target instanceof HTMLSelectElement)
   ) {
     e.preventDefault();
+    if (store.state.sharePopoverOpen) store.closeSharePopover();
     store.openCommandPalette();
   }
 });

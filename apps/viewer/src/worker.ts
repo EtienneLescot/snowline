@@ -1,7 +1,12 @@
-// Cloudflare Worker gateway for Snowline (`REQ-R2-01`).
+// Cloudflare Worker gateway for Snowline (`REQ-R2-01`, `REQ-SHR-05`).
 // - Serves `GET/HEAD /packs/{slug}/{file}` from Cloudflare R2 (`env.PACKS`) with edge caching
 //   and strict JSON 404 responses (never HTML SPA fallback!).
+// - Rewrites Open Graph / Twitter Card / `<title>` meta tags dynamically on HTML navigation routes
+//   (`/`, `/bible`, `/compare-3d`, `/explore`, `/explore/*`, `/versus`, `/methodology`) using an
+//   isolate-cached compact domain index from `/catalog.json`.
 // - Delegates all other routes cleanly to Static Assets (`env.ASSETS`).
+
+import { buildSocialMeta, injectSocialMetaHtml, type CompactDomainMeta } from './socialMeta';
 
 interface R2ObjectLike {
   readonly key: string;
@@ -32,6 +37,16 @@ interface ExecutionContextLike {
   waitUntil(promise: Promise<unknown>): void;
 }
 
+interface RawCatalogRow {
+  slug?: unknown;
+  name?: unknown;
+  primary_country_iso2?: unknown;
+  groomed_surface_3d_ha?: unknown;
+  effective_linear_3d_km?: unknown;
+  elevation_min_m?: unknown;
+  elevation_max_m?: unknown;
+}
+
 const ALLOWED_PACK_FILES: Record<string, string> = {
   'manifest.json': 'application/json; charset=utf-8',
   'vectors.json': 'application/json; charset=utf-8',
@@ -42,8 +57,12 @@ const ALLOWED_PACK_FILES: Record<string, string> = {
 const PACK_ROUTE_RE = /^\/packs\/([a-zA-Z0-9._-]+)\/([a-zA-Z0-9._-]+)$/;
 const PACK_CACHE_CONTROL = 'public, max-age=86400';
 const MANIFEST_CACHE_CONTROL = 'public, max-age=300, s-maxage=86400';
+const HTML_META_CACHE_CONTROL = 'public, max-age=60, s-maxage=300';
 // Bump when pack metrics/manifests are re-published to R2 so Worker PoP edge caches refresh immediately.
 const EDGE_CACHE_VERSION = 'v2';
+
+// Isolate-level compact domain index cache for dynamic OG/Twitter meta tags (`REQ-SHR-05`).
+let cachedCatalogPromise: Promise<Map<string, CompactDomainMeta>> | null = null;
 
 function jsonResponse(
   status: number,
@@ -180,6 +199,114 @@ async function handlePackRequest(
   return response;
 }
 
+function isHtmlNavigationRoute(pathname: string): boolean {
+  const normalized = pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname;
+  return (
+    normalized === '/' ||
+    normalized === '/bible' ||
+    normalized === '/compare-3d' ||
+    normalized === '/explore' ||
+    normalized.startsWith('/explore/') ||
+    normalized === '/versus' ||
+    normalized === '/methodology'
+  );
+}
+
+function routeNeedsCatalogLookup(url: URL): boolean {
+  const normalized = url.pathname.length > 1 ? url.pathname.replace(/\/+$/, '') : url.pathname;
+  if (normalized.startsWith('/explore/')) return true;
+  if (
+    (normalized === '/compare-3d' || normalized === '/versus') &&
+    Boolean(url.searchParams.get('domains')?.trim())
+  ) {
+    return true;
+  }
+  return false;
+}
+
+async function getCompactCatalogMap(
+  origin: string,
+  assets: AssetsFetcherLike,
+): Promise<Map<string, CompactDomainMeta>> {
+  if (!cachedCatalogPromise) {
+    cachedCatalogPromise = (async () => {
+      const map = new Map<string, CompactDomainMeta>();
+      try {
+        const res = await assets.fetch(new Request(new URL('/catalog.json', origin)));
+        if (!res.ok) {
+          cachedCatalogPromise = null;
+          return map;
+        }
+        const rows = (await res.json()) as unknown;
+        if (!Array.isArray(rows)) {
+          cachedCatalogPromise = null;
+          return map;
+        }
+        for (const item of rows as RawCatalogRow[]) {
+          if (typeof item?.slug !== 'string' || typeof item?.name !== 'string') continue;
+          map.set(item.slug.toLowerCase(), {
+            name: item.name,
+            country:
+              typeof item.primary_country_iso2 === 'string' ? item.primary_country_iso2 : null,
+            surfHa:
+              typeof item.groomed_surface_3d_ha === 'number'
+                ? item.groomed_surface_3d_ha
+                : undefined,
+            linKm:
+              typeof item.effective_linear_3d_km === 'number'
+                ? item.effective_linear_3d_km
+                : undefined,
+            elevMinM: typeof item.elevation_min_m === 'number' ? item.elevation_min_m : undefined,
+            elevMaxM: typeof item.elevation_max_m === 'number' ? item.elevation_max_m : undefined,
+          });
+        }
+        return map;
+      } catch {
+        cachedCatalogPromise = null;
+        return map;
+      }
+    })();
+  }
+  return cachedCatalogPromise;
+}
+
+async function handleHtmlNavigationRequest(
+  request: Request,
+  url: URL,
+  env: WorkerEnv,
+): Promise<Response> {
+  const method = request.method.toUpperCase();
+  if (method !== 'GET' && method !== 'HEAD') {
+    return env.ASSETS.fetch(request);
+  }
+
+  const indexReq = new Request(new URL('/index.html', url.origin), { method: 'GET' });
+  const [indexRes, catalogMap] = await Promise.all([
+    env.ASSETS.fetch(indexReq),
+    routeNeedsCatalogLookup(url)
+      ? getCompactCatalogMap(url.origin, env.ASSETS)
+      : Promise.resolve(new Map<string, CompactDomainMeta>()),
+  ]);
+
+  if (!indexRes.ok) {
+    return env.ASSETS.fetch(request);
+  }
+
+  const rawHtml = await indexRes.text();
+  const meta = buildSocialMeta(url, (slug) => catalogMap.get(slug));
+  const rewrittenHtml = injectSocialMetaHtml(rawHtml, meta);
+
+  const headers = new Headers({
+    'Content-Type': 'text/html; charset=utf-8',
+    'Cache-Control': HTML_META_CACHE_CONTROL,
+  });
+
+  return new Response(method === 'HEAD' ? null : rewrittenHtml, {
+    status: 200,
+    headers,
+  });
+}
+
 export default {
   async fetch(
     request: Request,
@@ -189,6 +316,9 @@ export default {
     const url = new URL(request.url);
     if (url.pathname.startsWith('/packs/')) {
       return handlePackRequest(request, url, env, ctx);
+    }
+    if (isHtmlNavigationRoute(url.pathname)) {
+      return handleHtmlNavigationRequest(request, url, env);
     }
     return env.ASSETS.fetch(request);
   },

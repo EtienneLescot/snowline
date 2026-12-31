@@ -176,7 +176,8 @@ kbd {
 .topnav-right {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
+  min-width: 0;
 }
 
 .brand-btn {
@@ -188,6 +189,8 @@ kbd {
   color: var(--text-main);
   cursor: pointer;
   padding: 4px 6px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .brand-word {
@@ -201,6 +204,7 @@ kbd {
   display: flex;
   align-items: center;
   gap: 2px;
+  flex-shrink: 0;
 }
 
 .nav-tab {
@@ -208,7 +212,7 @@ kbd {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 7px 12px;
+  padding: 7px 11px;
   border: none;
   border-radius: 7px;
   background: transparent;
@@ -216,6 +220,8 @@ kbd {
   font-weight: 500;
   cursor: pointer;
   transition: 0.15s ease;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .nav-tab:hover {
@@ -242,15 +248,35 @@ kbd {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
+  gap: 12px;
   padding: 6px 10px;
-  min-width: 210px;
+  min-width: 190px;
+  max-width: 240px;
   border-radius: 8px;
   border: 1px solid var(--border);
   background: var(--bg-app);
   color: var(--text-muted);
   cursor: pointer;
   font-size: 12.5px;
+  white-space: nowrap;
+  min-height: 32px;
+}
+
+.search-trigger span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.search-trigger kbd {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.topnav .pill-btn {
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .search-trigger:hover {
@@ -2316,7 +2342,10 @@ input[type='range'] {
 .toast-banner {
   position: fixed;
   top: 64px;
-  right: 18px;
+  left: 50%;
+  right: auto;
+  transform: translateX(-50%);
+  max-width: calc(100vw - 24px);
   z-index: 60;
   background: var(--bg-elevated);
   border: 1px solid var(--accent);
@@ -2325,6 +2354,7 @@ input[type='range'] {
   border-radius: 9px;
   box-shadow: var(--shadow);
   font-size: 12.5px;
+  text-align: center;
 }
 
 .empty-state {
@@ -3807,4 +3837,292 @@ input[type='range'] {
 
 .ha-cue.is-below {
   color: var(--amber);
+}
+
+/* ==========================================================================
+   v1.5 (`REQ-SHR-03`): TopNav Share Button & Responsive Share Popover
+   ========================================================================== */
+
+.share-nav-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.share-nav-btn svg {
+  flex-shrink: 0;
+}
+
+.share-nav-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.share-nav-btn.active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+@keyframes sharePopoverIn {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.share-popover {
+  position: fixed;
+  top: 58px;
+  right: 12px;
+  z-index: 48;
+  width: min(340px, calc(100vw - 16px));
+  max-width: calc(100vw - 16px);
+  overflow-y: auto;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  box-shadow: var(--shadow);
+  padding: 12px 14px 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  animation: sharePopoverIn 0.14s ease-out;
+}
+
+.share-pop-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.share-pop-title {
+  font-family: 'Space Grotesk', sans-serif;
+  font-size: 13.5px;
+  font-weight: 700;
+  line-height: 1.3;
+  color: var(--text-main);
+  min-width: 0;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+.share-pop-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--text-muted);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: 0.14s ease;
+}
+
+.share-pop-close:hover {
+  color: var(--text-main);
+  border-color: var(--border-strong);
+}
+
+.share-section {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.share-section-sep {
+  padding-top: 9px;
+  border-top: 1px solid var(--border);
+}
+
+.share-section-label {
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+}
+
+.share-url-row {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+}
+
+.share-url-input {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg-app);
+  color: var(--text-main);
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 11.5px;
+  outline: none;
+  text-overflow: ellipsis;
+}
+
+.share-url-input:focus {
+  border-color: var(--accent);
+}
+
+.share-copy-btn {
+  flex-shrink: 0;
+  white-space: nowrap;
+  min-width: 78px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.share-copy-btn.is-copied,
+.share-act-btn.is-copied {
+  background: var(--emerald-bg);
+  border-color: var(--emerald);
+  color: var(--emerald);
+}
+
+.share-check-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--text-main);
+  cursor: pointer;
+  user-select: none;
+}
+
+.share-check-row input[type='checkbox'] {
+  accent-color: var(--accent);
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  cursor: pointer;
+}
+
+.share-check-row.is-disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.share-check-row.is-disabled input[type='checkbox'] {
+  cursor: not-allowed;
+}
+
+.share-pin-badge {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  background: var(--accent-soft);
+  border: 1px solid var(--border);
+  font-size: 11.5px;
+  color: var(--text-main);
+  min-width: 0;
+}
+
+.share-pin-ico {
+  flex-shrink: 0;
+  line-height: 1;
+}
+
+.share-pin-lbl {
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.share-pin-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-main);
+}
+
+.share-snap-actions {
+  display: flex;
+  align-items: stretch;
+  gap: 7px;
+}
+
+.share-act-btn {
+  flex: 1;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 7px 9px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.share-act-btn svg {
+  flex-shrink: 0;
+}
+
+.share-quick-col {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.share-native-btn {
+  width: 100%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 7px 10px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.share-social-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.share-social-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--text-main);
+  text-decoration: none;
+  font-size: 11.5px;
+  font-weight: 500;
+  transition: 0.14s ease;
+  white-space: nowrap;
+}
+
+.share-social-link:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--accent-soft);
 }

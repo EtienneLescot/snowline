@@ -64,6 +64,25 @@ export function renderTopNav(container: HTMLElement): void {
           <option value="lin_effective" ${s.sizeStandard === 'lin_effective' ? 'selected' : ''}>${linEffLabel}</option>
           <option value="lin_raw" ${s.sizeStandard === 'lin_raw' ? 'selected' : ''}>${linRawLabel}</option>
         </select>
+        <button
+          type="button"
+          class="pill-btn share-nav-btn ${s.sharePopoverOpen ? 'active' : ''}"
+          id="btn-share"
+          title="${t(lang, 'share_btn_tooltip')}"
+          aria-label="${t(lang, 'share_btn')}"
+          aria-expanded="${s.sharePopoverOpen}"
+          aria-haspopup="dialog"
+          aria-controls="share-popover"
+        >
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="18" cy="5" r="3"></circle>
+            <circle cx="6" cy="12" r="3"></circle>
+            <circle cx="18" cy="19" r="3"></circle>
+            <line x1="8.59" y1="13.51" x2="15.42" y2="17.49"></line>
+            <line x1="15.41" y1="6.51" x2="8.59" y2="10.49"></line>
+          </svg>
+          <span class="share-btn-label">${t(lang, 'share_btn')}</span>
+        </button>
         <button class="pill-btn" id="btn-units" title="${t(lang, 'units_tooltip')}" aria-label="${t(lang, 'units_tooltip')}">
           ${s.units === 'metric' ? 'm / ha' : s.units === 'imperial' ? 'ft / ac' : t(lang, 'unit_dual')}
         </button>
@@ -88,7 +107,13 @@ export function renderTopNav(container: HTMLElement): void {
   });
 
   container.querySelector<HTMLButtonElement>('#btn-open-cmd')?.addEventListener('click', () => {
+    if (store.state.sharePopoverOpen) store.closeSharePopover();
     store.update({ commandPaletteOpen: true }, { syncUrl: false });
+  });
+
+  container.querySelector<HTMLButtonElement>('#btn-share')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    store.toggleSharePopover();
   });
 
   container.querySelector<HTMLSelectElement>('#sel-size-std')?.addEventListener('change', (e) => {

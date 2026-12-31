@@ -1,9 +1,9 @@
 /* Snowline — Responsive Tablet & Mobile Stylesheet (`<= 1220px`, `<= 960px`, `<= 900px`, `<= 768px`, `<= 640px`) */
 
 /* ==========================================================================
-   1. Medium Desktop / Landscape Tablet (`<= 1220px`)
+   1. Medium Desktop / Landscape Tablet (`<= 1360px`, `<= 1320px`, `<= 1220px`, `<= 1180px`)
    ========================================================================== */
-@media (max-width: 1220px) {
+@media (max-width: 1360px) {
   .topnav {
     padding: 0 12px;
     gap: 8px;
@@ -11,23 +11,40 @@
 
   .topnav-left,
   .topnav-right {
-    gap: 7px;
+    gap: 6px;
   }
 
   .nav-tab {
     padding: 6px 9px;
     font-size: 12.5px;
+    gap: 5px;
   }
 
   .search-trigger {
-    min-width: 150px;
+    min-width: 148px;
+    max-width: 185px;
+    padding: 5px 8px;
     gap: 8px;
   }
 
   .topnav-select {
-    max-width: 170px;
+    max-width: 175px;
+  }
+}
+
+/* Collapse TopNav Share button to crisp icon-only at `<= 1320px` so 1280×800 stays single-line */
+@media (max-width: 1320px) {
+  .share-nav-btn {
+    padding: 5px 8px;
+    gap: 0;
   }
 
+  .share-nav-btn .share-btn-label {
+    display: none;
+  }
+}
+
+@media (max-width: 1220px) {
   .compare-dock {
     padding: 7px 12px;
     gap: 8px;
@@ -39,6 +56,83 @@
 
   .dock-pill-name {
     max-width: 126px;
+  }
+}
+
+/* Tighten TopNav cleanly for `961px–1180px` (incl. `1024×768`) so every control stays single-line */
+@media (max-width: 1180px) {
+  .topnav {
+    padding: 0 10px;
+    gap: 6px;
+  }
+
+  .topnav-left,
+  .topnav-right {
+    gap: 5px;
+  }
+
+  .brand-btn {
+    gap: 5px;
+    padding: 4px 2px;
+  }
+
+  .brand-btn svg {
+    width: 19px;
+    height: 19px;
+  }
+
+  .brand-word {
+    font-size: 13px;
+    letter-spacing: 0.08em;
+  }
+
+  .topnav-tabs {
+    gap: 1px;
+  }
+
+  .nav-tab {
+    padding: 5px 7px;
+    font-size: 12px;
+    gap: 4px;
+  }
+
+  .nav-badge {
+    font-size: 10px;
+    padding: 1px 5px;
+  }
+
+  .search-trigger {
+    min-width: 112px;
+    max-width: 138px;
+    padding: 5px 8px;
+    gap: 0;
+    font-size: 12px;
+  }
+
+  .search-trigger kbd {
+    display: none;
+  }
+
+  .topnav-select {
+    max-width: 134px;
+    padding: 5px 6px;
+    font-size: 11.5px;
+  }
+
+  .topnav .pill-btn {
+    padding: 5px 7px;
+    font-size: 11.5px;
+  }
+}
+
+@media (max-width: 1080px) {
+  .search-trigger {
+    min-width: 96px;
+    max-width: 118px;
+  }
+
+  .topnav-select {
+    max-width: 118px;
   }
 }
 
@@ -147,6 +241,7 @@
 
   .search-trigger {
     min-width: 0;
+    max-width: 220px;
     padding: 6px 10px;
     min-height: 36px;
   }
@@ -164,6 +259,11 @@
     min-height: 36px;
     padding: 5px 9px;
     white-space: nowrap;
+  }
+
+  .topnav-right .share-nav-btn {
+    min-width: 36px;
+    padding: 0 9px;
   }
 }
 
@@ -712,6 +812,12 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
+  }
+
+  .topnav-right .share-nav-btn {
+    width: 36px;
+    min-width: 36px;
+    padding: 0;
   }
 
   .nav-tab {
@@ -1288,6 +1394,8 @@
     top: 94px;
     left: 10px;
     right: 10px;
+    transform: none;
+    max-width: none;
     text-align: center;
   }
 
@@ -1371,6 +1479,29 @@
   .hover-altimeter {
     max-width: calc(100% - 16px);
   }
+
+  /* v1.5 Phone Share Popover (`390×844` zero horizontal overflow) */
+  .share-popover {
+    width: min(340px, calc(100vw - 16px));
+    padding: 11px 12px 12px;
+    gap: 10px;
+  }
+
+  .share-pop-close {
+    width: 32px;
+    height: 32px;
+  }
+
+  .share-snap-actions {
+    flex-wrap: wrap;
+  }
+
+  .share-act-btn,
+  .share-copy-btn,
+  .share-native-btn,
+  .share-social-link {
+    min-height: 36px;
+  }
 }
 
 /* ==========================================================================
@@ -1393,11 +1524,13 @@
     min-height: 38px;
   }
 
-  .check-row {
+  .check-row,
+  .share-check-row {
     min-height: 38px;
   }
 
-  .check-row input[type='checkbox'] {
+  .check-row input[type='checkbox'],
+  .share-check-row input[type='checkbox'] {
     width: 18px;
     height: 18px;
   }

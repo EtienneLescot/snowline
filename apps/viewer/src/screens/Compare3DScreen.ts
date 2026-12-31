@@ -11,6 +11,12 @@ import { t, type Lang } from '../i18n';
 import { computeAboveSnowline } from '../scoring';
 import { fetchDomainBuildings, OVERPASS_ATTRIBUTION } from '../services/buildingsApi';
 import {
+  buildShareSummary,
+  type ShareableScreen,
+  type ShareCameraState,
+  type ShareSnapshotResult,
+} from '../services/shareService';
+import {
   fetchBatchDomainWeather,
   fetchBatchWinterAverageClimate,
   getLastWinterDatePresets,
@@ -31,6 +37,7 @@ import {
   WORLD_SCALE,
   type BuiltDiorama,
 } from '../three/dioramaBuilder';
+import { compose3DSnapshot, type SnapshotDomainBadge } from '../three/snapshotComposer';
 import type {
   AtmosphereMood,
   ClimateDisplayMode,
@@ -174,9 +181,15 @@ export class Compare3DScreen {
   };
   private missingPacks = new Map<string, string>();
   private loadingSlugs = new Set<string>();
+  private shareProvider: ShareableScreen;
 
   constructor(root: HTMLElement) {
     this.root = root;
+    this.shareProvider = {
+      getShareCameraState: () => this.getShareCameraState(),
+      captureShareSnapshot: () => this.captureShareSnapshot(),
+    };
+    store.registerShareProvider(this.shareProvider);
     this.mountLayout();
     this.initWebGL();
     this.syncFromStore(true);
@@ -250,6 +263,9 @@ export class Compare3DScreen {
     this.controls.maxPolarAngle = Math.PI * 0.49;
     this.controls.minDistance = 8;
     this.controls.maxDistance = 3600;
+    this.controls.addEventListener('start', () => {
+      this.cameraAnim = null;
+    });
 
     // Studio & atmospheric lighting
     this.ambientLight = new THREE.AmbientLight(0xffffff, 0.75);
@@ -821,9 +837,9 @@ export class Compare3DScreen {
     } else if (k === 'p') {
       this.setCameraPreset('profile');
     } else if (k === 'l') {
-      store.update({ showLifts: !store.state.showLifts }, { syncUrl: false });
+      store.update({ showLifts: !store.state.showLifts });
     } else if (k === 'i') {
-      store.update({ showHoverContour: !store.state.showHoverContour }, { syncUrl: false });
+      store.update({ showHoverContour: !store.state.showHoverContour });
     }
   }
 
@@ -1528,11 +1544,113 @@ export class Compare3DScreen {
     }
 
     this.applyVisualUpdates();
-    this.focusOverview(true);
+
+    // Restore shared 3D camera pose (`REQ-SHR-02`) if present, otherwise auto-fit overview
+    const sharedCam = store.consumePendingShareCamera();
+    if (sharedCam && this.camera && this.controls) {
+      // Snap vertical alignment immediately so shared camera matches target table positions
+      for (const sl of this.slots) {
+        sl.currentY = sl.targetY;
+        sl.built.root.position.y = sl.currentY;
+      }
+      this.camera.position.set(sharedCam.px, sharedCam.py, sharedCam.pz);
+      this.controls.target.set(sharedCam.tx, sharedCam.ty, sharedCam.tz);
+      this.controls.update();
+    } else {
+      this.focusOverview(true);
+    }
+
     this.syncBuildingsState();
     this.syncClimateDataState();
     this.renderRightPanel();
     this.renderLegend();
+  }
+
+  private getShareCameraState(): ShareCameraState | null {
+    if (!this.camera || !this.controls || this.slots.length === 0) return null;
+    return {
+      px: this.camera.position.x,
+      py: this.camera.position.y,
+      pz: this.camera.position.z,
+      tx: this.controls.target.x,
+      ty: this.controls.target.y,
+      tz: this.controls.target.z,
+    };
+  }
+
+  private async captureShareSnapshot(): Promise<ShareSnapshotResult | null> {
+    if (!this.renderer || !this.camera || this.slots.length === 0) return null;
+    const s = store.state;
+    const fr = s.lang === 'fr';
+    const light = s.theme === 'topo_light';
+    const palette = getMoodScenePalette(this.getSceneMood(), light);
+    const summary = buildShareSummary(s);
+
+    this.scene.updateMatrixWorld(true);
+    const domains: SnapshotDomainBadge[] = this.slots.map((sl) => {
+      const m = sl.built.pack.manifest;
+      const wx =
+        s.climateMode === 'live' || s.climateMode === 'date'
+          ? this.liveWeatherMap.get(sl.slug)
+          : undefined;
+      const avg = s.climateMode === 'winter_avg' ? this.winterAvgMap.get(sl.slug) : undefined;
+      const weatherText = wx
+        ? `${describeWeatherIcon(wx, m.bounds_m.skiable_max_y_m)} ${fmtTempC(wx.tempP50C, s.units, s.lang)}`
+        : avg
+          ? `❄ ${fmtTempC(avg.meanWinterTempP50C, s.units, s.lang)}`
+          : undefined;
+
+      const summitM = sl.built.summitPointLocal.elevM;
+      const summitText =
+        s.align === 'base'
+          ? `▲ +${fmtElevM(Math.max(0, summitM - m.bounds_m.skiable_min_y_m), s.units, s.lang)}`
+          : `▲ ${fmtElevM(summitM, s.units, s.lang)}`;
+
+      return {
+        worldPos: sl.labelObj.getWorldPosition(new THREE.Vector3()),
+        slotColorHex: slotColor(sl.slotIndex, light),
+        slotTextHex: slotTextColor(light),
+        slotBadge: slotLabel(sl.slotIndex),
+        name: m.name,
+        statText: fmtAreaHa(m.metrics.surface.groomed_surface_3d_ha, s.units, s.lang),
+        weatherText,
+        summitWorldPos: sl.built.getSummitWorldPosition(new THREE.Vector3()),
+        summitText,
+      };
+    });
+
+    const climateBit =
+      s.climateMode === 'live'
+        ? fr
+          ? ' · Météo Live'
+          : ' · Live Weather'
+        : s.climateMode === 'date' && s.liveWeatherDate
+          ? ` · ${s.liveWeatherDate}`
+          : s.climateMode === 'winter_avg'
+            ? fr
+              ? ' · Moy. Hivernale'
+              : ' · Winter Avg'
+            : '';
+    const alignBit =
+      s.align === 'base' ? (fr ? ' · Base alignée' : ' · Aligned Base') : '';
+    const subtitle = `${fr ? 'Échelle 1:1' : '1:1 Scale'} · Exag. ${s.exag.toFixed(1)}×${alignBit}${climateBit}`;
+    const hasClimate = this.liveWeatherMap.size > 0 || this.winterAvgMap.size > 0;
+    const footerRight = hasClimate
+      ? 'snowline.etiennelescot.workers.dev · Open-Meteo'
+      : 'snowline.etiennelescot.workers.dev';
+
+    return compose3DSnapshot({
+      renderer: this.renderer,
+      scene: this.scene,
+      camera: this.camera,
+      lightTheme: light,
+      backgroundHex: palette.backgroundHex,
+      title: summary.shortTitle,
+      subtitle,
+      footerRight,
+      filename: `snowline-${summary.filenameSlug}.png`,
+      domains,
+    });
   }
 
   private applyVisualUpdates(): void {
@@ -1977,13 +2095,13 @@ export class Compare3DScreen {
     });
 
     hud.querySelector('#hud-lifts')?.addEventListener('click', () => {
-      store.update({ showLifts: !store.state.showLifts }, { syncUrl: false });
+      store.update({ showLifts: !store.state.showLifts });
     });
     hud.querySelector('#hud-dag')?.addEventListener('click', () => {
-      store.update({ showDagChain: !store.state.showDagChain }, { syncUrl: false });
+      store.update({ showDagChain: !store.state.showDagChain });
     });
     hud.querySelector('#hud-contour')?.addEventListener('click', () => {
-      store.update({ showHoverContour: !store.state.showHoverContour }, { syncUrl: false });
+      store.update({ showHoverContour: !store.state.showHoverContour });
     });
     hud.querySelector('#hud-cam-all')?.addEventListener('click', () => this.focusOverview());
     hud.querySelector('#hud-cam-top')?.addEventListener('click', () => this.setCameraPreset('top'));
@@ -3023,6 +3141,9 @@ export class Compare3DScreen {
   }
 
   dispose(): void {
+    if (store.getShareProvider() === this.shareProvider) {
+      store.registerShareProvider(null);
+    }
     cancelAnimationFrame(this.rafId);
     this.unsub?.();
     window.removeEventListener('resize', this.onResizeBound);
