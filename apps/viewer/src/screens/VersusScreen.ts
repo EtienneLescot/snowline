@@ -20,6 +20,7 @@ import {
   fmtLengthKm,
   fmtNumber,
   fmtPct,
+  fmtRatioVsBase,
   fmtSlopeDeg,
   fmtSnowCm,
   fmtSnowThresholdCm,
@@ -488,8 +489,9 @@ export class VersusScreen {
     fmt: (v: number) => string,
     lightTheme: boolean,
   ): string {
-    const base = Math.max(getter(entries[0]), 1e-6);
-    const refLabel = store.state.lang === 'fr' ? 'réf.' : 'ref.';
+    const base = getter(entries[0]);
+    const lang = store.state.lang;
+    const refLabel = lang === 'fr' ? 'réf.' : 'ref.';
     return `
       <div class="bar-group">
         <h4>${title}</h4>
@@ -497,7 +499,8 @@ export class VersusScreen {
           .map((e, i) => {
             const v = getter(e);
             const pct = Math.max(2, (v / maxVal) * 100);
-            const ratio = i === 0 ? refLabel : `×${(v / base).toFixed(2)}`;
+            const ratio =
+              i === 0 ? refLabel : fmtRatioVsBase(base > 0 ? v / base : Number.NaN, lang);
             const col = slotColor(i, lightTheme);
             return `
               <div class="hbar-row">

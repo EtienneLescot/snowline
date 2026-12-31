@@ -215,6 +215,16 @@ export function fmtPct(v: number | null | undefined, lang: Lang, decimals = 0): 
   return `${fmtNumber(v, lang, decimals)}${lang === 'fr' ? ' %' : '%'}`;
 }
 
+export function fmtRatioVsBase(ratio: number | null | undefined, lang: Lang): string {
+  if (!isValidNum(ratio) || ratio <= 0) return '—';
+  if (ratio < 0.0001) return lang === 'fr' ? '< 0,01 %' : '< 0.01%';
+  if (ratio < 0.01) return fmtPct(ratio * 100, lang, 2);
+  if (ratio < 0.1) return fmtPct(ratio * 100, lang, 1);
+  if (ratio >= 100) return `×${fmtNumber(ratio, lang, 0)}`;
+  if (ratio >= 10) return `×${fmtNumber(ratio, lang, 1)}`;
+  return `×${fmtNumber(ratio, lang, 2)}`;
+}
+
 export function fmtDays(d: number | null | undefined, lang: Lang): string {
   if (!isValidNum(d)) return '—';
   return `${fmtNumber(Math.round(d), lang, 0)} ${lang === 'fr' ? 'j' : 'd'}`;

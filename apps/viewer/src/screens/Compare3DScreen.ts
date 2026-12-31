@@ -47,6 +47,7 @@ import {
   fmtLengthKm,
   fmtNumber,
   fmtPct,
+  fmtRatioVsBase,
   fmtSnowCm,
   fmtSnowThresholdCm,
   fmtTempC,
@@ -2109,7 +2110,8 @@ export class Compare3DScreen {
     }
 
     const baseSurf =
-      this.slots[0]?.built.pack.manifest.metrics.surface.groomed_surface_3d_ha || 1;
+      this.slots[0]?.built.pack.manifest.metrics.surface.groomed_surface_3d_ha ?? 0;
+    const baseSlotLbl = this.slots[0] ? slotLabel(this.slots[0].slotIndex) : 'A';
     const readyCount = s.catalog.filter((e) => e.has_3d_pack).length;
 
     let snowBlock = '';
@@ -2382,7 +2384,8 @@ export class Compare3DScreen {
               const m = sl.built.pack.manifest;
               const col = slotColor(sl.slotIndex, light);
               const txtCol = slotTextColor(light);
-              const ratio = m.metrics.surface.groomed_surface_3d_ha / baseSurf;
+              const ratio =
+                baseSurf > 0 ? m.metrics.surface.groomed_surface_3d_ha / baseSurf : Number.NaN;
               const wxChipHtml =
                 s.climateMode === 'live' || s.climateMode === 'date'
                   ? this.renderResortWeatherChipHtml(sl)
@@ -2409,7 +2412,7 @@ export class Compare3DScreen {
                     <div><span>${fr ? (s.units === 'imperial' ? 'Miles utiles' : 'Km utiles') : s.units === 'imperial' ? 'Eff. 3D mi' : 'Eff. 3D length'}</span><strong>${fmtLengthKm(m.metrics.linear.effective_linear_3d_m / 1000, s.units, s.lang)}</strong></div>
                     <div><span>${fr ? 'Déniv. DAG' : 'Cont. drop'}</span><strong>${fmtElevM(m.metrics.continuous_vertical_drop.drop_m, s.units, s.lang)}</strong></div>
                     <div><span>${fr ? 'Altitude' : 'Elevation'}</span><strong>${fmtElevRangeM(m.bounds_m.skiable_min_y_m, m.bounds_m.skiable_max_y_m, s.units, s.lang)}</strong></div>
-                    <div><span>Ratio vs A</span><strong>×${ratio.toFixed(2)}</strong></div>
+                    <div><span>Ratio vs ${baseSlotLbl}</span><strong>${fmtRatioVsBase(ratio, s.lang)}</strong></div>
                   </div>
                 </div>
               `;
