@@ -44,6 +44,7 @@ import {
   fmtDays,
   fmtElevM,
   fmtElevRangeM,
+  fmtElevSignedM,
   fmtLengthKm,
   fmtNumber,
   fmtPct,
@@ -65,6 +66,9 @@ interface DioramaSlot {
   labelObj: CSS2DObject;
   labelPill: HTMLDivElement;
   labelStem: HTMLDivElement;
+  summitLabelObj: CSS2DObject;
+  summitTagEl: HTMLDivElement;
+  lastSummitVisible: boolean | null;
   lastLabelDx: number;
   lastLabelDy: number;
   targetY: number;
@@ -143,9 +147,22 @@ export class Compare3DScreen {
   private liveRenderMode: 'live_auto' | 'carto_alpine' | 'aspect' | 'hypsometry' = 'live_auto';
   private liveAutoOption: HTMLOptionElement | null = null;
 
+  // v1.4 Synchronized Hover Altimeter state (`REQ-3D-12`)
+  private raycaster = new THREE.Raycaster();
+  private pointerNdc = new THREE.Vector2();
+  private hoverLocalPt = new THREE.Vector3();
+  private isPointerDown = false;
+  private hoverPending = false;
+  private hoverClientX = 0;
+  private hoverClientY = 0;
+  private hoverActive = false;
+
   private unsub: (() => void) | null = null;
   private onResizeBound = () => this.handleResize();
   private onKeyBound = (e: KeyboardEvent) => this.handleKey(e);
+  private onWindowPointerUpBound = () => {
+    this.isPointerDown = false;
+  };
   private missingPacks = new Map<string, string>();
   private loadingSlugs = new Set<string>();
 
@@ -157,10 +174,13 @@ export class Compare3DScreen {
     this.unsub = store.subscribe(() => {
       if (store.state.route === 'compare-3d') {
         this.syncFromStore(false);
+      } else if (this.hoverActive) {
+        this.clearHoverAltimeter();
       }
     });
     window.addEventListener('resize', this.onResizeBound);
     window.addEventListener('keydown', this.onKeyBound);
+    window.addEventListener('pointerup', this.onWindowPointerUpBound);
   }
 
   private mountLayout(): void {
@@ -172,6 +192,7 @@ export class Compare3DScreen {
           <div class="c3d-canvas-host" id="c3d-canvas-host">
             <div class="scale-banner" id="c3d-scale-banner"></div>
             <div class="c3d-legend" id="c3d-legend"></div>
+            <div class="hover-altimeter hidden" id="c3d-hover-alt" aria-hidden="true"></div>
             <div class="c3d-overlay-empty" id="c3d-empty"></div>
             <div class="c3d-loading-banner" id="c3d-loading"></div>
           </div>
@@ -231,6 +252,30 @@ export class Compare3DScreen {
     this.scene.add(this.gridGroup);
     this.scene.add(this.towerGroup);
 
+    // Zero-noise synchronized hover altimeter listeners (`REQ-3D-12`, desktop fine pointers only)
+    const canvasEl = this.renderer.domElement;
+    canvasEl.addEventListener('pointerdown', () => {
+      this.isPointerDown = true;
+      this.clearHoverAltimeter();
+    });
+    canvasEl.addEventListener('pointerleave', () => {
+      this.isPointerDown = false;
+      this.clearHoverAltimeter();
+    });
+    canvasEl.addEventListener('pointercancel', () => {
+      this.isPointerDown = false;
+      this.clearHoverAltimeter();
+    });
+    canvasEl.addEventListener('pointermove', (e) => {
+      if (e.pointerType === 'touch' || this.isPointerDown || e.buttons !== 0) {
+        if (this.hoverActive) this.clearHoverAltimeter();
+        return;
+      }
+      this.hoverClientX = e.clientX;
+      this.hoverClientY = e.clientY;
+      this.hoverPending = true;
+    });
+
     this.lastFrameMs = performance.now();
     const tick = () => {
       this.rafId = requestAnimationFrame(tick);
@@ -263,6 +308,10 @@ export class Compare3DScreen {
       }
 
       this.controls?.update();
+      if (this.hoverPending) {
+        this.hoverPending = false;
+        this.processHoverRaycast();
+      }
       if (this.renderer && this.camera) {
         this.renderer.render(this.scene, this.camera);
         this.labelRenderer?.render(this.scene, this.camera);
@@ -270,6 +319,136 @@ export class Compare3DScreen {
       }
     };
     tick();
+  }
+
+  private clearHoverAltimeter(): void {
+    this.hoverPending = false;
+    if (!this.hoverActive) return;
+    this.hoverActive = false;
+    for (const sl of this.slots) {
+      sl.built.setHoverElevation(null);
+    }
+    const el = this.root.querySelector<HTMLElement>('#c3d-hover-alt');
+    if (el) el.classList.add('hidden');
+  }
+
+  private getSlotActiveSnowlineM(sl: DioramaSlot): number | null {
+    const mode = store.state.climateMode;
+    if (mode === 'live' || mode === 'date') {
+      return this.liveWeatherMap.get(sl.slug)?.rainSnowLineM ?? null;
+    }
+    if (mode === 'winter_avg') {
+      return this.winterAvgMap.get(sl.slug)?.meanRainSnowLineM ?? null;
+    }
+    return null;
+  }
+
+  private processHoverRaycast(): void {
+    if (
+      !this.camera ||
+      !this.renderer ||
+      this.slots.length === 0 ||
+      this.isPointerDown ||
+      this.cameraAnim !== null ||
+      store.state.route !== 'compare-3d'
+    ) {
+      this.clearHoverAltimeter();
+      return;
+    }
+
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) {
+      this.clearHoverAltimeter();
+      return;
+    }
+
+    const px = this.hoverClientX - rect.left;
+    const py = this.hoverClientY - rect.top;
+    if (px < 0 || py < 0 || px > rect.width || py > rect.height) {
+      this.clearHoverAltimeter();
+      return;
+    }
+
+    this.pointerNdc.set((px / rect.width) * 2 - 1, -(py / rect.height) * 2 + 1);
+    this.raycaster.setFromCamera(this.pointerNdc, this.camera);
+
+    const meshes = this.slots.map((sl) => sl.built.terrainMesh);
+    const hits = this.raycaster.intersectObjects(meshes, false);
+    if (hits.length === 0) {
+      this.clearHoverAltimeter();
+      return;
+    }
+
+    const hit = hits[0];
+    const hitSlot = this.slots.find((sl) => sl.built.terrainMesh === hit.object);
+    if (!hitSlot) {
+      this.clearHoverAltimeter();
+      return;
+    }
+
+    const s = store.state;
+    const light = s.theme === 'topo_light';
+    const b = hitSlot.built.pack.manifest.bounds_m;
+    this.hoverLocalPt.copy(hit.point);
+    hitSlot.built.contentGroup.worldToLocal(this.hoverLocalPt);
+    const rawElevM = this.hoverLocalPt.y / (WORLD_SCALE * s.exag);
+    const elevM = Math.max(b.terrain_min_y_m, Math.min(b.terrain_max_y_m, rawElevM));
+
+    // Synchronize golden iso-elevation contour across ALL mountains on the 1:1 table (`REQ-3D-12`)
+    const relM = elevM - b.skiable_min_y_m;
+    if (s.align === 'absolute') {
+      for (const sl of this.slots) {
+        sl.built.setHoverElevation(elevM);
+      }
+    } else {
+      for (const sl of this.slots) {
+        sl.built.setHoverElevation(sl.built.pack.manifest.bounds_m.skiable_min_y_m + relM);
+      }
+    }
+
+    const altEl = this.root.querySelector<HTMLElement>('#c3d-hover-alt');
+    if (!altEl) return;
+
+    const summitM = hitSlot.built.summitPointLocal.elevM;
+    const dropFromSummitM = Math.max(0, Math.round(summitM - elevM));
+    const col = slotColor(hitSlot.slotIndex, light);
+    const lpnM = this.getSlotActiveSnowlineM(hitSlot);
+    const lpnBadgeHtml =
+      lpnM !== null
+        ? elevM >= lpnM
+          ? `<span class="ha-lpn is-above">❄ ${t(s.lang, 'altimeter_above_lpn')}</span>`
+          : `<span class="ha-lpn is-below">🌧 ${t(s.lang, 'altimeter_below_lpn')}</span>`
+        : '';
+
+    const elevHtml =
+      s.align === 'base'
+        ? `<span class="ha-elev">${fmtElevSignedM(relM, s.units, s.lang)}</span> <span class="ha-abs">(${fmtElevM(elevM, s.units, s.lang)})</span>`
+        : `<span class="ha-elev">${fmtElevM(elevM, s.units, s.lang)}</span>`;
+
+    altEl.innerHTML = `
+      <div class="ha-top tabular">
+        <span>${elevHtml}</span>
+        ${lpnBadgeHtml}
+      </div>
+      <div class="ha-sub tabular">
+        <span class="ha-name"><i class="dot" style="background:${col}"></i>${hitSlot.built.pack.manifest.name}</span>
+        <span class="ha-drop">▲ -${fmtElevM(dropFromSummitM, s.units, s.lang)}</span>
+      </div>
+    `;
+    altEl.classList.remove('hidden');
+
+    const pw = altEl.offsetWidth || 190;
+    const ph = altEl.offsetHeight || 42;
+    const x =
+      px + 14 + pw > rect.width - 8
+        ? Math.max(8, px - pw - 12)
+        : Math.max(8, px + 14);
+    const y =
+      py - ph - 10 < 8
+        ? Math.min(rect.height - ph - 8, py + 18)
+        : Math.min(rect.height - ph - 8, py - ph - 10);
+    altEl.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0)`;
+    this.hoverActive = true;
   }
 
   private isAutoAtmosphereMode(): boolean {
@@ -448,6 +627,47 @@ export class Compare3DScreen {
           }
         }
       }
+
+      // Discreet summit micro-tags (`REQ-3D-11`): fade out if directly colliding with main label pills or other summit tags
+      const summitPadX = 4;
+      const summitPadY = 3;
+      const summitBottomSafeY = ch - 34;
+      const summitPlaced = [...placed];
+      for (const sl of this.slots) {
+        sl.summitLabelObj.getWorldPosition(this.tmpVec);
+        this.tmpVec.project(this.camera);
+        let show = this.tmpVec.z <= 1;
+        if (show) {
+          const sx = (this.tmpVec.x * 0.5 + 0.5) * cw;
+          const sy = (-this.tmpVec.y * 0.5 + 0.5) * ch - 10; // matches CSS translateY(-10px)
+          const sw = sl.summitTagEl.offsetWidth || 68;
+          const sh = sl.summitTagEl.offsetHeight || 16;
+          const sLeft = sx - sw * 0.5;
+          const sRight = sx + sw * 0.5;
+          const sTop = sy - sh * 0.5;
+          const sBottom = sy + sh * 0.5;
+          if (sLeft < 4 || sRight > cw - 4 || sTop < 44 || sBottom > summitBottomSafeY) {
+            show = false;
+          } else {
+            const collides = summitPlaced.some(
+              (p) =>
+                sLeft < p.right + summitPadX &&
+                sRight > p.left - summitPadX &&
+                sTop < p.bottom + summitPadY &&
+                sBottom > p.top - summitPadY,
+            );
+            if (collides) {
+              show = false;
+            } else {
+              summitPlaced.push({ left: sLeft, right: sRight, top: sTop, bottom: sBottom });
+            }
+          }
+        }
+        if (sl.lastSummitVisible !== show) {
+          sl.lastSummitVisible = show;
+          sl.summitTagEl.style.opacity = show ? '1' : '0';
+        }
+      }
     }
 
     this.resolveTowerTickLayout(cw, ch);
@@ -545,6 +765,7 @@ export class Compare3DScreen {
     for (const sl of this.slots) {
       sl.lastLabelDx = Number.NaN;
       sl.lastLabelDy = Number.NaN;
+      sl.lastSummitVisible = null;
     }
     for (const tk of this.towerTicks) {
       tk.lastVisible = null;
@@ -1083,6 +1304,16 @@ export class Compare3DScreen {
       });
   }
 
+  private renderSummitTagHtml(sl: DioramaSlot): void {
+    const s = store.state;
+    const summitM = sl.built.summitPointLocal.elevM;
+    const text =
+      s.align === 'base'
+        ? `+${fmtElevM(Math.max(0, summitM - sl.built.pack.manifest.bounds_m.skiable_min_y_m), s.units, s.lang)}`
+        : fmtElevM(summitM, s.units, s.lang);
+    sl.summitTagEl.innerHTML = `<span class="st-tri">▲</span><span>${text}</span>`;
+  }
+
   private async loadDioramas(slugs: string[]): Promise<void> {
     this.clearDioramas();
     this.missingPacks.clear();
@@ -1219,6 +1450,14 @@ export class Compare3DScreen {
         labelObj.position.set(0, topY, 0);
         built.root.add(labelObj);
 
+        const summitAnchorWrap = document.createElement('div');
+        summitAnchorWrap.style.pointerEvents = 'none';
+        const summitTagEl = document.createElement('div');
+        summitTagEl.className = 'summit-tag tabular';
+        summitAnchorWrap.appendChild(summitTagEl);
+        const summitLabelObj = new CSS2DObject(summitAnchorWrap);
+        built.summitAnchorObj.add(summitLabelObj);
+
         const slot: DioramaSlot = {
           slug,
           slotIndex: idx,
@@ -1227,6 +1466,9 @@ export class Compare3DScreen {
           labelObj,
           labelPill: pill,
           labelStem: stem,
+          summitLabelObj,
+          summitTagEl,
+          lastSummitVisible: null,
           lastLabelDx: Number.NaN,
           lastLabelDy: Number.NaN,
           targetY: 0,
@@ -1240,6 +1482,7 @@ export class Compare3DScreen {
 
     for (const sl of this.slots) {
       this.renderSlotLabelHtml(sl);
+      this.renderSummitTagHtml(sl);
     }
 
     this.applyVisualUpdates();
@@ -1287,6 +1530,7 @@ export class Compare3DScreen {
       const slotMood = this.getSlotMood(sl);
 
       sl.built.updateVerticalExaggeration(s.exag, floorWorld);
+      sl.built.setStrataBase(s.align === 'base' ? m.bounds_m.skiable_min_y_m : 0);
       sl.built.updateTerrainStyle(
         s.terrainMode,
         light,
@@ -1308,8 +1552,10 @@ export class Compare3DScreen {
       const rimMat = sl.built.rimLine.material as THREE.LineBasicMaterial;
       rimMat.color.set(slotColor(sl.slotIndex, light));
       this.renderSlotLabelHtml(sl);
+      this.renderSummitTagHtml(sl);
       sl.lastLabelDx = Number.NaN;
       sl.lastLabelDy = Number.NaN;
+      sl.lastSummitVisible = null;
 
       const bearingRad =
         s.orient === 'optimal' ? ((m.recommended_bearing_deg || 0) * Math.PI) / 180 : 0;
@@ -2690,6 +2936,7 @@ export class Compare3DScreen {
   }
 
   private clearDioramas(): void {
+    this.clearHoverAltimeter();
     this.buildingsAbort?.abort();
     this.buildingsAbort = null;
     this.buildingsLoadedSlugs.clear();
@@ -2715,6 +2962,8 @@ export class Compare3DScreen {
     for (const sl of this.slots) {
       sl.built.root.remove(sl.labelObj);
       sl.labelObj.element.remove();
+      sl.built.summitAnchorObj.remove(sl.summitLabelObj);
+      sl.summitLabelObj.element.remove();
       this.scene.remove(sl.built.root);
       sl.built.dispose();
     }
@@ -2726,6 +2975,7 @@ export class Compare3DScreen {
     this.unsub?.();
     window.removeEventListener('resize', this.onResizeBound);
     window.removeEventListener('keydown', this.onKeyBound);
+    window.removeEventListener('pointerup', this.onWindowPointerUpBound);
     this.clearDioramas();
     this.controls?.dispose();
     this.renderer?.dispose();

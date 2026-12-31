@@ -161,6 +161,7 @@ const FRAGMENT_SHADER = /* glsl */ `
   uniform float uSnowpackActive; // 0.0 = stylized winter default, 1.0 = driven by real snowDepthCm
   uniform float uSnowpackCover;  // 0.0 = bare ground .. 1.0 = deep snowpack blanket
   uniform float uSnowpackBaseM;  // estimated ground snowpack lower altitude (m)
+  uniform float uHoverElevM;     // >= 0.0 illuminates golden synchronized hover contour (REQ-3D-12)
   uniform float uMinElevM;
   uniform float uMaxElevM;
   uniform float uBandMin;        // > -1e5 when hovering a 200 m hypsometry bar
@@ -529,6 +530,23 @@ const FRAGMENT_SHADER = /* glsl */ `
       col = mix(col, cyanCore, isoCore * 0.58);
     }
 
+    // Cross-mountain synchronized Hover Iso-Elevation Contour (REQ-3D-12)
+    if (uHoverElevM >= 0.0) {
+      float fwHover = max(fwidth(vElevM), 0.15);
+      float distHoverPx = abs(vElevM - uHoverElevM) / fwHover;
+      float hoverEdge = 1.0 - smoothstep(1.0, 2.7, distHoverPx);
+      float hoverCore = 1.0 - smoothstep(0.4, 1.45, distHoverPx);
+      bool brightSurf = (uLightTheme == 1) || (uTerrainMode == 0 && (uMood == 1 || uMood == 3));
+      vec3 goldOuter = brightSurf
+        ? vec3(0.851, 0.467, 0.024)
+        : vec3(0.984, 0.749, 0.141);
+      vec3 goldCore = brightSurf
+        ? vec3(0.984, 0.749, 0.141)
+        : vec3(1.000, 0.945, 0.720);
+      col = mix(col, goldOuter, hoverEdge * 0.94);
+      col = mix(col, goldCore, hoverCore * 0.62);
+    }
+
     // Interactive 200 m Hypsometry band highlight (Explore Solo hover)
     if (uBandMin > -10000.0 && vElevM >= uBandMin && vElevM <= uBandMax) {
       col = mix(col, vec3(0.22, 0.76, 1.0), 0.45);
@@ -574,6 +592,7 @@ export function createAlpineTerrainMaterial(params: {
       uSnowpackActive: { value: params.snowpackActive ? 1.0 : 0.0 },
       uSnowpackCover: { value: params.snowpackCover ?? 1.0 },
       uSnowpackBaseM: { value: params.snowpackBaseM ?? 0.0 },
+      uHoverElevM: { value: -1.0 },
       uMinElevM: { value: params.minElevM },
       uMaxElevM: { value: params.maxElevM },
       uBandMin: { value: -99999.0 },
@@ -591,6 +610,141 @@ export function syncTerrainMaterialMood(
   lightTheme: boolean,
 ): void {
   const palette = getMoodScenePalette(mood, lightTheme);
+  mat.uniforms.uMood.value = atmosphereMoodToInt(mood);
+  mat.uniforms.uLightTheme.value = lightTheme ? 1 : 0;
+  (mat.uniforms.uFogColor.value as THREE.Color).setHex(palette.fogHex);
+  mat.uniforms.uFogDensity.value = palette.fogDensity;
+}
+
+// ============================================================================
+// Architectural Plinth Skirt Shader: Engraved 500 m / 1,000 m Altitude Strata
+// & Synchronized Hover Elevation Highlight (`REQ-3D-11`, `REQ-3D-12`)
+// ============================================================================
+
+const SKIRT_VERTEX_SHADER = /* glsl */ `
+  attribute float aElevM;
+
+  varying float vElevM;
+  varying vec3 vWorldNormal;
+  varying vec3 vWorldPos;
+
+  void main() {
+    vElevM = aElevM;
+    vWorldNormal = normalize(mat3(modelMatrix) * normal);
+    vec4 worldPos = modelMatrix * vec4(position, 1.0);
+    vWorldPos = worldPos.xyz;
+    gl_Position = projectionMatrix * viewMatrix * worldPos;
+  }
+`;
+
+const SKIRT_FRAGMENT_SHADER = /* glsl */ `
+  uniform vec3 uBaseColor;
+  uniform int uLightTheme;
+  uniform int uMood;
+  uniform float uStrataBaseM;    // 0.0 in Absolute Altitude; skiable_min_y_m in Base Aligned
+  uniform float uHoverElevM;     // >= 0.0 highlights synchronized golden hover stratum
+  uniform vec3 uFogColor;
+  uniform float uFogDensity;
+
+  varying float vElevM;
+  varying vec3 vWorldNormal;
+  varying vec3 vWorldPos;
+
+  void main() {
+    vec3 n = normalize(vWorldNormal);
+    vec3 keyDir = normalize(vec3(0.55, 0.45, 0.70));
+    vec3 fillDir = normalize(vec3(-0.60, 0.35, -0.55));
+    float keyDiff = max(dot(n, keyDir), 0.0);
+    float fillDiff = max(dot(n, fillDir), 0.0);
+    float sideShade = 0.68 + 0.30 * keyDiff + 0.12 * fillDiff;
+
+    vec3 col = uBaseColor * sideShade;
+
+    // Laser-cut architectural model alternating 1,000 m tonal bands + subtle 500 m micro-step (REQ-3D-11)
+    float relElev = vElevM - uStrataBaseM;
+    float band1000 = mod(floor(relElev / 1000.0), 2.0);
+    float band500 = mod(floor(relElev / 500.0), 2.0);
+
+    bool brightPlinth = (uLightTheme == 1 && (uMood == 0 || uMood == 1));
+    if (brightPlinth) {
+      col *= mix(0.94, 1.03, band1000);
+      col *= mix(0.985, 1.015, band500);
+    } else {
+      col *= mix(0.87, 1.14, band1000);
+      col *= mix(0.975, 1.025, band500);
+    }
+
+    // Anti-aliased fwidth() engraved 500 m minor & 1,000 m major strata lines
+    float fwElev = max(fwidth(relElev), 0.25);
+    float d500 = abs(fract(relElev / 500.0 - 0.5) - 0.5) * 500.0 / fwElev;
+    float d1000 = abs(fract(relElev / 1000.0 - 0.5) - 0.5) * 1000.0 / fwElev;
+    float line500 = 1.0 - smoothstep(0.35, 1.35, d500);
+    float line1000 = 1.0 - smoothstep(0.55, 1.95, d1000);
+
+    vec3 strataCol = brightPlinth
+      ? vec3(0.24, 0.30, 0.38)
+      : (uMood == 4 ? vec3(0.36, 0.64, 0.94) : vec3(0.62, 0.76, 0.88));
+    float minorAlpha = brightPlinth ? 0.24 : 0.20;
+    float majorAlpha = brightPlinth ? 0.52 : 0.48;
+
+    col = mix(col, strataCol, line500 * minorAlpha);
+    col = mix(col, strataCol, line1000 * majorAlpha);
+
+    // Synchronized golden hover elevation line intersecting the plinth skirt (REQ-3D-12)
+    if (uHoverElevM >= 0.0) {
+      float fwH = max(fwidth(vElevM), 0.25);
+      float distH = abs(vElevM - uHoverElevM) / fwH;
+      float hoverLine = 1.0 - smoothstep(0.6, 2.2, distH);
+      vec3 hoverCol = brightPlinth
+        ? vec3(0.851, 0.467, 0.024)
+        : vec3(0.984, 0.749, 0.141);
+      col = mix(col, hoverCol, hoverLine * 0.88);
+    }
+
+    // Cohesive exponential fog matching Three.js FogExp2
+    if (uFogDensity > 0.00001) {
+      float dist = length(cameraPosition - vWorldPos);
+      float fd = dist * uFogDensity;
+      float fogFactor = 1.0 - exp(-(fd * fd));
+      col = mix(col, uFogColor, clamp(fogFactor, 0.0, 0.84));
+    }
+
+    gl_FragColor = vec4(col, 1.0);
+  }
+`;
+
+export function createSkirtMaterial(params: {
+  baseColorHex: number;
+  mood?: AtmosphereMood;
+  lightTheme: boolean;
+  strataBaseM?: number;
+}): THREE.ShaderMaterial {
+  const mood = params.mood ?? 'carto_alpine';
+  const palette = getMoodScenePalette(mood, params.lightTheme);
+  return new THREE.ShaderMaterial({
+    vertexShader: SKIRT_VERTEX_SHADER,
+    fragmentShader: SKIRT_FRAGMENT_SHADER,
+    uniforms: {
+      uBaseColor: { value: new THREE.Color(params.baseColorHex) },
+      uLightTheme: { value: params.lightTheme ? 1 : 0 },
+      uMood: { value: atmosphereMoodToInt(mood) },
+      uStrataBaseM: { value: params.strataBaseM ?? 0.0 },
+      uHoverElevM: { value: -1.0 },
+      uFogColor: { value: new THREE.Color(palette.fogHex) },
+      uFogDensity: { value: palette.fogDensity },
+    },
+    side: THREE.FrontSide,
+  });
+}
+
+export function syncSkirtMaterialMood(
+  mat: THREE.ShaderMaterial,
+  baseColorHex: number,
+  mood: AtmosphereMood,
+  lightTheme: boolean,
+): void {
+  const palette = getMoodScenePalette(mood, lightTheme);
+  (mat.uniforms.uBaseColor.value as THREE.Color).setHex(baseColorHex);
   mat.uniforms.uMood.value = atmosphereMoodToInt(mood);
   mat.uniforms.uLightTheme.value = lightTheme ? 1 : 0;
   (mat.uniforms.uFogColor.value as THREE.Color).setHex(palette.fogHex);

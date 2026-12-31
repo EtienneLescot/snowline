@@ -121,6 +121,10 @@ const FR = {
   vkey_wavg_snowpack: 'Enneigement moyen hivernal',
   vkey_wavg_lpn_short: 'Isoligne cyan = LPN moy. hiver',
   vkey_wavg_snowpack_short: 'Surface sol = Neige moy. hiver',
+  // v1.4 Altitude Strata, Summit Micro-Tag & Synchronized Hover Altimeter (`REQ-3D-11`, `REQ-3D-12`)
+  summit_peak_label: 'Sommet skiable',
+  altimeter_above_lpn: '> LPN',
+  altimeter_below_lpn: '< LPN',
   // v1.2 3D Buildings
   buildings_toggle: 'Bâtiments 3D',
   buildings_loading: 'Chargement…',
@@ -338,6 +342,10 @@ const EN: Record<I18nKey, string> = {
   vkey_wavg_snowpack: 'Mean winter snowpack',
   vkey_wavg_lpn_short: 'Cyan isoline = Mean winter snowline',
   vkey_wavg_snowpack_short: 'Ground surface = Mean winter snowpack',
+  // v1.4 Altitude Strata, Summit Micro-Tag & Synchronized Hover Altimeter (`REQ-3D-11`, `REQ-3D-12`)
+  summit_peak_label: 'Skiable summit',
+  altimeter_above_lpn: '> Snowline',
+  altimeter_below_lpn: '< Snowline',
   // v1.2 3D Buildings
   buildings_toggle: '3D Buildings',
   buildings_loading: 'Loading…',

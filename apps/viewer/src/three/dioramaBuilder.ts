@@ -6,6 +6,7 @@
 // accurately with `exag` & `align`.
 
 import * as THREE from 'three';
+import { sampleHeightmapBilinear } from '../geo/enu';
 import type { PisteColorMode, TerrainRenderMode } from '../state';
 import type {
   AtmosphereMood,
@@ -19,6 +20,8 @@ import { createBuildingsLayer, type BuildingsLayer } from './buildingsMesh';
 import { createPinBeaconSystem, type PinConnectorTarget } from './pinBeacon';
 import {
   createAlpineTerrainMaterial,
+  createSkirtMaterial,
+  syncSkirtMaterialMood,
   syncTerrainMaterialMood,
 } from './terrainShader';
 import { createWeatherParticlesSystem } from './weatherParticles';
@@ -29,6 +32,12 @@ export type { PinConnectorTarget } from './pinBeacon';
 export type { MoodScenePalette } from './terrainShader';
 export { getMoodScenePalette } from './terrainShader';
 
+export interface SummitPointLocal {
+  xM: number;
+  zM: number;
+  elevM: number;
+}
+
 export interface BuiltDiorama {
   slug: string;
   pack: Loaded3DPack;
@@ -37,12 +46,22 @@ export interface BuiltDiorama {
   terrainMesh: THREE.Mesh;
   terrainMat: THREE.ShaderMaterial;
   skirtMesh: THREE.Mesh;
+  skirtMat: THREE.ShaderMaterial;
   rimLine: THREE.LineLoop;
   runsLines: THREE.LineSegments;
   liftsLines: THREE.LineSegments;
   dagLine: THREE.Line | null;
   /** Non-occluding dashed cyan perimeter elevation frame along outer diorama rim (`REQ-LIVE-06`). */
   localSnowRim: THREE.LineLoop;
+  /** True highest skiable summit point in local metric ENU coordinates (`REQ-3D-11`). */
+  summitPointLocal: SummitPointLocal;
+  /** Anchor Object3D inside `contentGroup` right above the 3D summit micro-tip for `.summit-tag` CSS2D attachment (`REQ-3D-11`). */
+  summitAnchorObj: THREE.Object3D;
+  getSummitWorldPosition: (out: THREE.Vector3) => THREE.Vector3;
+  /** Illuminates synchronized golden-amber iso-elevation contour across terrain & plinth skirt (`null` clears; `REQ-3D-12`). */
+  setHoverElevation: (elevM: number | null) => void;
+  /** Sets plinth strata origin elevation in meters (`0` in Absolute Altitude, `skiable_min_y_m` in Base Aligned; `REQ-3D-11`). */
+  setStrataBase: (baseM: number) => void;
   widthWorld: number;
   depthWorld: number;
   updateVerticalExaggeration: (exag: number, floorYWorld: number) => void;
@@ -185,31 +204,49 @@ function buildSkirtGeometry(
 ): THREE.BufferGeometry {
   const positions: number[] = [];
   const normals: number[] = [];
+  const elevsM: number[] = [];
 
+  const invScale = 1.0 / (WORLD_SCALE * Math.max(exag, 1e-4));
   const toX = (ix: number) => -0.5 * widthWorld + (ix / (gridX - 1)) * widthWorld;
   const toZ = (iz: number) => -0.5 * depthWorld + (iz / (gridZ - 1)) * depthWorld;
+  const toElevM = (ix: number, iz: number) => elevs[iz * gridX + ix];
   const toY = (ix: number, iz: number) => elevs[iz * gridX + ix] * WORLD_SCALE * exag;
 
   const pushQuad = (
     x0: number,
     y0: number,
     z0: number,
+    e0M: number,
     x1: number,
     y1: number,
     z1: number,
+    e1M: number,
     nx: number,
     nz: number,
   ) => {
     const f = Math.min(floorYWorld, Math.min(y0, y1) - 0.15);
-    // Two triangles forming vertical wall segment
+    const fElevM = f * invScale;
+    // Two triangles forming vertical wall segment with exact real metric elevation (`aElevM`)
     positions.push(x0, y0, z0, x0, f, z0, x1, y1, z1);
     positions.push(x1, y1, z1, x0, f, z0, x1, f, z1);
+    elevsM.push(e0M, fElevM, e1M, e1M, fElevM, fElevM);
     for (let k = 0; k < 6; k++) normals.push(nx, 0, nz);
   };
 
   // North edge (iz = 0, normal -Z)
   for (let ix = 0; ix < gridX - 1; ix++) {
-    pushQuad(toX(ix + 1), toY(ix + 1, 0), toZ(0), toX(ix), toY(ix, 0), toZ(0), 0, -1);
+    pushQuad(
+      toX(ix + 1),
+      toY(ix + 1, 0),
+      toZ(0),
+      toElevM(ix + 1, 0),
+      toX(ix),
+      toY(ix, 0),
+      toZ(0),
+      toElevM(ix, 0),
+      0,
+      -1,
+    );
   }
   // South edge (iz = gridZ - 1, normal +Z)
   for (let ix = 0; ix < gridX - 1; ix++) {
@@ -217,16 +254,29 @@ function buildSkirtGeometry(
       toX(ix),
       toY(ix, gridZ - 1),
       toZ(gridZ - 1),
+      toElevM(ix, gridZ - 1),
       toX(ix + 1),
       toY(ix + 1, gridZ - 1),
       toZ(gridZ - 1),
+      toElevM(ix + 1, gridZ - 1),
       0,
       1,
     );
   }
   // West edge (ix = 0, normal -X)
   for (let iz = 0; iz < gridZ - 1; iz++) {
-    pushQuad(toX(0), toY(0, iz), toZ(iz), toX(0), toY(0, iz + 1), toZ(iz + 1), -1, 0);
+    pushQuad(
+      toX(0),
+      toY(0, iz),
+      toZ(iz),
+      toElevM(0, iz),
+      toX(0),
+      toY(0, iz + 1),
+      toZ(iz + 1),
+      toElevM(0, iz + 1),
+      -1,
+      0,
+    );
   }
   // East edge (ix = gridX - 1, normal +X)
   for (let iz = 0; iz < gridZ - 1; iz++) {
@@ -234,9 +284,11 @@ function buildSkirtGeometry(
       toX(gridX - 1),
       toY(gridX - 1, iz + 1),
       toZ(iz + 1),
+      toElevM(gridX - 1, iz + 1),
       toX(gridX - 1),
       toY(gridX - 1, iz),
       toZ(iz),
+      toElevM(gridX - 1, iz),
       1,
       0,
     );
@@ -245,7 +297,67 @@ function buildSkirtGeometry(
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  geo.setAttribute('aElevM', new THREE.Float32BufferAttribute(elevsM, 1));
   return geo;
+}
+
+/**
+ * Computes the true highest skiable summit point in local metric ENU coordinates (`REQ-3D-11`):
+ * scans all vertices of `pack.vectors.runs` and `pack.vectors.lifts` sampled bilinearly onto
+ * `pack.elevations`, falling back to the maximum heightmap grid vertex if vectors are empty.
+ */
+export function computeSkiableSummitPoint(pack: Loaded3DPack): SummitPointLocal {
+  const { manifest, elevations, vectors } = pack;
+  const gridX = manifest.heightmap.grid_x;
+  const gridZ = manifest.heightmap.grid_z;
+  const widthXM = manifest.bounds_m.width_x_m;
+  const depthZM = manifest.bounds_m.depth_z_m;
+  const halfW = widthXM * 0.5;
+  const halfD = depthZM * 0.5;
+
+  let bestXM = 0;
+  let bestZM = 0;
+  let bestElevM = -Infinity;
+
+  const inspectPoints = (pts: number[]) => {
+    for (let i = 0; i + 2 < pts.length; i += 3) {
+      const x = pts[i];
+      const z = pts[i + 2];
+      if (!Number.isFinite(x) || !Number.isFinite(z)) continue;
+      if (Math.abs(x) > halfW + 1 || Math.abs(z) > halfD + 1) continue;
+      const e = sampleHeightmapBilinear(elevations, gridX, gridZ, widthXM, depthZM, x, z);
+      if (e > bestElevM) {
+        bestElevM = e;
+        bestXM = Math.max(-halfW, Math.min(halfW, x));
+        bestZM = Math.max(-halfD, Math.min(halfD, z));
+      }
+    }
+  };
+
+  for (const run of vectors.runs) inspectPoints(run.points);
+  for (const lift of vectors.lifts) inspectPoints(lift.points);
+
+  if (Number.isFinite(bestElevM)) {
+    return { xM: bestXM, zM: bestZM, elevM: bestElevM };
+  }
+
+  // Fallback: highest vertex on heightmap grid
+  let maxIdx = 0;
+  let maxVal = -Infinity;
+  const total = Math.min(elevations.length, gridX * gridZ);
+  for (let i = 0; i < total; i++) {
+    if (elevations[i] > maxVal) {
+      maxVal = elevations[i];
+      maxIdx = i;
+    }
+  }
+  const ix = gridX > 0 ? maxIdx % gridX : 0;
+  const iz = gridX > 0 ? Math.floor(maxIdx / gridX) : 0;
+  return {
+    xM: gridX > 1 ? -halfW + (ix / (gridX - 1)) * widthXM : 0,
+    zM: gridZ > 1 ? -halfD + (iz / (gridZ - 1)) * depthZM : 0,
+    elevM: Number.isFinite(maxVal) ? maxVal : manifest.bounds_m.terrain_max_y_m,
+  };
 }
 
 export function buildDiorama(
@@ -308,7 +420,7 @@ export function buildDiorama(
   const terrainMesh = new THREE.Mesh(terrainGeo, terrainMat);
   contentGroup.add(terrainMesh);
 
-  // 2. Sculpted architectural side skirts
+  // 2. Sculpted architectural side skirts with engraved 500 m / 1,000 m altitude strata (`REQ-3D-11`)
   const skirtGeo = buildSkirtGeometry(
     elevations,
     gridX,
@@ -318,10 +430,11 @@ export function buildDiorama(
     currentExag,
     opts.floorYWorld,
   );
-  const skirtMat = new THREE.MeshStandardMaterial({
-    color: skirtHexForMood(currentMood, currentLightTheme),
-    roughness: 0.9,
-    metalness: 0.05,
+  const skirtMat = createSkirtMaterial({
+    baseColorHex: skirtHexForMood(currentMood, currentLightTheme),
+    mood: currentMood,
+    lightTheme: currentLightTheme,
+    strataBaseM: 0.0,
   });
   const skirtMesh = new THREE.Mesh(skirtGeo, skirtMat);
   contentGroup.add(skirtMesh);
@@ -477,6 +590,49 @@ export function buildDiorama(
   const pinBeacon = createPinBeaconSystem(currentExag);
   contentGroup.add(pinBeacon.group);
 
+  // 9. True Skiable Summit Micro-Tip & CSS2D Anchor mounted inside `contentGroup` (`REQ-3D-11`)
+  const summitPointLocal = computeSkiableSummitPoint(pack);
+  const tipStemH = Math.max(0.85, Math.min(2.6, Math.max(widthWorld, depthWorld) * 0.016));
+  const tipRadius = Math.max(0.2, tipStemH * 0.16);
+
+  const summitTipGroup = new THREE.Group();
+  summitTipGroup.name = 'summitTipGroup';
+  summitTipGroup.position.set(
+    summitPointLocal.xM * WORLD_SCALE,
+    summitPointLocal.elevM * WORLD_SCALE * currentExag,
+    summitPointLocal.zM * WORLD_SCALE,
+  );
+
+  const summitStemGeo = new THREE.BufferGeometry().setFromPoints([
+    new THREE.Vector3(0, 0, 0),
+    new THREE.Vector3(0, tipStemH, 0),
+  ]);
+  const summitStemMat = new THREE.LineBasicMaterial({
+    color: isBrightTerrainSurface(currentMood, currentLightTheme, currentTerrainMode)
+      ? 0x0f172a
+      : 0xe2e8f0,
+    transparent: true,
+    opacity: 0.72,
+  });
+  const summitStemLine = new THREE.Line(summitStemGeo, summitStemMat);
+  summitTipGroup.add(summitStemLine);
+
+  const summitTipGeo = new THREE.OctahedronGeometry(tipRadius, 0);
+  const summitTipMat = new THREE.MeshBasicMaterial({
+    color: isBrightTerrainSurface(currentMood, currentLightTheme, currentTerrainMode)
+      ? 0x0f172a
+      : 0xf8fafc,
+  });
+  const summitTipMesh = new THREE.Mesh(summitTipGeo, summitTipMat);
+  summitTipMesh.position.y = tipStemH;
+  summitTipGroup.add(summitTipMesh);
+
+  const summitAnchorObj = new THREE.Object3D();
+  summitAnchorObj.name = 'summitAnchor';
+  summitAnchorObj.position.set(0, tipStemH + tipRadius * 1.6, 0);
+  summitTipGroup.add(summitAnchorObj);
+  contentGroup.add(summitTipGroup);
+
   // Helper: refresh merged run vertex colors with mood-adaptive obsidian/night-glow contrast
   const refreshRunColors = () => {
     const colAttr = runsGeo.attributes.color as THREE.BufferAttribute;
@@ -517,6 +673,8 @@ export function buildDiorama(
     const bright = isBrightTerrainSurface(currentMood, currentLightTheme, currentTerrainMode);
     localSnowRimMat.color.setHex(bright ? 0x0284c7 : 0x38bdf8);
     localSnowRimMat.opacity = bright ? 0.92 : 0.88;
+    summitStemMat.color.setHex(bright ? 0x0f172a : 0xe2e8f0);
+    summitTipMat.color.setHex(bright ? 0x0f172a : 0xf8fafc);
   };
 
   const updateRunColors = (
@@ -576,8 +734,9 @@ export function buildDiorama(
     for (let i = 0; i < rimPos.count; i++) rimPos.setY(i, floorYWorld);
     rimPos.needsUpdate = true;
 
-    // Synchronize all v1.2/v1.3 layers cleanly with `exag`
+    // Synchronize all v1.2/v1.3/v1.4 layers cleanly with `exag`
     localSnowRim.position.y = currentSnowlineM * WORLD_SCALE * exag;
+    summitTipGroup.position.y = summitPointLocal.elevM * WORLD_SCALE * exag;
     buildingsLayer?.updateExag(exag);
     weatherParticles.updateExag(exag);
     pinBeacon.updateExag(exag);
@@ -587,7 +746,7 @@ export function buildDiorama(
     currentMood = mood;
     currentLightTheme = lightTheme;
     syncTerrainMaterialMood(terrainMat, mood, lightTheme);
-    skirtMat.color.setHex(skirtHexForMood(mood, lightTheme));
+    syncSkirtMaterialMood(skirtMat, skirtHexForMood(mood, lightTheme), mood, lightTheme);
     liftsMat.color.setHex(liftHexForMood(mood, lightTheme));
     liftsMat.opacity = mood === 'night_ski' ? 0.52 : mood === 'bluebird_snow' ? 0.72 : 0.65;
     buildingsLayer?.updateMood(mood, lightTheme);
@@ -658,7 +817,12 @@ export function buildDiorama(
     terrainMat.uniforms.uSnowlineEnabled.value = snowlineEnabled ? 1 : 0;
     terrainMat.uniforms.uSnowlineM.value = snowlineM;
 
-    skirtMat.color.setHex(skirtHexForMood(currentMood, lightTheme));
+    syncSkirtMaterialMood(
+      skirtMat,
+      skirtHexForMood(currentMood, lightTheme),
+      currentMood,
+      lightTheme,
+    );
     liftsMat.color.setHex(liftHexForMood(currentMood, lightTheme));
     liftsMat.opacity =
       currentMood === 'night_ski' ? 0.52 : currentMood === 'bluebird_snow' ? 0.72 : 0.65;
@@ -671,6 +835,22 @@ export function buildDiorama(
   const setHypsometryHighlight = (minM: number | null, maxM: number | null) => {
     terrainMat.uniforms.uBandMin.value = minM ?? -99999.0;
     terrainMat.uniforms.uBandMax.value = maxM ?? -99999.0;
+  };
+
+  const setHoverElevation = (elevM: number | null) => {
+    const val = elevM !== null && Number.isFinite(elevM) ? elevM : -1.0;
+    terrainMat.uniforms.uHoverElevM.value = val;
+    skirtMat.uniforms.uHoverElevM.value = val;
+  };
+
+  const setStrataBase = (baseM: number) => {
+    skirtMat.uniforms.uStrataBaseM.value = Number.isFinite(baseM) ? baseM : 0.0;
+  };
+
+  const getSummitWorldPosition = (out: THREE.Vector3): THREE.Vector3 => {
+    root.updateWorldMatrix(true, false);
+    summitAnchorObj.getWorldPosition(out);
+    return out;
   };
 
   const setBuildings = (footprints: BuildingFootprint3D[] | null) => {
@@ -722,6 +902,10 @@ export function buildDiorama(
     liftsMat.dispose();
     localSnowRimGeo.dispose();
     localSnowRimMat.dispose();
+    summitStemGeo.dispose();
+    summitStemMat.dispose();
+    summitTipGeo.dispose();
+    summitTipMat.dispose();
     if (dagLine) {
       dagLine.geometry.dispose();
       (dagLine.material as THREE.Material).dispose();
@@ -743,11 +927,17 @@ export function buildDiorama(
     terrainMesh,
     terrainMat,
     skirtMesh,
+    skirtMat,
     rimLine,
     runsLines,
     liftsLines,
     dagLine,
     localSnowRim,
+    summitPointLocal,
+    summitAnchorObj,
+    getSummitWorldPosition,
+    setHoverElevation,
+    setStrataBase,
     widthWorld,
     depthWorld,
     updateVerticalExaggeration,

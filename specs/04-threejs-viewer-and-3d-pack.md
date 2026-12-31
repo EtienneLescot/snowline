@@ -1,7 +1,7 @@
 # 04 — Format `Domain3DPack v1` & Viewer Three.js 1:1
 
-**Statut** : Validé v1.3  
-**Version du contrat 3D** : `domain3dpack-v1` (extensions additives v1.2 `origin_lat`/`origin_lon` & v1.3 `buildings.json` optionnel + distribution R2)  
+**Statut** : Validé v1.4  
+**Version du contrat 3D** : `domain3dpack-v1` (extensions additives v1.2 `origin_lat`/`origin_lon`, v1.3 `buildings.json` optionnel + distribution R2, v1.4 strates altimétriques gravées sur socle, repère de sommet skiable & altimètre synchronisé au survol)  
 **Dépendances** : [00-constitution.md](00-constitution.md), [01-data-model-and-standards.md](01-data-model-and-standards.md), [06-functional-screens-and-ux.md](06-functional-screens-and-ux.md), [07-buildings-geocoding-moods-and-live-weather.md](07-buildings-geocoding-moods-and-live-weather.md)
 
 ---
@@ -172,3 +172,31 @@ Afin de pré-déployer des centaines puis des milliers de `Domain3DPack v1` mond
    - `apps/viewer/scripts/upload-r2.mjs` synchronise de façon incrémentale et parallèle `data/exports/viewer/packs/<slug>/*` vers le bucket R2 `snowline-packs` (avec suivi d'état local par empreinte taille/mtime pour ignorer les objets déjà synchronisés).
 4. **Export massif parallèle CLI (`snowline export-3d`)** :
    - Supporte `--all` (tous les domaines `is_single_block_3d_eligible`), `--min-runs <N>` (ex. `50`), `--concurrency <N>` (défaut `12`, sémaphore Tokio parallèle sur les tuiles DEM AWS Terrarium) et `--skip-existing` (défaut `true`, ignore les packs déjà dotés d'un `manifest.json` valide avec `origin_lat` non nul ; outrepassable via `--force`).
+
+---
+
+## 8. Lecture Altimétrique Directe sur Maquette : Strates Gravées, Sommet Skiable & Altimètre Synchronisé (`REQ-3D-11`, `REQ-3D-12`, v1.4)
+
+Pour rendre la lecture d'altitude immédiatement intuitive sur la table 3D sans ajouter d'interface intrusive ni d'encombrement visuel au repos :
+
+### `REQ-3D-11` — Strates Altimétriques Gravées `500 m / 1 000 m` sur le Socle & Ancre du Sommet Skiable
+
+1. **Socle architectural à strates altimétriques GLSL (`createSkirtMaterial`)** :
+   - Les faces latérales du socle (`skirtMesh`) portent un attribut par sommet **`aElevM`** (altitude métrique réelle en mètres, strictement invariante à `exag`).
+   - Le fragment shader trace des **strates architecturales gravées anti-aliasées (`fwidth(vElevM)`)** tous les **`500 m`** (trait fin) et **`1 000 m`** (trait majeur renforcé), accompagnées d'une alternance tonale subtile entre bandes de `1 000 m` évoquant une maquette topographique découpée au laser.
+   - L'uniforme **`uStrataBaseM`** décale proprement l'origine des strates selon le référentiel vertical actif (`0 m` en *Altitude Absolue* ; `skiable_min_y_m` en *Base Alignée*, via `BuiltDiorama.setStrataBase(baseM)`).
+   - Le shader du socle s'adapte dynamiquement aux thèmes *Dark Alpine* / *Topo Light*, aux 5 ambiances atmosphériques et au brouillard exponentiel de scène (`uFogColor`, `uFogDensity`), et surligne la strate intersectée lorsque l'altimètre de survol (`uHoverElevM`) est actif.
+2. **Sommet skiable réel (`summitPointLocal`) & micro-repère 3D discret** :
+   - `buildDiorama` calcule la position exacte **`summitPointLocal: { xM, zM, elevM }`** du point le plus haut parmi tous les sommets de `vectors.runs` et `vectors.lifts` échantillonnés bilinéairement sur `pack.elevations` (avec repli sur le maximum du `heightmap.bin` si les vecteurs sont vides).
+   - Un micro-repère 3D sobre (fine tige verticale + micro-losange en tête, dimensionné proportionnellement à l'emprise) et son nœud d'ancrage **`summitAnchorObj`** sont montés dans `diorama.contentGroup`, suivant automatiquement `exag`, l'orientation *Optimal / Nord* et la bascule verticale.
+   - Une micro-étiquette `CSS2DObject` discrète (`.summit-tag`, ex. `▲ 3 872 m` / `▲ 12,704 ft`, `pointer-events: none`) s'attache à `summitAnchorObj` et s'efface proprement en cas de collision avec la pilule principale d'une maquette.
+
+### `REQ-3D-12` — Isoligne d'Altitude Dorée Synchronisée au Survol (`uHoverElevM`) & Altimètre Curseur Zéro-Bruit
+
+1. **Courbe iso-altitude dorée temps réel (`uHoverElevM`)** :
+   - `terrainShader.ts` et `createSkirtMaterial` exposent l'uniforme **`uHoverElevM`** (`< 0.0` = inactif).
+   - Lorsque `uHoverElevM >= 0.0`, le shader terrain trace une **isoligne dorée/ambrée nette anti-aliasée par `fwidth(vElevM)`** (`#fbbf24` sur fond sombre/nocturne/alpenglow ; `#d97706` sur neige vive `bluebird_snow`/`storm_powder` et `topo_light`) directement sur le maillage 3D sans aucune occlusion, coexistant proprement avec l'isoligne cyan de limite pluie-neige (`#38bdf8`), tandis que la même altitude s'illumine en continu sur le socle latéral.
+   - API `BuiltDiorama.setHoverElevation(elevM: number | null): void` (`null` désactive immédiatement `uHoverElevM = -1.0` sur le terrain et le socle).
+2. **Synchronisation multi-massifs & zéro bruit au repos** :
+   - Sur pointeur fin desktop (`pointerType !== 'touch'`, hors rotation caméra active), un raycast terrain plafonné à `1× / rAF` extrait l'altitude survolée `elevM` et appelle `setHoverElevation(...)` sur **toutes** les maquettes de `/compare-3d` (même `elevM` absolu en *Altitude Absolue* ; même dénivelé relatif `sl.skiableMinM + (elevM - hit.skiableMinM)` en *Base Alignée*) ainsi que sur la maquette solo de `/explore/:slug`.
+   - Une micro-pilule suiveuse `.hover-altimeter` (`pointer-events: none`) affiche l'altitude exacte, la station, l'écart au sommet et le rapport à la LPN si un mode climatique est actif ; elle disparaît intégralement (`setHoverElevation(null)`) sur `pointerleave` ou `pointerdown` (**0 pixel d'UI au repos**).

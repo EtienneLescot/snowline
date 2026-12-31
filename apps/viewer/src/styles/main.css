@@ -882,6 +882,8 @@ input[type='range'] {
 .css2d-layer {
   position: absolute;
   inset: 0;
+  z-index: 3;
+  isolation: isolate;
   pointer-events: none;
 }
 
@@ -3645,4 +3647,138 @@ input[type='range'] {
 .mdc-wx-chip.is-wavg {
   border-color: rgba(56, 189, 248, 0.5);
   background: var(--accent-soft);
+}
+
+/* ==========================================================================
+   v1.4 (`REQ-3D-11`, `REQ-3D-12`): Summit Micro-Tags & Synchronized Hover Altimeter
+   ========================================================================== */
+
+.summit-tag {
+  pointer-events: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 99px;
+  background: var(--bg-glass);
+  backdrop-filter: blur(6px);
+  border: 1px solid var(--border-strong);
+  color: var(--text-main);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  line-height: 1.3;
+  white-space: nowrap;
+  transform: translateY(-10px);
+  transition: opacity 0.16s ease;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.22);
+}
+
+[data-theme='topo_light'] .summit-tag {
+  background: rgba(250, 249, 245, 0.9);
+  border-color: rgba(15, 23, 42, 0.22);
+  color: #0f172a;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.1);
+}
+
+.summit-tag .st-tri {
+  color: var(--amber);
+  font-size: 8.5px;
+  line-height: 1;
+}
+
+.hover-altimeter {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 12;
+  pointer-events: none;
+  will-change: transform;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 5px 9px;
+  border-radius: 8px;
+  background: var(--bg-glass);
+  backdrop-filter: blur(10px);
+  border: 1px solid rgba(251, 191, 36, 0.65);
+  color: var(--text-main);
+  font-size: 11px;
+  line-height: 1.25;
+  max-width: 260px;
+  box-shadow: var(--shadow);
+}
+
+[data-theme='topo_light'] .hover-altimeter {
+  background: rgba(255, 255, 255, 0.95);
+  border-color: rgba(217, 119, 6, 0.72);
+  color: #0f172a;
+}
+
+.ha-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+.ha-elev {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--amber);
+}
+
+.ha-abs {
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--text-muted);
+}
+
+.ha-lpn {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 5px;
+  border-radius: 99px;
+  font-size: 9.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.ha-lpn.is-above {
+  background: var(--ice-bg);
+  border: 1px solid var(--ice-border);
+  color: var(--ice-text);
+}
+
+.ha-lpn.is-below {
+  background: var(--amber-bg);
+  border: 1px solid var(--amber);
+  color: var(--amber);
+}
+
+.ha-sub {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 7px;
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+.ha-name {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ha-drop {
+  flex-shrink: 0;
+  white-space: nowrap;
+  font-weight: 600;
+  color: var(--text-main);
 }

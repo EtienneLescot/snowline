@@ -8,12 +8,14 @@ import type {
   PinMarker3D,
 } from '../types';
 import { buildMergedBuildingsGeometry, createBuildingsLayer } from './buildingsMesh';
-import { buildDiorama, WORLD_SCALE } from './dioramaBuilder';
+import { buildDiorama, computeSkiableSummitPoint, WORLD_SCALE } from './dioramaBuilder';
 import { createPinBeaconSystem } from './pinBeacon';
 import {
   atmosphereMoodToInt,
   createAlpineTerrainMaterial,
+  createSkirtMaterial,
   getMoodScenePalette,
+  syncSkirtMaterialMood,
   syncTerrainMaterialMood,
 } from './terrainShader';
 import { createWeatherParticlesSystem } from './weatherParticles';
@@ -209,11 +211,13 @@ describe('terrainShader & atmosphere moods (REQ-MOOD-01..03, REQ-LIVE-06)', () =
     expect(mat.uniforms.uSnowpackCover.value).toBe(1.0);
     expect(mat.uniforms.uSnowpackBaseM.value).toBe(0.0);
 
-    // Verify GLSL defines decoupled snowpack uniforms & crisp fwidth cyan isoline
+    // Verify GLSL defines decoupled snowpack uniforms, crisp fwidth cyan isoline & hover contour
     expect(mat.fragmentShader).toContain('uniform float uSnowpackActive');
     expect(mat.fragmentShader).toContain('uniform float uSnowpackCover');
     expect(mat.fragmentShader).toContain('uniform float uSnowpackBaseM');
+    expect(mat.fragmentShader).toContain('uniform float uHoverElevM');
     expect(mat.fragmentShader).toContain('fwidth(vElevM)');
+    expect(mat.uniforms.uHoverElevM.value).toBe(-1.0);
 
     syncTerrainMaterialMood(mat, 'alpenglow', false);
     expect(mat.uniforms.uMood.value).toBe(atmosphereMoodToInt('alpenglow'));
@@ -223,6 +227,28 @@ describe('terrainShader & atmosphere moods (REQ-MOOD-01..03, REQ-LIVE-06)', () =
     // Syncing mood must not clobber snowpack uniforms
     expect(mat.uniforms.uSnowpackActive.value).toBe(0.0);
     mat.dispose();
+  });
+
+  it('creates engraved 500m/1000m strata skirt ShaderMaterial and syncs mood & fog (REQ-3D-11)', () => {
+    const skirtMat = createSkirtMaterial({
+      baseColorHex: 0x161f2c,
+      mood: 'carto_alpine',
+      lightTheme: false,
+      strataBaseM: 0,
+    });
+    expect(skirtMat).toBeInstanceOf(THREE.ShaderMaterial);
+    expect(skirtMat.uniforms.uStrataBaseM.value).toBe(0);
+    expect(skirtMat.uniforms.uHoverElevM.value).toBe(-1.0);
+    expect(skirtMat.vertexShader).toContain('attribute float aElevM');
+    expect(skirtMat.fragmentShader).toContain('500.0');
+    expect(skirtMat.fragmentShader).toContain('1000.0');
+    expect(skirtMat.fragmentShader).toContain('uHoverElevM');
+
+    syncSkirtMaterialMood(skirtMat, 0x0a1224, 'night_ski', false);
+    expect((skirtMat.uniforms.uBaseColor.value as THREE.Color).getHex()).toBe(0x0a1224);
+    expect(skirtMat.uniforms.uMood.value).toBe(atmosphereMoodToInt('night_ski'));
+    expect(skirtMat.uniforms.uFogDensity.value).toBeGreaterThan(0);
+    skirtMat.dispose();
   });
 });
 
@@ -590,10 +616,10 @@ describe('pinBeacon (REQ-GEO-02) & BuiltDiorama integration (REQ-LIVE-06)', () =
     expect(getBldEmissive(nightDiorama)).toBeCloseTo(0.95);
 
     // Independent plinth skirt color & black-run contrast (dark obsidian on day vs bright glow on night)
-    expect((nightDiorama.skirtMesh.material as THREE.MeshStandardMaterial).color.getHex()).toBe(
+    expect((nightDiorama.skirtMat.uniforms.uBaseColor.value as THREE.Color).getHex()).toBe(
       0x0a1224,
     );
-    expect((dayDiorama.skirtMesh.material as THREE.MeshStandardMaterial).color.getHex()).toBe(
+    expect((dayDiorama.skirtMat.uniforms.uBaseColor.value as THREE.Color).getHex()).toBe(
       0x243447,
     );
     const dayBlackR = (dayDiorama.runsLines.geometry.attributes.color as THREE.BufferAttribute).getX(0);
@@ -604,6 +630,90 @@ describe('pinBeacon (REQ-GEO-02) & BuiltDiorama integration (REQ-LIVE-06)', () =
     dayDiorama.dispose();
     twilightDiorama.dispose();
     nightDiorama.dispose();
+  });
+
+  it('engraves exag-invariant plinth strata, anchors true skiable summit, and synchronizes golden hover contour (REQ-3D-11..12)', () => {
+    const pack = makeSyntheticPack();
+    const diorama = buildDiorama(pack, '#38bdf8', {
+      exag: 1.0,
+      floorYWorld: 14.0,
+      colorBy: 'difficulty',
+      terrainMode: 'alpine_topo',
+      mood: 'carto_alpine',
+      lightTheme: false,
+      snowlineEnabled: true,
+      snowlineM: 1850,
+    });
+
+    // 1. Skirt geometry carries exact real metric `aElevM` attribute (invariant under `exag`)
+    const aElevBefore = diorama.skirtMesh.geometry.attributes.aElevM as THREE.BufferAttribute;
+    expect(aElevBefore).toBeDefined();
+    expect(aElevBefore.count).toBe(diorama.skirtMesh.geometry.attributes.position.count);
+    let maxSkirtElevBefore = -Infinity;
+    for (let i = 0; i < aElevBefore.count; i++) {
+      maxSkirtElevBefore = Math.max(maxSkirtElevBefore, aElevBefore.getX(i));
+    }
+    expect(maxSkirtElevBefore).toBeCloseTo(2320, 1);
+
+    // Exaggeration scales world Y while preserving exact real metric `aElevM` on the skirt!
+    diorama.updateVerticalExaggeration(2.0, 14.0 * 2.0);
+    const aElevAfter = diorama.skirtMesh.geometry.attributes.aElevM as THREE.BufferAttribute;
+    let maxSkirtElevAfter = -Infinity;
+    for (let i = 0; i < aElevAfter.count; i++) {
+      maxSkirtElevAfter = Math.max(maxSkirtElevAfter, aElevAfter.getX(i));
+    }
+    expect(maxSkirtElevAfter).toBeCloseTo(2320, 1);
+
+    // 2. Plinth strata origin updates cleanly for Base Aligned vs Absolute Altitude
+    expect(diorama.skirtMat.uniforms.uStrataBaseM.value).toBe(0.0);
+    diorama.setStrataBase(pack.manifest.bounds_m.skiable_min_y_m);
+    expect(diorama.skirtMat.uniforms.uStrataBaseM.value).toBe(1550);
+    diorama.setStrataBase(0);
+    expect(diorama.skirtMat.uniforms.uStrataBaseM.value).toBe(0);
+
+    // 3. True skiable summit computed from runs/lifts on heightmap (`r1` top at (0, -400) -> 2100 m)
+    // Terrain rises linearly from z=+800 (1500m) to z=-800 (2300m) + x*5/200 -> at (0, -400): 1500 + 0.75*800 = 2100 m!
+    expect(diorama.summitPointLocal.xM).toBeCloseTo(0, 1);
+    expect(diorama.summitPointLocal.zM).toBeCloseTo(-400, 1);
+    expect(diorama.summitPointLocal.elevM).toBeCloseTo(2100, 1);
+
+    // Summit anchor scales with `exag` and rotates cleanly with `contentGroup`
+    const summitAt2x = diorama.getSummitWorldPosition(new THREE.Vector3());
+    expect(summitAt2x.y).toBeGreaterThan(2100 * WORLD_SCALE * 2.0);
+    diorama.contentGroup.rotation.y = Math.PI / 2;
+    const summitRotated = diorama.getSummitWorldPosition(new THREE.Vector3());
+    // Local (0, y, -4) rotated +90 deg around Y maps to (-4, y, 0)
+    expect(summitRotated.x).toBeCloseTo(-4.0, 2);
+    expect(summitRotated.z).toBeCloseTo(0.0, 2);
+
+    // Fallback when runs & lifts are empty -> picks max heightmap vertex (2320 m at North-East corner)
+    const emptyPack: Loaded3DPack = {
+      ...pack,
+      vectors: {
+        ...pack.vectors,
+        runs: [],
+        lifts: [],
+      },
+    };
+    const fallbackSummit = computeSkiableSummitPoint(emptyPack);
+    expect(fallbackSummit.elevM).toBeCloseTo(2320, 1);
+    expect(fallbackSummit.xM).toBeCloseTo(800, 1);
+    expect(fallbackSummit.zM).toBeCloseTo(-800, 1);
+
+    // 4. Cross-mountain synchronized hover iso-elevation contour updates BOTH terrain & skirt without affecting LPN
+    expect(diorama.terrainMat.uniforms.uHoverElevM.value).toBe(-1.0);
+    expect(diorama.skirtMat.uniforms.uHoverElevM.value).toBe(-1.0);
+
+    diorama.setHoverElevation(2050);
+    expect(diorama.terrainMat.uniforms.uHoverElevM.value).toBe(2050);
+    expect(diorama.skirtMat.uniforms.uHoverElevM.value).toBe(2050);
+    expect(diorama.terrainMat.uniforms.uSnowlineM.value).toBe(1850); // cyan LPN preserved!
+
+    diorama.setHoverElevation(null);
+    expect(diorama.terrainMat.uniforms.uHoverElevM.value).toBe(-1.0);
+    expect(diorama.skirtMat.uniforms.uHoverElevM.value).toBe(-1.0);
+
+    diorama.dispose();
   });
 
   it('pinBeacon clears cleanly when setPin(null) is called', () => {

@@ -1,6 +1,6 @@
-# 07 — Bâtiments 3D, Géocodage Adresse/Hôtel, Ambiances Alpines & Météo Live / Historique (SDD v1.3.1)
+# 07 — Bâtiments 3D, Géocodage Adresse/Hôtel, Ambiances Alpines & Météo Live / Historique (SDD v1.4)
 
-**Statut** : Validé v1.3.1  
+**Statut** : Validé v1.4  
 **Version des contrats** : `domain3dpack-v1` (extension additive rétrocompatible) · `catalog-v1` (extension additive rétrocompatible)  
 **Dépendances** : [00-constitution.md](00-constitution.md), [01-data-model-and-standards.md](01-data-model-and-standards.md), [04-threejs-viewer-and-3d-pack.md](04-threejs-viewer-and-3d-pack.md), [06-functional-screens-and-ux.md](06-functional-screens-and-ux.md)
 
@@ -304,7 +304,7 @@ Extension du shader `apps/viewer/src/three/terrainShader.ts` en **100 % GLSL pro
    - Transition progressive `smoothstep(36°, 44°, slopeDeg + fbmNoise * 3.5)` vers des teintes granit/schiste alpin (`#4b535e` → `#6e737b`).
 4. **Ceinture forestière / pins stylisés sous la limite des arbres** :
    - Sous la limite forestière (`timberlineM = 2050 m` par défaut, modulée localement par le bruit FBM `±120 m`) et hors falaises (`slopeDeg < 34°`), mélange procédural d'un couvert de conifères stylisé (`#1d352a` → `#294739`), partiellement saupoudré de neige (`mix(forest, snow, 0.35..0.55)`) au-dessus de la limite pluie-neige active.
-5. **Courbes de niveau** : courbes `100 m` / `500 m` anti-aliasées (`fwidth`) pleinement marquées en `carto_alpine`, et conservées très discrètement (`0.06` / `0.15`) dans les ambiances atmosphériques pour garder le repère altimétrique sans nuire au réalisme stylisé.
+5. **Courbes de niveau & isoligne d'altitude au survol (`REQ-3D-12`)** : courbes `100 m` / `500 m` anti-aliasées (`fwidth`) pleinement marquées en `carto_alpine`, et conservées très discrètement (`0.06` / `0.15`) dans les ambiances atmosphériques pour garder le repère altimétrique sans nuire au réalisme stylisé. En complément, l'uniforme `uHoverElevM` (`>= 0`) trace une isoligne dorée/ambrée nette (`#fbbf24` / `#d97706`) synchronisée entre toutes les maquettes et le socle stratifié `500 m / 1 000 m` (`REQ-3D-11`), coexistant sans occlusion avec l'isoligne cyan LPN (`#38bdf8`).
 
 ### `REQ-MOOD-02` — Catalogue des 5 Ambiances Atmosphériques & Coexistence Analytique
 
@@ -517,6 +517,7 @@ Une limite pluie-neige fixe identique sur toute la table 3D (ex. `2 000 m` commu
 | `REQ-LIVE-06` | `three/threeEngine.test.ts` — Isoligne LPN non occlusive & `setSnowpack` | Présence de `localSnowRim` (`THREE.LineLoop` pointillé, aucun plan translucide occlusif), isoligne cyan `fwidth()` dans `terrainShader.ts`, transitions uniformes `uSnowpackActive` / `uSnowpackCover` / `uSnowpackBaseM` pour `null`, `0 cm`, `15 cm`, `90 cm`. |
 | `REQ-LIVE-07` | `services/weatherApi.test.ts` & `three/threeEngine.test.ts` — Ambiance Live auto par maquette | Requête `daily=snowfall_sum,rain_sum,sunrise,sunset` + `timezone=auto`, détection `isTwilight` à `±45 min` sur fuseaux horaires distincts, `inferMoodFromWeather` (`bluebird_snow` / `alpenglow` / `storm_powder` / `night_ski`), et maquettes côte à côte jour/crépuscule/nuit indépendantes (`uMood`, `uEmissiveStrength`, contraste pistes). |
 | `REQ-LIVE-08` | `services/weatherApi.test.ts` — Moyenne hivernale (`pack_era5` & Open-Meteo NH/SH) & presets | `fetchWinterAverageClimate` (`pack_era5` 0 ms + Open-Meteo Archive 3 hivers NH Déc–Mars & SH Juin–Sept + cache immuable), `fetchBatchWinterAverageClimate`, et `getLastWinterDatePresets()` (`dec15`, `jan15`, `feb15`, `mar15`). |
+| `REQ-3D-11..12` | `three/threeEngine.test.ts` — Socle stratifié, sommet skiable & isoligne dorée `uHoverElevM` | Attribut `aElevM` sur `skirtMesh`, shader `createSkirtMaterial` (`uStrataBaseM`, `uHoverElevM`, strates `500/1000 m`), calcul exact `summitPointLocal` + `summitAnchorObj` rotatif/exag, et `setHoverElevation(elevM \| null)` synchronisé terrain + socle. |
 | `REQ-UX-01` / v1.2 | `state.test.ts` — Sérialisation URL | Aller-retour exact de `mood`, `buildings`, `live`, `liveDate` sans régression des paramètres v1.1. |
 
 ### 6.3. Vérification Visuelle Navigateur (Desktop `1280×800` & Mobile `390×844`)

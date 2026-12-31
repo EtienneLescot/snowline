@@ -4,6 +4,7 @@
 
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { CSS2DObject, CSS2DRenderer } from 'three/examples/jsm/renderers/CSS2DRenderer.js';
 import { load3DPack } from '../api';
 import {
   geoToEnu,
@@ -78,6 +79,7 @@ interface SavedManualState {
 export class Explore3DScreen {
   private root: HTMLElement;
   private renderer: THREE.WebGLRenderer | null = null;
+  private labelRenderer: CSS2DRenderer | null = null;
   private scene = new THREE.Scene();
   private camera: THREE.PerspectiveCamera | null = null;
   private controls: OrbitControls | null = null;
@@ -85,6 +87,8 @@ export class Explore3DScreen {
   private dirLight: THREE.DirectionalLight | null = null;
   private hemiLight: THREE.HemisphereLight | null = null;
   private diorama: BuiltDiorama | null = null;
+  private summitLabelObj: CSS2DObject | null = null;
+  private summitTagEl: HTMLDivElement | null = null;
   private selectedRunLine: THREE.Line | null = null;
   private cursorBeacon: THREE.Mesh | null = null;
   private pack: Loaded3DPack | null = null;
@@ -146,10 +150,23 @@ export class Explore3DScreen {
   private activePin: PinMarker3D | null = null;
   private pinProximity: PinProximityReport | null = null;
 
+  // v1.4 Synchronized Hover Altimeter state (`REQ-3D-12`)
+  private raycaster = new THREE.Raycaster();
+  private pointerNdc = new THREE.Vector2();
+  private hoverLocalPt = new THREE.Vector3();
+  private isPointerDown = false;
+  private hoverPending = false;
+  private hoverClientX = 0;
+  private hoverClientY = 0;
+  private hoverActive = false;
+
   private unsub: (() => void) | null = null;
   private onResizeBound = () => this.handleResize();
   private onKeyBound = (e: KeyboardEvent) => this.handleKey(e);
   private onDocClickBound = (e: MouseEvent) => this.handleDocClick(e);
+  private onWindowPointerUpBound = () => {
+    this.isPointerDown = false;
+  };
 
   constructor(root: HTMLElement) {
     this.root = root;
@@ -159,10 +176,13 @@ export class Explore3DScreen {
     this.unsub = store.subscribe(() => {
       if (store.state.route === 'explore') {
         this.syncFromStore(false);
+      } else if (this.hoverActive) {
+        this.clearHoverAltimeter();
       }
     });
     window.addEventListener('resize', this.onResizeBound);
     window.addEventListener('keydown', this.onKeyBound);
+    window.addEventListener('pointerup', this.onWindowPointerUpBound);
     document.addEventListener('click', this.onDocClickBound);
   }
 
@@ -177,6 +197,7 @@ export class Explore3DScreen {
             <div class="c3d-overlay-empty" id="exp-error"></div>
             <div class="exp-pin-banner hidden" id="exp-pin-banner"></div>
             <div class="exp-visual-key hidden" id="exp-visual-key"></div>
+            <div class="hover-altimeter hidden" id="exp-hover-alt" aria-hidden="true"></div>
             <div class="exp-pick-hint hidden" id="exp-pick-hint"></div>
           </div>
           <div class="profile-drawer hidden" id="exp-profile-drawer"></div>
@@ -214,6 +235,11 @@ export class Explore3DScreen {
     this.renderer.setSize(w, h);
     host.appendChild(this.renderer.domElement);
 
+    this.labelRenderer = new CSS2DRenderer();
+    this.labelRenderer.setSize(w, h);
+    this.labelRenderer.domElement.className = 'css2d-layer';
+    host.appendChild(this.labelRenderer.domElement);
+
     this.camera = new THREE.PerspectiveCamera(42, w / h, 0.5, 3000);
     this.camera.position.set(0, 120, 180);
 
@@ -238,16 +264,37 @@ export class Explore3DScreen {
     this.cursorBeacon.visible = false;
     this.scene.add(this.cursorBeacon);
 
-    // Screen-space accurate run picking on click (ignoring drags)
-    this.renderer.domElement.addEventListener('pointerdown', (e) => {
+    // Screen-space run picking on click + zero-noise hover altimeter (`REQ-3D-12`)
+    const canvasEl = this.renderer.domElement;
+    canvasEl.addEventListener('pointerdown', (e) => {
+      this.isPointerDown = true;
+      this.clearHoverAltimeter();
       this.pointerDownPos = { x: e.clientX, y: e.clientY };
     });
-    this.renderer.domElement.addEventListener('pointerup', (e) => {
+    canvasEl.addEventListener('pointerup', (e) => {
+      this.isPointerDown = false;
       const dist = Math.hypot(
         e.clientX - this.pointerDownPos.x,
         e.clientY - this.pointerDownPos.y,
       );
       if (dist < 6) this.pickRunAtClientXY(e.clientX, e.clientY);
+    });
+    canvasEl.addEventListener('pointerleave', () => {
+      this.isPointerDown = false;
+      this.clearHoverAltimeter();
+    });
+    canvasEl.addEventListener('pointercancel', () => {
+      this.isPointerDown = false;
+      this.clearHoverAltimeter();
+    });
+    canvasEl.addEventListener('pointermove', (e) => {
+      if (e.pointerType === 'touch' || this.isPointerDown || e.buttons !== 0) {
+        if (this.hoverActive) this.clearHoverAltimeter();
+        return;
+      }
+      this.hoverClientX = e.clientX;
+      this.hoverClientY = e.clientY;
+      this.hoverPending = true;
     });
 
     this.lastFrameMs = performance.now();
@@ -272,11 +319,109 @@ export class Explore3DScreen {
 
       this.diorama?.tickEffects(dt, this.elapsedSec);
       this.controls?.update();
+      if (this.hoverPending) {
+        this.hoverPending = false;
+        this.processHoverRaycast();
+      }
       if (this.renderer && this.camera) {
         this.renderer.render(this.scene, this.camera);
+        this.labelRenderer?.render(this.scene, this.camera);
       }
     };
     tick();
+  }
+
+  private clearHoverAltimeter(): void {
+    this.hoverPending = false;
+    if (!this.hoverActive) return;
+    this.hoverActive = false;
+    this.diorama?.setHoverElevation(null);
+    const el = this.root.querySelector<HTMLElement>('#exp-hover-alt');
+    if (el) el.classList.add('hidden');
+  }
+
+  private processHoverRaycast(): void {
+    if (
+      !this.camera ||
+      !this.renderer ||
+      !this.diorama ||
+      !this.pack ||
+      this.isPointerDown ||
+      this.cameraAnim !== null ||
+      store.state.route !== 'explore'
+    ) {
+      this.clearHoverAltimeter();
+      return;
+    }
+
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) {
+      this.clearHoverAltimeter();
+      return;
+    }
+
+    const px = this.hoverClientX - rect.left;
+    const py = this.hoverClientY - rect.top;
+    if (px < 0 || py < 0 || px > rect.width || py > rect.height) {
+      this.clearHoverAltimeter();
+      return;
+    }
+
+    this.pointerNdc.set((px / rect.width) * 2 - 1, -(py / rect.height) * 2 + 1);
+    this.raycaster.setFromCamera(this.pointerNdc, this.camera);
+
+    const hits = this.raycaster.intersectObject(this.diorama.terrainMesh, false);
+    if (hits.length === 0) {
+      this.clearHoverAltimeter();
+      return;
+    }
+
+    const s = store.state;
+    const b = this.pack.manifest.bounds_m;
+    this.hoverLocalPt.copy(hits[0].point);
+    this.diorama.contentGroup.worldToLocal(this.hoverLocalPt);
+    const rawElevM = this.hoverLocalPt.y / (WORLD_SCALE * s.exag);
+    const elevM = Math.max(b.terrain_min_y_m, Math.min(b.terrain_max_y_m, rawElevM));
+
+    this.diorama.setHoverElevation(elevM);
+
+    const altEl = this.root.querySelector<HTMLElement>('#exp-hover-alt');
+    if (!altEl) return;
+
+    const summitM = this.diorama.summitPointLocal.elevM;
+    const dropFromSummitM = Math.max(0, Math.round(summitM - elevM));
+    const lpnM = this.getActiveSnowlineM();
+    const lpnBadgeHtml =
+      lpnM !== null
+        ? elevM >= lpnM
+          ? `<span class="ha-lpn is-above">❄ ${t(s.lang, 'altimeter_above_lpn')}</span>`
+          : `<span class="ha-lpn is-below">🌧 ${t(s.lang, 'altimeter_below_lpn')}</span>`
+        : '';
+
+    altEl.innerHTML = `
+      <div class="ha-top tabular">
+        <span class="ha-elev">${fmtElevM(elevM, s.units, s.lang)}</span>
+        ${lpnBadgeHtml}
+      </div>
+      <div class="ha-sub tabular">
+        <span class="ha-name">${escapeHtml(this.pack.manifest.name)}</span>
+        <span class="ha-drop">▲ -${fmtElevM(dropFromSummitM, s.units, s.lang)}</span>
+      </div>
+    `;
+    altEl.classList.remove('hidden');
+
+    const pw = altEl.offsetWidth || 180;
+    const ph = altEl.offsetHeight || 42;
+    const x =
+      px + 14 + pw > rect.width - 8
+        ? Math.max(8, px - pw - 12)
+        : Math.max(8, px + 14);
+    const y =
+      py - ph - 10 < 8
+        ? Math.min(rect.height - ph - 8, py + 18)
+        : Math.min(rect.height - ph - 8, py - ph - 10);
+    altEl.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0)`;
+    this.hoverActive = true;
   }
 
   private handleResize(): void {
@@ -287,6 +432,7 @@ export class Explore3DScreen {
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
+    this.labelRenderer?.setSize(w, h);
   }
 
   private handleKey(e: KeyboardEvent): void {
@@ -483,7 +629,24 @@ export class Explore3DScreen {
         : 'Click any 3D run to inspect its synced elevation profile';
   }
 
+  private clearSummitTag(): void {
+    if (this.summitLabelObj) {
+      this.diorama?.summitAnchorObj.remove(this.summitLabelObj);
+      this.summitLabelObj.element.remove();
+      this.summitLabelObj = null;
+      this.summitTagEl = null;
+    }
+  }
+
+  private renderSummitTagHtml(): void {
+    if (!this.summitTagEl || !this.diorama) return;
+    const s = store.state;
+    this.summitTagEl.innerHTML = `<span class="st-tri">▲</span><span>${fmtElevM(this.diorama.summitPointLocal.elevM, s.units, s.lang)}</span>`;
+  }
+
   private async loadSoloPack(slug: string): Promise<void> {
+    this.clearHoverAltimeter();
+    this.clearSummitTag();
     if (this.diorama) {
       this.scene.remove(this.diorama.root);
       this.diorama.dispose();
@@ -530,6 +693,16 @@ export class Explore3DScreen {
         snowlineM: cur.snowlineM,
       });
       this.scene.add(this.diorama.root);
+
+      const summitAnchorWrap = document.createElement('div');
+      summitAnchorWrap.style.pointerEvents = 'none';
+      const summitTagEl = document.createElement('div');
+      summitTagEl.className = 'summit-tag tabular';
+      summitAnchorWrap.appendChild(summitTagEl);
+      this.summitTagEl = summitTagEl;
+      this.summitLabelObj = new CSS2DObject(summitAnchorWrap);
+      this.diorama.summitAnchorObj.add(this.summitLabelObj);
+
       this.applyVisuals();
 
       // Frame camera cleanly onto the mountain
@@ -1187,6 +1360,8 @@ export class Explore3DScreen {
     }
 
     this.diorama.updateVerticalExaggeration(s.exag, floorM * WORLD_SCALE * s.exag);
+    this.diorama.setStrataBase(0);
+    this.renderSummitTagHtml();
     this.diorama.updateTerrainStyle(
       s.terrainMode,
       light,
@@ -2660,6 +2835,8 @@ export class Explore3DScreen {
   dispose(): void {
     cancelAnimationFrame(this.rafId);
     this.unsub?.();
+    this.clearHoverAltimeter();
+    this.clearSummitTag();
     this.buildingsAbort?.abort();
     this.weatherAbort?.abort();
     this.winterAvgAbort?.abort();
@@ -2667,6 +2844,7 @@ export class Explore3DScreen {
     if (this.geoDebounceTimer !== null) window.clearTimeout(this.geoDebounceTimer);
     window.removeEventListener('resize', this.onResizeBound);
     window.removeEventListener('keydown', this.onKeyBound);
+    window.removeEventListener('pointerup', this.onWindowPointerUpBound);
     document.removeEventListener('click', this.onDocClickBound);
     this.clearSelectedRunVisual();
     if (this.diorama) {
