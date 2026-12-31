@@ -218,18 +218,37 @@ function uploadViaWranglerCli(bucket, item) {
 }
 
 let globalRateLimitUntil = 0;
+let lastRateLimitLogUntil = 0;
 
-async function uploadViaRestApi(accountId, bucket, item, tokenHolder) {
+async function ensureFreshToken(tokenHolder) {
+  if (Date.now() - tokenHolder.lastRefreshedAt < 60_000) {
+    return tokenHolder.token;
+  }
+  if (!tokenHolder.refreshPromise) {
+    tokenHolder.refreshPromise = Promise.resolve().then(() => {
+      const fresh = resolveBearerToken(true);
+      tokenHolder.lastRefreshedAt = Date.now();
+      if (fresh) tokenHolder.token = fresh;
+      tokenHolder.refreshPromise = null;
+      return tokenHolder.token;
+    });
+  }
+  return tokenHolder.refreshPromise;
+}
+
+async function uploadViaRestApi(accountId, bucket, item, tokenHolder, onPauseFlush) {
   const url = `https://api.cloudflare.com/client/v4/accounts/${accountId}/r2/buckets/${bucket}/objects/${encodeR2ObjectPath(item.key)}`;
   const body = readFileSync(item.fullPath);
 
   let lastStatus = 0;
   let lastErr = 'unknown error';
+  let errorAttempts = 0;
+  let rateLimitWaits = 0;
 
-  for (let attempt = 1; attempt <= 7; attempt++) {
+  while (true) {
     const waitMs = globalRateLimitUntil - Date.now();
     if (waitMs > 0) {
-      await sleep(waitMs);
+      await sleep(waitMs + Math.floor(Math.random() * 250));
     }
     try {
       const res = await fetch(url, {
@@ -245,31 +264,38 @@ async function uploadViaRestApi(accountId, bucket, item, tokenHolder) {
       if (res.ok) return;
 
       lastStatus = res.status;
-      if (res.status === 401 && !tokenHolder.refreshedOnce) {
-        tokenHolder.refreshedOnce = true;
-        const fresh = resolveBearerToken(true);
-        if (fresh) {
-          tokenHolder.token = fresh;
-          continue;
-        }
+      if (res.status === 401 && errorAttempts < 3) {
+        errorAttempts++;
+        const fresh = await ensureFreshToken(tokenHolder);
+        if (fresh) continue;
       }
 
-      if (res.status === 429) {
+      if (res.status === 429 && rateLimitWaits < 30) {
+        rateLimitWaits++;
         lastErr = 'R2 API HTTP 429';
         const retryAfterSec = parseInt(res.headers.get('retry-after') ?? '', 10);
         const pauseMs =
           Number.isFinite(retryAfterSec) && retryAfterSec > 0
-            ? Math.min(60_000, retryAfterSec * 1000)
-            : Math.min(30_000, 5000 * attempt);
-        globalRateLimitUntil = Math.max(globalRateLimitUntil, Date.now() + pauseMs);
-        console.log(`R2 rate-limited (429), pausing ${(pauseMs / 1000).toFixed(0)}s (attempt ${attempt}/7)...`);
-        await sleep(pauseMs);
+            ? Math.min(310_000, retryAfterSec * 1000)
+            : Math.min(30_000, 12_000 + rateLimitWaits * 4_000);
+        const until = Date.now() + pauseMs;
+        if (until > globalRateLimitUntil) {
+          globalRateLimitUntil = until;
+        }
+        if (globalRateLimitUntil > lastRateLimitLogUntil) {
+          lastRateLimitLogUntil = globalRateLimitUntil;
+          onPauseFlush?.();
+          console.log(
+            `R2 rate-limited (429), pausing all workers ~${(pauseMs / 1000).toFixed(0)}s...`,
+          );
+        }
         continue;
       }
 
-      if (res.status >= 500) {
+      if (res.status >= 500 && errorAttempts < 6) {
+        errorAttempts++;
         lastErr = `R2 API HTTP ${res.status}`;
-        await sleep(500 * attempt * attempt);
+        await sleep(500 * errorAttempts * errorAttempts);
         continue;
       }
       throw new Error(`R2 API HTTP ${res.status} for ${item.key}`);
@@ -278,12 +304,14 @@ async function uploadViaRestApi(accountId, bucket, item, tokenHolder) {
       if (lastStatus >= 400 && lastStatus < 500 && lastStatus !== 429 && lastStatus !== 401) {
         throw new Error(lastErr);
       }
-      if (attempt < 7) {
-        await sleep(500 * attempt * attempt);
+      if (errorAttempts < 6) {
+        errorAttempts++;
+        await sleep(500 * errorAttempts * errorAttempts);
+        continue;
       }
+      throw new Error(`Failed after retries for ${item.key}: ${lastErr}`);
     }
   }
-  throw new Error(`Failed after retries for ${item.key}: ${lastErr}`);
 }
 
 async function main() {
@@ -315,10 +343,11 @@ async function main() {
   }
 
   let useWrangler = opts.viaWrangler;
-  const tokenHolder = { token: null, refreshedOnce: false };
+  const tokenHolder = { token: null, lastRefreshedAt: 0, refreshPromise: null };
 
   if (!useWrangler) {
     tokenHolder.token = resolveBearerToken(false);
+    tokenHolder.lastRefreshedAt = Date.now();
     if (!tokenHolder.token) {
       console.log('No bearer token available for REST API; falling back to wrangler CLI.');
       useWrangler = true;
@@ -332,6 +361,13 @@ async function main() {
   let bytesUploaded = 0;
   let dirtySinceFlush = 0;
 
+  const flushIfDirty = () => {
+    if (dirtySinceFlush > 0) {
+      dirtySinceFlush = 0;
+      saveStampManifest(stamps);
+    }
+  };
+
   async function worker() {
     while (true) {
       const idx = nextIdx++;
@@ -341,7 +377,7 @@ async function main() {
         if (useWrangler) {
           uploadViaWranglerCli(opts.bucket, item);
         } else {
-          await uploadViaRestApi(opts.accountId, opts.bucket, item, tokenHolder);
+          await uploadViaRestApi(opts.accountId, opts.bucket, item, tokenHolder, flushIfDirty);
         }
         stamps[item.key] = {
           size: item.size,
