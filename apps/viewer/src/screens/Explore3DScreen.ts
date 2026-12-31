@@ -150,7 +150,7 @@ export class Explore3DScreen {
   private activePin: PinMarker3D | null = null;
   private pinProximity: PinProximityReport | null = null;
 
-  // v1.4 Synchronized Hover Altimeter state (`REQ-3D-12`)
+  // v1.4 Discreet Hover Altimeter & Opt-in Contour (`REQ-3D-12`)
   private raycaster = new THREE.Raycaster();
   private pointerNdc = new THREE.Vector2();
   private hoverLocalPt = new THREE.Vector3();
@@ -159,13 +159,21 @@ export class Explore3DScreen {
   private hoverClientX = 0;
   private hoverClientY = 0;
   private hoverActive = false;
+  private ctrlShiftHeld = false;
+  private lastHoverElevM: number | null = null;
 
   private unsub: (() => void) | null = null;
   private onResizeBound = () => this.handleResize();
   private onKeyBound = (e: KeyboardEvent) => this.handleKey(e);
+  private onKeyUpBound = (e: KeyboardEvent) => this.handleKeyUp(e);
   private onDocClickBound = (e: MouseEvent) => this.handleDocClick(e);
   private onWindowPointerUpBound = () => {
     this.isPointerDown = false;
+  };
+  private onWindowBlurBound = () => {
+    this.ctrlShiftHeld = false;
+    this.isPointerDown = false;
+    this.clearHoverAltimeter();
   };
 
   constructor(root: HTMLElement) {
@@ -182,7 +190,9 @@ export class Explore3DScreen {
     });
     window.addEventListener('resize', this.onResizeBound);
     window.addEventListener('keydown', this.onKeyBound);
+    window.addEventListener('keyup', this.onKeyUpBound);
     window.addEventListener('pointerup', this.onWindowPointerUpBound);
+    window.addEventListener('blur', this.onWindowBlurBound);
     document.addEventListener('click', this.onDocClickBound);
   }
 
@@ -288,6 +298,7 @@ export class Explore3DScreen {
       this.clearHoverAltimeter();
     });
     canvasEl.addEventListener('pointermove', (e) => {
+      this.ctrlShiftHeld = e.ctrlKey && e.shiftKey;
       if (e.pointerType === 'touch' || this.isPointerDown || e.buttons !== 0) {
         if (this.hoverActive) this.clearHoverAltimeter();
         return;
@@ -331,13 +342,29 @@ export class Explore3DScreen {
     tick();
   }
 
+  private isHoverContourActive(): boolean {
+    return store.state.showHoverContour || this.ctrlShiftHeld;
+  }
+
+  private syncHoverContourFromState(): void {
+    const showContour =
+      this.hoverActive && this.lastHoverElevM !== null && this.isHoverContourActive();
+    const el = this.root.querySelector<HTMLElement>('#exp-hover-alt');
+    if (el) el.classList.toggle('has-contour', showContour);
+    this.diorama?.setHoverElevation(showContour ? this.lastHoverElevM : null);
+  }
+
   private clearHoverAltimeter(): void {
     this.hoverPending = false;
+    this.lastHoverElevM = null;
+    this.diorama?.setHoverElevation(null);
     if (!this.hoverActive) return;
     this.hoverActive = false;
-    this.diorama?.setHoverElevation(null);
     const el = this.root.querySelector<HTMLElement>('#exp-hover-alt');
-    if (el) el.classList.add('hidden');
+    if (el) {
+      el.classList.add('hidden');
+      el.classList.remove('has-contour');
+    }
   }
 
   private processHoverRaycast(): void {
@@ -383,45 +410,35 @@ export class Explore3DScreen {
     const rawElevM = this.hoverLocalPt.y / (WORLD_SCALE * s.exag);
     const elevM = Math.max(b.terrain_min_y_m, Math.min(b.terrain_max_y_m, rawElevM));
 
-    this.diorama.setHoverElevation(elevM);
+    this.lastHoverElevM = elevM;
+    this.hoverActive = true;
+    this.syncHoverContourFromState();
 
     const altEl = this.root.querySelector<HTMLElement>('#exp-hover-alt');
     if (!altEl) return;
 
-    const summitM = this.diorama.summitPointLocal.elevM;
-    const dropFromSummitM = Math.max(0, Math.round(summitM - elevM));
     const lpnM = this.getActiveSnowlineM();
-    const lpnBadgeHtml =
+    const lpnCueHtml =
       lpnM !== null
         ? elevM >= lpnM
-          ? `<span class="ha-lpn is-above">❄ ${t(s.lang, 'altimeter_above_lpn')}</span>`
-          : `<span class="ha-lpn is-below">🌧 ${t(s.lang, 'altimeter_below_lpn')}</span>`
+          ? `<span class="ha-cue is-above" aria-hidden="true">❄</span>`
+          : `<span class="ha-cue is-below" aria-hidden="true">🌧</span>`
         : '';
 
-    altEl.innerHTML = `
-      <div class="ha-top tabular">
-        <span class="ha-elev">${fmtElevM(elevM, s.units, s.lang)}</span>
-        ${lpnBadgeHtml}
-      </div>
-      <div class="ha-sub tabular">
-        <span class="ha-name">${escapeHtml(this.pack.manifest.name)}</span>
-        <span class="ha-drop">▲ -${fmtElevM(dropFromSummitM, s.units, s.lang)}</span>
-      </div>
-    `;
+    altEl.innerHTML = `${lpnCueHtml}<span class="tabular">${fmtElevM(elevM, s.units, s.lang)}</span>`;
     altEl.classList.remove('hidden');
 
-    const pw = altEl.offsetWidth || 180;
-    const ph = altEl.offsetHeight || 42;
+    const pw = altEl.offsetWidth || 68;
+    const ph = altEl.offsetHeight || 22;
     const x =
       px + 14 + pw > rect.width - 8
         ? Math.max(8, px - pw - 12)
         : Math.max(8, px + 14);
     const y =
-      py - ph - 10 < 8
-        ? Math.min(rect.height - ph - 8, py + 18)
-        : Math.min(rect.height - ph - 8, py - ph - 10);
+      py - 24 < 8
+        ? Math.min(rect.height - ph - 8, py + 16)
+        : Math.min(rect.height - ph - 8, py - 24);
     altEl.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0)`;
-    this.hoverActive = true;
   }
 
   private handleResize(): void {
@@ -436,7 +453,13 @@ export class Explore3DScreen {
   }
 
   private handleKey(e: KeyboardEvent): void {
-    if (store.state.route !== 'explore' || store.state.commandPaletteOpen) return;
+    if (store.state.route !== 'explore') return;
+    const nextMod = e.ctrlKey && e.shiftKey;
+    if (nextMod !== this.ctrlShiftHeld) {
+      this.ctrlShiftHeld = nextMod;
+      this.syncHoverContourFromState();
+    }
+    if (store.state.commandPaletteOpen) return;
     if (e.key === 'Escape') {
       if (this.geoDropdownOpen) {
         this.geoDropdownOpen = false;
@@ -446,6 +469,20 @@ export class Explore3DScreen {
       if (this.activePin) {
         this.clearPin();
       }
+      return;
+    }
+    if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.key.toLowerCase() === 'i') {
+      store.update({ showHoverContour: !store.state.showHoverContour }, { syncUrl: false });
+    }
+  }
+
+  private handleKeyUp(e: KeyboardEvent): void {
+    const nextMod = e.ctrlKey && e.shiftKey;
+    if (nextMod !== this.ctrlShiftHeld) {
+      this.ctrlShiftHeld = nextMod;
+      this.syncHoverContourFromState();
     }
   }
 
@@ -557,6 +594,7 @@ export class Explore3DScreen {
       this.syncClimateDataState();
       this.recomputeActivePinProximity();
       this.applyVisuals();
+      this.syncHoverContourFromState();
       this.updatePickHint();
       this.renderVisualKey();
       this.renderPinViews();
@@ -1698,6 +1736,7 @@ export class Explore3DScreen {
         </select>
         <button class="pill-toggle pill-buildings" id="exp-buildings"></button>
         <button class="pill-toggle" id="exp-dag"></button>
+        <button class="pill-toggle pill-contour" id="exp-contour"></button>
       </div>
     `;
 
@@ -1769,6 +1808,9 @@ export class Explore3DScreen {
 
     hud.querySelector('#exp-dag')?.addEventListener('click', () => {
       store.update({ showDagChain: !store.state.showDagChain }, { syncUrl: false });
+    });
+    hud.querySelector('#exp-contour')?.addEventListener('click', () => {
+      store.update({ showHoverContour: !store.state.showHoverContour }, { syncUrl: false });
     });
 
     this.hudMounted = true;
@@ -1923,6 +1965,12 @@ export class Explore3DScreen {
     const dagBtn = hud.querySelector<HTMLButtonElement>('#exp-dag')!;
     dagBtn.classList.toggle('active-rose', s.showDagChain);
     dagBtn.textContent = `⚡ ${t(s.lang, 'dag_toggle')}`;
+
+    const contourBtn = hud.querySelector<HTMLButtonElement>('#exp-contour')!;
+    contourBtn.textContent = `〰 ${t(s.lang, 'contour_toggle')}`;
+    contourBtn.title = t(s.lang, 'contour_tooltip');
+    contourBtn.setAttribute('aria-pressed', String(s.showHoverContour));
+    contourBtn.classList.toggle('active-amber', s.showHoverContour);
   }
 
   private mountLiveDateBar(): void {
@@ -2844,7 +2892,9 @@ export class Explore3DScreen {
     if (this.geoDebounceTimer !== null) window.clearTimeout(this.geoDebounceTimer);
     window.removeEventListener('resize', this.onResizeBound);
     window.removeEventListener('keydown', this.onKeyBound);
+    window.removeEventListener('keyup', this.onKeyUpBound);
     window.removeEventListener('pointerup', this.onWindowPointerUpBound);
+    window.removeEventListener('blur', this.onWindowBlurBound);
     document.removeEventListener('click', this.onDocClickBound);
     this.clearSelectedRunVisual();
     if (this.diorama) {

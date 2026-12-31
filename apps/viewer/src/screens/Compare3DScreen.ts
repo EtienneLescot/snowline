@@ -147,7 +147,7 @@ export class Compare3DScreen {
   private liveRenderMode: 'live_auto' | 'carto_alpine' | 'aspect' | 'hypsometry' = 'live_auto';
   private liveAutoOption: HTMLOptionElement | null = null;
 
-  // v1.4 Synchronized Hover Altimeter state (`REQ-3D-12`)
+  // v1.4 Discreet Hover Altimeter & Opt-in Synchronized Contour (`REQ-3D-12`)
   private raycaster = new THREE.Raycaster();
   private pointerNdc = new THREE.Vector2();
   private hoverLocalPt = new THREE.Vector3();
@@ -156,12 +156,21 @@ export class Compare3DScreen {
   private hoverClientX = 0;
   private hoverClientY = 0;
   private hoverActive = false;
+  private ctrlShiftHeld = false;
+  private lastHoverElevM: number | null = null;
+  private lastHoverHitBaseM: number | null = null;
 
   private unsub: (() => void) | null = null;
   private onResizeBound = () => this.handleResize();
   private onKeyBound = (e: KeyboardEvent) => this.handleKey(e);
+  private onKeyUpBound = (e: KeyboardEvent) => this.handleKeyUp(e);
   private onWindowPointerUpBound = () => {
     this.isPointerDown = false;
+  };
+  private onWindowBlurBound = () => {
+    this.ctrlShiftHeld = false;
+    this.isPointerDown = false;
+    this.clearHoverAltimeter();
   };
   private missingPacks = new Map<string, string>();
   private loadingSlugs = new Set<string>();
@@ -180,7 +189,9 @@ export class Compare3DScreen {
     });
     window.addEventListener('resize', this.onResizeBound);
     window.addEventListener('keydown', this.onKeyBound);
+    window.addEventListener('keyup', this.onKeyUpBound);
     window.addEventListener('pointerup', this.onWindowPointerUpBound);
+    window.addEventListener('blur', this.onWindowBlurBound);
   }
 
   private mountLayout(): void {
@@ -267,6 +278,7 @@ export class Compare3DScreen {
       this.clearHoverAltimeter();
     });
     canvasEl.addEventListener('pointermove', (e) => {
+      this.ctrlShiftHeld = e.ctrlKey && e.shiftKey;
       if (e.pointerType === 'touch' || this.isPointerDown || e.buttons !== 0) {
         if (this.hoverActive) this.clearHoverAltimeter();
         return;
@@ -321,15 +333,49 @@ export class Compare3DScreen {
     tick();
   }
 
+  private isHoverContourActive(): boolean {
+    return store.state.showHoverContour || this.ctrlShiftHeld;
+  }
+
+  private syncHoverContourFromState(): void {
+    const showContour =
+      this.hoverActive && this.lastHoverElevM !== null && this.isHoverContourActive();
+    const el = this.root.querySelector<HTMLElement>('#c3d-hover-alt');
+    if (el) el.classList.toggle('has-contour', showContour);
+
+    if (!showContour || this.lastHoverElevM === null) {
+      for (const sl of this.slots) {
+        sl.built.setHoverElevation(null);
+      }
+      return;
+    }
+
+    if (store.state.align === 'absolute') {
+      for (const sl of this.slots) {
+        sl.built.setHoverElevation(this.lastHoverElevM);
+      }
+    } else {
+      const relM = this.lastHoverElevM - (this.lastHoverHitBaseM ?? 0);
+      for (const sl of this.slots) {
+        sl.built.setHoverElevation(sl.built.pack.manifest.bounds_m.skiable_min_y_m + relM);
+      }
+    }
+  }
+
   private clearHoverAltimeter(): void {
     this.hoverPending = false;
-    if (!this.hoverActive) return;
-    this.hoverActive = false;
+    this.lastHoverElevM = null;
+    this.lastHoverHitBaseM = null;
     for (const sl of this.slots) {
       sl.built.setHoverElevation(null);
     }
+    if (!this.hoverActive) return;
+    this.hoverActive = false;
     const el = this.root.querySelector<HTMLElement>('#c3d-hover-alt');
-    if (el) el.classList.add('hidden');
+    if (el) {
+      el.classList.add('hidden');
+      el.classList.remove('has-contour');
+    }
   }
 
   private getSlotActiveSnowlineM(sl: DioramaSlot): number | null {
@@ -387,68 +433,46 @@ export class Compare3DScreen {
     }
 
     const s = store.state;
-    const light = s.theme === 'topo_light';
     const b = hitSlot.built.pack.manifest.bounds_m;
     this.hoverLocalPt.copy(hit.point);
     hitSlot.built.contentGroup.worldToLocal(this.hoverLocalPt);
     const rawElevM = this.hoverLocalPt.y / (WORLD_SCALE * s.exag);
     const elevM = Math.max(b.terrain_min_y_m, Math.min(b.terrain_max_y_m, rawElevM));
 
-    // Synchronize golden iso-elevation contour across ALL mountains on the 1:1 table (`REQ-3D-12`)
-    const relM = elevM - b.skiable_min_y_m;
-    if (s.align === 'absolute') {
-      for (const sl of this.slots) {
-        sl.built.setHoverElevation(elevM);
-      }
-    } else {
-      for (const sl of this.slots) {
-        sl.built.setHoverElevation(sl.built.pack.manifest.bounds_m.skiable_min_y_m + relM);
-      }
-    }
+    this.lastHoverElevM = elevM;
+    this.lastHoverHitBaseM = b.skiable_min_y_m;
+    this.hoverActive = true;
+    this.syncHoverContourFromState();
 
     const altEl = this.root.querySelector<HTMLElement>('#c3d-hover-alt');
     if (!altEl) return;
 
-    const summitM = hitSlot.built.summitPointLocal.elevM;
-    const dropFromSummitM = Math.max(0, Math.round(summitM - elevM));
-    const col = slotColor(hitSlot.slotIndex, light);
+    const relM = elevM - b.skiable_min_y_m;
     const lpnM = this.getSlotActiveSnowlineM(hitSlot);
-    const lpnBadgeHtml =
+    const lpnCueHtml =
       lpnM !== null
         ? elevM >= lpnM
-          ? `<span class="ha-lpn is-above">❄ ${t(s.lang, 'altimeter_above_lpn')}</span>`
-          : `<span class="ha-lpn is-below">🌧 ${t(s.lang, 'altimeter_below_lpn')}</span>`
+          ? `<span class="ha-cue is-above" aria-hidden="true">❄</span>`
+          : `<span class="ha-cue is-below" aria-hidden="true">🌧</span>`
         : '';
 
-    const elevHtml =
+    altEl.innerHTML =
       s.align === 'base'
-        ? `<span class="ha-elev">${fmtElevSignedM(relM, s.units, s.lang)}</span> <span class="ha-abs">(${fmtElevM(elevM, s.units, s.lang)})</span>`
-        : `<span class="ha-elev">${fmtElevM(elevM, s.units, s.lang)}</span>`;
-
-    altEl.innerHTML = `
-      <div class="ha-top tabular">
-        <span>${elevHtml}</span>
-        ${lpnBadgeHtml}
-      </div>
-      <div class="ha-sub tabular">
-        <span class="ha-name"><i class="dot" style="background:${col}"></i>${hitSlot.built.pack.manifest.name}</span>
-        <span class="ha-drop">▲ -${fmtElevM(dropFromSummitM, s.units, s.lang)}</span>
-      </div>
-    `;
+        ? `${lpnCueHtml}<span class="tabular">${fmtElevSignedM(relM, s.units, s.lang)}</span><span class="ha-abs tabular">${fmtElevM(elevM, s.units, s.lang)}</span>`
+        : `${lpnCueHtml}<span class="tabular">${fmtElevM(elevM, s.units, s.lang)}</span>`;
     altEl.classList.remove('hidden');
 
-    const pw = altEl.offsetWidth || 190;
-    const ph = altEl.offsetHeight || 42;
+    const pw = altEl.offsetWidth || 72;
+    const ph = altEl.offsetHeight || 22;
     const x =
       px + 14 + pw > rect.width - 8
         ? Math.max(8, px - pw - 12)
         : Math.max(8, px + 14);
     const y =
-      py - ph - 10 < 8
-        ? Math.min(rect.height - ph - 8, py + 18)
-        : Math.min(rect.height - ph - 8, py - ph - 10);
+      py - 24 < 8
+        ? Math.min(rect.height - ph - 8, py + 16)
+        : Math.min(rect.height - ph - 8, py - 24);
     altEl.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0)`;
-    this.hoverActive = true;
   }
 
   private isAutoAtmosphereMode(): boolean {
@@ -774,8 +798,15 @@ export class Compare3DScreen {
   }
 
   private handleKey(e: KeyboardEvent): void {
-    if (store.state.route !== 'compare-3d' || store.state.commandPaletteOpen) return;
+    if (store.state.route !== 'compare-3d') return;
+    const nextMod = e.ctrlKey && e.shiftKey;
+    if (nextMod !== this.ctrlShiftHeld) {
+      this.ctrlShiftHeld = nextMod;
+      this.syncHoverContourFromState();
+    }
+    if (store.state.commandPaletteOpen) return;
     if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
     const k = e.key.toLowerCase();
     if (k >= '1' && k <= '9') {
       this.focusSlot(Number(k) - 1);
@@ -791,6 +822,16 @@ export class Compare3DScreen {
       this.setCameraPreset('profile');
     } else if (k === 'l') {
       store.update({ showLifts: !store.state.showLifts }, { syncUrl: false });
+    } else if (k === 'i') {
+      store.update({ showHoverContour: !store.state.showHoverContour }, { syncUrl: false });
+    }
+  }
+
+  private handleKeyUp(e: KeyboardEvent): void {
+    const nextMod = e.ctrlKey && e.shiftKey;
+    if (nextMod !== this.ctrlShiftHeld) {
+      this.ctrlShiftHeld = nextMod;
+      this.syncHoverContourFromState();
     }
   }
 
@@ -900,6 +941,7 @@ export class Compare3DScreen {
       this.syncBuildingsState();
       this.syncClimateDataState();
       this.applyVisualUpdates();
+      this.syncHoverContourFromState();
       if (this.slots.length === 0 && this.loadingSlugs.size === 0) {
         const emptyHost = this.root.querySelector<HTMLElement>('#c3d-empty');
         if (emptyHost) {
@@ -1860,6 +1902,7 @@ export class Compare3DScreen {
         <button class="pill-toggle pill-buildings" id="hud-buildings"></button>
         <button class="pill-toggle" id="hud-lifts"></button>
         <button class="pill-toggle" id="hud-dag"></button>
+        <button class="pill-toggle pill-contour" id="hud-contour"></button>
         <button class="pill-btn" id="hud-cam-all">⊞</button>
         <button class="pill-btn" id="hud-cam-top">⬇</button>
         <button class="pill-btn" id="hud-cam-prof">↔</button>
@@ -1938,6 +1981,9 @@ export class Compare3DScreen {
     });
     hud.querySelector('#hud-dag')?.addEventListener('click', () => {
       store.update({ showDagChain: !store.state.showDagChain }, { syncUrl: false });
+    });
+    hud.querySelector('#hud-contour')?.addEventListener('click', () => {
+      store.update({ showHoverContour: !store.state.showHoverContour }, { syncUrl: false });
     });
     hud.querySelector('#hud-cam-all')?.addEventListener('click', () => this.focusOverview());
     hud.querySelector('#hud-cam-top')?.addEventListener('click', () => this.setCameraPreset('top'));
@@ -2106,6 +2152,12 @@ export class Compare3DScreen {
     const dagBtn = hud.querySelector<HTMLButtonElement>('#hud-dag')!;
     dagBtn.textContent = `⚡ ${t(s.lang, 'dag_toggle')}`;
     dagBtn.classList.toggle('active-rose', s.showDagChain);
+
+    const contourBtn = hud.querySelector<HTMLButtonElement>('#hud-contour')!;
+    contourBtn.textContent = `〰 ${t(s.lang, 'contour_toggle')}`;
+    contourBtn.title = t(s.lang, 'contour_tooltip');
+    contourBtn.setAttribute('aria-pressed', String(s.showHoverContour));
+    contourBtn.classList.toggle('active-amber', s.showHoverContour);
 
     const camAll = hud.querySelector<HTMLButtonElement>('#hud-cam-all')!;
     camAll.title = fr ? 'Touche 0 / F · Vue globale' : 'Key 0 / F · Overview';
@@ -2975,7 +3027,9 @@ export class Compare3DScreen {
     this.unsub?.();
     window.removeEventListener('resize', this.onResizeBound);
     window.removeEventListener('keydown', this.onKeyBound);
+    window.removeEventListener('keyup', this.onKeyUpBound);
     window.removeEventListener('pointerup', this.onWindowPointerUpBound);
+    window.removeEventListener('blur', this.onWindowBlurBound);
     this.clearDioramas();
     this.controls?.dispose();
     this.renderer?.dispose();

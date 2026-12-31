@@ -161,7 +161,7 @@ const FRAGMENT_SHADER = /* glsl */ `
   uniform float uSnowpackActive; // 0.0 = stylized winter default, 1.0 = driven by real snowDepthCm
   uniform float uSnowpackCover;  // 0.0 = bare ground .. 1.0 = deep snowpack blanket
   uniform float uSnowpackBaseM;  // estimated ground snowpack lower altitude (m)
-  uniform float uHoverElevM;     // >= 0.0 illuminates golden synchronized hover contour (REQ-3D-12)
+  uniform float uHoverElevM;     // >= 0.0 renders opt-in ~1.5 px laser hover contour (REQ-3D-12)
   uniform float uMinElevM;
   uniform float uMaxElevM;
   uniform float uBandMin;        // > -1e5 when hovering a 200 m hypsometry bar
@@ -530,21 +530,21 @@ const FRAGMENT_SHADER = /* glsl */ `
       col = mix(col, cyanCore, isoCore * 0.58);
     }
 
-    // Cross-mountain synchronized Hover Iso-Elevation Contour (REQ-3D-12)
+    // Opt-in cross-mountain synchronized Hover Iso-Elevation Contour (~1.5 px refined laser hairline, REQ-3D-12)
     if (uHoverElevM >= 0.0) {
       float fwHover = max(fwidth(vElevM), 0.15);
       float distHoverPx = abs(vElevM - uHoverElevM) / fwHover;
-      float hoverEdge = 1.0 - smoothstep(1.0, 2.7, distHoverPx);
-      float hoverCore = 1.0 - smoothstep(0.4, 1.45, distHoverPx);
+      float hoverHairline = 1.0 - smoothstep(0.55, 1.65, distHoverPx);
+      float hoverCore = 1.0 - smoothstep(0.15, 0.85, distHoverPx);
       bool brightSurf = (uLightTheme == 1) || (uTerrainMode == 0 && (uMood == 1 || uMood == 3));
-      vec3 goldOuter = brightSurf
+      vec3 goldHair = brightSurf
         ? vec3(0.851, 0.467, 0.024)
         : vec3(0.984, 0.749, 0.141);
       vec3 goldCore = brightSurf
-        ? vec3(0.984, 0.749, 0.141)
-        : vec3(1.000, 0.945, 0.720);
-      col = mix(col, goldOuter, hoverEdge * 0.94);
-      col = mix(col, goldCore, hoverCore * 0.62);
+        ? vec3(0.961, 0.620, 0.043)
+        : vec3(1.000, 0.925, 0.680);
+      col = mix(col, goldHair, hoverHairline * 0.78);
+      col = mix(col, goldCore, hoverCore * 0.35);
     }
 
     // Interactive 200 m Hypsometry band highlight (Explore Solo hover)
@@ -618,7 +618,7 @@ export function syncTerrainMaterialMood(
 
 // ============================================================================
 // Architectural Plinth Skirt Shader: Engraved 500 m / 1,000 m Altitude Strata
-// & Synchronized Hover Elevation Highlight (`REQ-3D-11`, `REQ-3D-12`)
+// & Opt-In Refined Hover Elevation Hairline (`REQ-3D-11`, `REQ-3D-12`)
 // ============================================================================
 
 const SKIRT_VERTEX_SHADER = /* glsl */ `
@@ -642,7 +642,7 @@ const SKIRT_FRAGMENT_SHADER = /* glsl */ `
   uniform int uLightTheme;
   uniform int uMood;
   uniform float uStrataBaseM;    // 0.0 in Absolute Altitude; skiable_min_y_m in Base Aligned
-  uniform float uHoverElevM;     // >= 0.0 highlights synchronized golden hover stratum
+  uniform float uHoverElevM;     // >= 0.0 highlights opt-in ~1.5 px golden hover hairline
   uniform vec3 uFogColor;
   uniform float uFogDensity;
 
@@ -690,15 +690,15 @@ const SKIRT_FRAGMENT_SHADER = /* glsl */ `
     col = mix(col, strataCol, line500 * minorAlpha);
     col = mix(col, strataCol, line1000 * majorAlpha);
 
-    // Synchronized golden hover elevation line intersecting the plinth skirt (REQ-3D-12)
+    // Opt-in synchronized ~1.5 px golden hover hairline intersecting the plinth skirt (REQ-3D-12)
     if (uHoverElevM >= 0.0) {
-      float fwH = max(fwidth(vElevM), 0.25);
+      float fwH = max(fwidth(vElevM), 0.20);
       float distH = abs(vElevM - uHoverElevM) / fwH;
-      float hoverLine = 1.0 - smoothstep(0.6, 2.2, distH);
+      float hoverLine = 1.0 - smoothstep(0.45, 1.55, distH);
       vec3 hoverCol = brightPlinth
         ? vec3(0.851, 0.467, 0.024)
         : vec3(0.984, 0.749, 0.141);
-      col = mix(col, hoverCol, hoverLine * 0.88);
+      col = mix(col, hoverCol, hoverLine * 0.78);
     }
 
     // Cohesive exponential fog matching Three.js FogExp2

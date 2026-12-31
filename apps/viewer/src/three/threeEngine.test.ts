@@ -211,7 +211,7 @@ describe('terrainShader & atmosphere moods (REQ-MOOD-01..03, REQ-LIVE-06)', () =
     expect(mat.uniforms.uSnowpackCover.value).toBe(1.0);
     expect(mat.uniforms.uSnowpackBaseM.value).toBe(0.0);
 
-    // Verify GLSL defines decoupled snowpack uniforms, crisp fwidth cyan isoline & hover contour
+    // Verify GLSL defines decoupled snowpack uniforms, crisp fwidth cyan isoline & opt-in refined hover hairline
     expect(mat.fragmentShader).toContain('uniform float uSnowpackActive');
     expect(mat.fragmentShader).toContain('uniform float uSnowpackCover');
     expect(mat.fragmentShader).toContain('uniform float uSnowpackBaseM');
@@ -229,7 +229,7 @@ describe('terrainShader & atmosphere moods (REQ-MOOD-01..03, REQ-LIVE-06)', () =
     mat.dispose();
   });
 
-  it('creates engraved 500m/1000m strata skirt ShaderMaterial and syncs mood & fog (REQ-3D-11)', () => {
+  it('creates engraved 500m/1000m strata skirt ShaderMaterial with opt-in hover hairline and syncs mood & fog (REQ-3D-11..12)', () => {
     const skirtMat = createSkirtMaterial({
       baseColorHex: 0x161f2c,
       mood: 'carto_alpine',
@@ -632,7 +632,7 @@ describe('pinBeacon (REQ-GEO-02) & BuiltDiorama integration (REQ-LIVE-06)', () =
     nightDiorama.dispose();
   });
 
-  it('engraves exag-invariant plinth strata, anchors true skiable summit, and synchronizes golden hover contour (REQ-3D-11..12)', () => {
+  it('engraves exag-invariant plinth strata, anchors true skiable summit, and supports opt-in refined hover hairline (REQ-3D-11..12)', () => {
     const pack = makeSyntheticPack();
     const diorama = buildDiorama(pack, '#38bdf8', {
       exag: 1.0,
@@ -700,7 +700,7 @@ describe('pinBeacon (REQ-GEO-02) & BuiltDiorama integration (REQ-LIVE-06)', () =
     expect(fallbackSummit.xM).toBeCloseTo(800, 1);
     expect(fallbackSummit.zM).toBeCloseTo(-800, 1);
 
-    // 4. Cross-mountain synchronized hover iso-elevation contour updates BOTH terrain & skirt without affecting LPN
+    // 4. Opt-in cross-mountain synchronized ~1.5 px hover hairline updates BOTH terrain & skirt without affecting LPN
     expect(diorama.terrainMat.uniforms.uHoverElevM.value).toBe(-1.0);
     expect(diorama.skirtMat.uniforms.uHoverElevM.value).toBe(-1.0);
 

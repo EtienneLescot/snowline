@@ -125,6 +125,8 @@ const FR = {
   summit_peak_label: 'Sommet skiable',
   altimeter_above_lpn: '> LPN',
   altimeter_below_lpn: '< LPN',
+  contour_toggle: 'Isohypse',
+  contour_tooltip: 'Isohypse au survol (Touche I) · clic ou maintenir Ctrl+Maj',
   // v1.2 3D Buildings
   buildings_toggle: 'Bâtiments 3D',
   buildings_loading: 'Chargement…',
@@ -346,6 +348,8 @@ const EN: Record<I18nKey, string> = {
   summit_peak_label: 'Skiable summit',
   altimeter_above_lpn: '> Snowline',
   altimeter_below_lpn: '< Snowline',
+  contour_toggle: 'Contour',
+  contour_tooltip: 'Hover elevation contour (Key I) · toggle or hold Ctrl+Shift',
   // v1.2 3D Buildings
   buildings_toggle: '3D Buildings',
   buildings_loading: 'Loading…',

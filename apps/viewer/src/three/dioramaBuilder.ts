@@ -58,7 +58,7 @@ export interface BuiltDiorama {
   /** Anchor Object3D inside `contentGroup` right above the 3D summit micro-tip for `.summit-tag` CSS2D attachment (`REQ-3D-11`). */
   summitAnchorObj: THREE.Object3D;
   getSummitWorldPosition: (out: THREE.Vector3) => THREE.Vector3;
-  /** Illuminates synchronized golden-amber iso-elevation contour across terrain & plinth skirt (`null` clears; `REQ-3D-12`). */
+  /** Opt-in (~1.5 px laser hairline) synchronized golden-amber iso-elevation contour across terrain & plinth skirt (`null` clears; OFF by default, `REQ-3D-12`). */
   setHoverElevation: (elevM: number | null) => void;
   /** Sets plinth strata origin elevation in meters (`0` in Absolute Altitude, `skiable_min_y_m` in Base Aligned; `REQ-3D-11`). */
   setStrataBase: (baseM: number) => void;

@@ -52,6 +52,7 @@ export interface AppState {
   liveWeatherDate: string | null;
   showLifts: boolean;
   showDagChain: boolean;
+  showHoverContour: boolean;
   // Bible & Scoring Controls
   preset: ScoringPreset;
   weights: Partial<Record<CriterionId, number>>;
@@ -167,6 +168,7 @@ class Store {
       liveWeatherDate: null,
       showLifts: true,
       showDagChain: false,
+      showHoverContour: false,
       preset: 'balanced_explorer',
       weights: { ...PRESET_WEIGHTS.balanced_explorer },
       normalization: 'percentile_rank',
