@@ -447,7 +447,6 @@ class Store {
       if (s.orient !== 'optimal') qs.set('orient', s.orient);
       if (s.colorBy !== 'difficulty') qs.set('colorBy', s.colorBy);
       if (s.terrainMode !== 'alpine_topo') qs.set('terrain', s.terrainMode);
-      if (s.mood !== 'carto_alpine') qs.set('mood', s.mood);
       if (s.showBuildings) qs.set('buildings', '1');
       if (s.climateMode !== 'off') qs.set('climate', s.climateMode);
       if (s.climateMode === 'date' && s.liveWeatherDate) qs.set('liveDate', s.liveWeatherDate);

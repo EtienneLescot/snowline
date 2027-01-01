@@ -24,6 +24,7 @@ import {
   getThreeWinterArchiveRange,
   inferMoodFromWeather,
   mapWmoCodeToCondition,
+  resolveSceneAtmosphereMood,
   shiftDateIso,
   sumPrecedingHourlyWindow,
 } from './weatherApi';
@@ -718,5 +719,53 @@ describe('REQ-LIVE-08 Winter Average Climatology (pack_era5 & Open-Meteo NH/SH) 
     expect(nzCached.fromCache).toBe(true);
     expect(nzCached.meanRainSnowLineM).toBe(1250);
     expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe('T-VIS-01 resolveSceneAtmosphereMood deterministic climate -> scene atmosphere', () => {
+  it('maps off -> carto_alpine and winter_avg -> bluebird_snow regardless of slot moods', () => {
+    expect(resolveSceneAtmosphereMood('off', [])).toBe('carto_alpine');
+    expect(resolveSceneAtmosphereMood('off', ['bluebird_snow', 'night_ski'])).toBe('carto_alpine');
+    expect(resolveSceneAtmosphereMood('winter_avg', [])).toBe('bluebird_snow');
+    expect(resolveSceneAtmosphereMood('winter_avg', ['storm_powder', 'night_ski'])).toBe(
+      'bluebird_snow',
+    );
+  });
+
+  it('handles homogeneous, mixed daytime, and mixed day+night moods in live and date modes', () => {
+    // Loading (no loaded weather yet) -> neutral carto_alpine
+    expect(resolveSceneAtmosphereMood('live', [])).toBe('carto_alpine');
+    expect(resolveSceneAtmosphereMood('date', ['carto_alpine'])).toBe('carto_alpine');
+
+    // Homogeneous single mood across table
+    expect(resolveSceneAtmosphereMood('live', ['bluebird_snow', 'bluebird_snow'])).toBe(
+      'bluebird_snow',
+    );
+    expect(resolveSceneAtmosphereMood('live', ['storm_powder'])).toBe('storm_powder');
+    expect(resolveSceneAtmosphereMood('live', ['alpenglow', 'alpenglow'])).toBe('alpenglow');
+    expect(resolveSceneAtmosphereMood('live', ['night_ski', 'night_ski'])).toBe('night_ski');
+    expect(resolveSceneAtmosphereMood('date', ['storm_powder', 'storm_powder'])).toBe(
+      'storm_powder',
+    );
+
+    // Mixed purely daytime/twilight moods -> majority daytime mood (tie-break bluebird_snow), NOT carto_alpine!
+    expect(
+      resolveSceneAtmosphereMood('live', ['storm_powder', 'storm_powder', 'bluebird_snow']),
+    ).toBe('storm_powder');
+    expect(resolveSceneAtmosphereMood('live', ['bluebird_snow', 'storm_powder'])).toBe(
+      'bluebird_snow',
+    );
+    expect(resolveSceneAtmosphereMood('date', ['alpenglow', 'bluebird_snow'])).toBe(
+      'bluebird_snow',
+    );
+    expect(resolveSceneAtmosphereMood('live', ['alpenglow', 'alpenglow', 'storm_powder'])).toBe(
+      'alpenglow',
+    );
+
+    // Mixed daytime + night_ski -> neutral studio carto_alpine backdrop (each diorama renders own uMood)
+    expect(resolveSceneAtmosphereMood('live', ['bluebird_snow', 'night_ski'])).toBe('carto_alpine');
+    expect(
+      resolveSceneAtmosphereMood('live', ['storm_powder', 'alpenglow', 'night_ski']),
+    ).toBe('carto_alpine');
   });
 });

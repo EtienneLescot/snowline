@@ -235,7 +235,7 @@ describe('T-SHR-02 buildShareUrl, buildShareSummary & buildSocialIntentUrls', ()
     expect(u.searchParams.get('align')).toBe('base');
     expect(u.searchParams.get('exag')).toBe('1.5');
     expect(u.searchParams.get('orient')).toBe('north');
-    expect(u.searchParams.get('mood')).toBe('bluebird_snow');
+    expect(u.searchParams.has('mood')).toBe(false); // `REQ-VIS-01`: climate drives atmosphere, no `mood=` emitted
     expect(u.searchParams.get('buildings')).toBe('1');
     expect(u.searchParams.get('climate')).toBe('date');
     expect(u.searchParams.get('liveDate')).toBe('2026-02-15');
@@ -256,9 +256,15 @@ describe('T-SHR-02 buildShareUrl, buildShareSummary & buildSocialIntentUrls', ()
     expect(uNoCam.searchParams.get('dag')).toBe('1');
     expect(uNoCam.searchParams.get('contour')).toBe('1');
 
-    // 4. Explore Solo includes `pin=` and omits unrelated `domains=`
+    // 4. Explore Solo includes `pin=`, allows non-exclusive overlay + climate, omits `mood=` and unrelated `domains=` (`T-VIS-02`)
     const exploreUrl = buildShareUrl(
-      makeState({ route: 'explore', exploreSlug: 'zermatt-breuil-cervinia-ch', mood: 'alpenglow' }),
+      makeState({
+        route: 'explore',
+        exploreSlug: 'zermatt-breuil-cervinia-ch',
+        mood: 'alpenglow',
+        terrainMode: 'aspect',
+        climateMode: 'live',
+      }),
       ORIGIN,
       {
         includeCamera: true,
@@ -269,13 +275,30 @@ describe('T-SHR-02 buildShareUrl, buildShareSummary & buildSocialIntentUrls', ()
     const uExp = new URL(exploreUrl);
     expect(uExp.pathname).toBe('/explore/zermatt-breuil-cervinia-ch');
     expect(uExp.searchParams.has('domains')).toBe(false);
-    expect(uExp.searchParams.get('mood')).toBe('alpenglow');
+    expect(uExp.searchParams.has('mood')).toBe(false);
+    expect(uExp.searchParams.get('terrain')).toBe('aspect');
+    expect(uExp.searchParams.get('climate')).toBe('live');
     expect(uExp.searchParams.get('cam')).toBe('10.2,88.6,195.4,0,22.1,-4.5');
     expect(parsePinParam(uExp.searchParams.get('pin'))).toEqual({
       lat: 46.02071,
       lon: 7.74912,
       label: 'Hotel Cervo',
     });
+
+    // 5. Non-exclusive hypsometry overlay combined with winter_avg (`T-VIS-02`)
+    const hypsoWavg = buildShareUrl(
+      makeState({
+        terrainMode: 'hypsometry',
+        climateMode: 'winter_avg',
+        mood: 'night_ski',
+      }),
+      ORIGIN,
+      { includeCamera: false },
+    );
+    const uHypso = new URL(hypsoWavg);
+    expect(uHypso.searchParams.get('terrain')).toBe('hypsometry');
+    expect(uHypso.searchParams.get('climate')).toBe('winter_avg');
+    expect(uHypso.searchParams.has('mood')).toBe(false);
   });
 
   it('builds contextual summaries across routes and encodes social intent URLs', () => {

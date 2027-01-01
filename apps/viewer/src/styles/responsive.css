@@ -45,6 +45,20 @@
 }
 
 @media (max-width: 1220px) {
+  .hud-top {
+    padding: 7px 10px;
+    gap: 7px;
+  }
+
+  .hud-group {
+    gap: 6px;
+  }
+
+  .pill-overlay {
+    padding: 4px 7px;
+    font-size: 11px;
+  }
+
   .compare-dock {
     padding: 7px 12px;
     gap: 8px;
@@ -523,6 +537,7 @@
 
   .hud-top .pill-btn,
   .hud-top .pill-toggle,
+  .hud-top .pill-overlay,
   .hud-top .hud-select,
   .hud-top .hud-slider,
   .hud-top .seg-mini,
@@ -530,6 +545,11 @@
     flex-shrink: 0;
     white-space: nowrap;
     min-height: 34px;
+  }
+
+  .hud-top .pill-overlay {
+    padding: 4px 9px;
+    font-size: 11.5px;
   }
 
   .hud-top .seg-mini button {
@@ -1464,6 +1484,12 @@
     padding: 4px 7px;
     font-size: 11px;
     min-height: 28px;
+  }
+
+  .hud-top .pill-overlay {
+    padding: 4px 8px;
+    font-size: 11px;
+    min-height: 32px;
   }
 
   .mdc-wx-meta-right {

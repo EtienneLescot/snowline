@@ -4126,3 +4126,47 @@ input[type='range'] {
   color: var(--accent);
   background: var(--accent-soft);
 }
+
+/* ==========================================================================
+   v1.6 (`REQ-VIS-02`): Non-Exclusive Analytical Terrain Overlay Toggles
+   ========================================================================== */
+
+.pill-overlay {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 8px;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.25;
+  white-space: nowrap;
+  flex-shrink: 0;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  color: var(--text-main);
+}
+
+.pill-overlay:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.pill-overlay.active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 600;
+  box-shadow: inset 0 0 0 1px rgba(56, 189, 248, 0.18);
+}
+
+[data-theme='topo_light'] .pill-overlay.active {
+  background: var(--ice-bg);
+  border-color: var(--accent);
+  color: var(--ice-text);
+  box-shadow: inset 0 0 0 1px rgba(3, 105, 161, 0.16);
+}
+
+.pill-overlay:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}

@@ -247,6 +247,15 @@ const FR = {
   share_social_x_aria: 'Partager sur X',
   share_social_linkedin_aria: 'Partager sur LinkedIn',
   share_social_reddit_aria: 'Partager sur Reddit',
+  // v1.6 Climate-Driven Atmosphere & Non-Exclusive Overlays (`REQ-VIS-01`, `REQ-VIS-02`)
+  overlay_aspect_btn: 'Exposition',
+  overlay_aspect_tip:
+    'Surcouche orientation Nord (cyan) / Sud (ambre) — cumulable avec Live, Date et Moy. Hiver',
+  overlay_hypso_btn: 'Hypsométrie',
+  overlay_hypso_tip:
+    'Surcouche tranches d’altitude — cumulable avec Live, Date et Moy. Hiver',
+  legend_aspect: 'Expo : Nord (cyan) / Sud (ambre)',
+  legend_hypso: 'Hypsométrie (altitude)',
 } as const;
 
 export type I18nKey = keyof typeof FR;
@@ -496,6 +505,15 @@ const EN: Record<I18nKey, string> = {
   share_social_x_aria: 'Share on X',
   share_social_linkedin_aria: 'Share on LinkedIn',
   share_social_reddit_aria: 'Share on Reddit',
+  // v1.6 Climate-Driven Atmosphere & Non-Exclusive Overlays (`REQ-VIS-01`, `REQ-VIS-02`)
+  overlay_aspect_btn: 'Aspect',
+  overlay_aspect_tip:
+    'North (cyan) / South (amber) aspect overlay — combinable with Live, Date & Winter Avg',
+  overlay_hypso_btn: 'Hypsometry',
+  overlay_hypso_tip:
+    'Elevation bands overlay — combinable with Live, Date & Winter Avg',
+  legend_aspect: 'Aspect: North (cyan) / South (amber)',
+  legend_hypso: 'Hypsometry (elevation)',
 };
 
 export function t(lang: Lang, key: I18nKey): string {

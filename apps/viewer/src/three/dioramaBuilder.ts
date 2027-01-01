@@ -100,14 +100,13 @@ export function terrainModeToInt(mode: TerrainRenderMode): number {
 function isBrightTerrainSurface(
   mood: AtmosphereMood,
   lightTheme: boolean,
-  terrainMode: TerrainRenderMode,
+  _terrainMode: TerrainRenderMode,
 ): boolean {
-  if (terrainMode === 'aspect' || terrainMode === 'hypsometry') {
-    return lightTheme;
-  }
+  // Overlays (`aspect`, `hypsometry`) composite over the active climate mood (`REQ-VIS-02`),
+  // so piste contrast follows the underlying atmosphere mood directly.
   if (mood === 'bluebird_snow' || mood === 'storm_powder') return true;
-  if (mood === 'carto_alpine') return lightTheme;
-  return false;
+  if (mood === 'night_ski' || mood === 'alpenglow') return false;
+  return lightTheme;
 }
 
 function difficultyColor(
@@ -641,7 +640,7 @@ export function buildDiorama(
       currentLightTheme,
       currentTerrainMode,
     );
-    const nightGlow = currentMood === 'night_ski' && currentTerrainMode === 'alpine_topo';
+    const nightGlow = currentMood === 'night_ski';
 
     for (let v = 0; v < totalRunSegVerts; v++) {
       const run = vectors.runs[runSegmentRunIdx[v]];

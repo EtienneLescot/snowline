@@ -77,7 +77,7 @@ export function getMoodScenePalette(
       return {
         backgroundHex: lightTheme ? 0x64748b : 0x3b4859,
         fogHex: lightTheme ? 0x76859b : 0x475569,
-        fogDensity: 0.00185,
+        fogDensity: 0.00105,
         sunColorHex: 0xdbeafe,
         sunIntensity: 0.76,
         sunPos: [80, 340, 100],
@@ -174,6 +174,15 @@ const FRAGMENT_SHADER = /* glsl */ `
   varying vec3 vLocalNormal;
   varying vec3 vLocalPosM;
   varying vec3 vWorldPos;
+
+  // Three.js ColorManagement uploads THREE.Color uniforms in linear space while this custom
+  // shader outputs sRGB directly: exact IEC 61966-2-1 inverse recovers true hex sRGB values.
+  vec3 linearToSrgb(vec3 c) {
+    vec3 clamped = max(c, vec3(0.0));
+    vec3 lo = clamped * 12.92;
+    vec3 hi = 1.055 * pow(clamped, vec3(1.0 / 2.4)) - 0.055;
+    return mix(lo, hi, step(vec3(0.0031308), clamped));
+  }
 
   float hash21(vec2 p) {
     p = fract(p * vec2(123.34, 456.21));
@@ -273,8 +282,11 @@ const FRAGMENT_SHADER = /* glsl */ `
     float c500Alpha = uLightTheme == 1 ? 0.45 : 0.34;
     vec3 contourCol = uLightTheme == 1 ? vec3(0.34, 0.40, 0.46) : vec3(0.68, 0.78, 0.88);
 
-    if (uTerrainMode == 1 || uTerrainMode == 2 || uMood == 0) {
-      // Analytical modes (Aspect, Hypsometry) and default Carto Alpine (Swisstopo relief)
+    // Pass 1: Full base surface & lighting strictly driven by uMood (REQ-VIS-02)
+    // Analytical overlays (uTerrainMode == 1 aspect, 2 hypsometry) composite cleanly in Pass 2
+    // without wiping out climate lighting, day/twilight/night atmosphere, or real ground snowpack!
+    if (uMood == 0) {
+      // Default Carto Alpine (Crisp Swiss Topo Relief)
       vec3 sunDir = normalize(vec3(0.55, 0.72, 0.42));
       vec3 fillDir = normalize(vec3(-0.45, 0.55, -0.55));
       float diff = max(dot(nWorld, sunDir), 0.0);
@@ -282,51 +294,35 @@ const FRAGMENT_SHADER = /* glsl */ `
       float shade = 0.42 + 0.52 * diff + 0.14 * fill;
 
       vec3 baseColor;
-      if (uTerrainMode == 1) {
-        // Aspect mode: North (-Z in Three.js) = glacier cyan, South (+Z) = warm amber
-        vec2 horiz = nTrueLocal.xz;
-        float hLen = length(horiz);
-        float northness = hLen > 0.04 ? (-horiz.y / hLen) : 0.0;
-        vec3 southCol = vec3(0.84, 0.47, 0.19);
-        vec3 neutralCol = uLightTheme == 1 ? vec3(0.76, 0.78, 0.80) : vec3(0.32, 0.37, 0.44);
-        vec3 northCol = vec3(0.20, 0.68, 0.92);
-        baseColor = northness >= 0.0
-          ? mix(neutralCol, northCol, northness * smoothstep(0.03, 0.25, trueSlopeFactor))
-          : mix(neutralCol, southCol, -northness * smoothstep(0.03, 0.25, trueSlopeFactor));
-      } else if (uTerrainMode == 2) {
-        baseColor = hypsometricRamp(vElevM);
+      if (uLightTheme == 1) {
+        vec3 valley = vec3(0.82, 0.85, 0.82);
+        vec3 ridge = vec3(0.95, 0.96, 0.97);
+        vec3 cliff = vec3(0.58, 0.60, 0.63);
+        baseColor = mix(valley, ridge, smoothstep(0.0, 0.85, tElev));
+        baseColor = mix(baseColor, cliff, smoothstep(0.26, 0.58, trueSlopeFactor) * 0.55);
+        if (uSnowpackActive > 0.5) {
+          float macroN = fbm3(vLocalPosM.xz * 0.0022);
+          float midN = fbm3(vLocalPosM.xz * 0.012);
+          float gsm = computeGroundSnowMask(vElevM, macroN, midN, 0.5, -nTrueLocal.z, trueSlopeFactor);
+          vec3 bareCarto = mix(vec3(0.68, 0.75, 0.62), vec3(0.66, 0.64, 0.59), smoothstep(0.25, 0.85, tElev));
+          vec3 snowCarto = vec3(0.97, 0.98, 1.00);
+          baseColor = mix(mix(baseColor, bareCarto, 0.52), mix(baseColor, snowCarto, 0.55), gsm);
+        }
       } else {
-        // Crisp Swiss Topo Cartography (modulates subtly with real ground snowpack when Vue Live is ON)
-        if (uLightTheme == 1) {
-          vec3 valley = vec3(0.82, 0.85, 0.82);
-          vec3 ridge = vec3(0.95, 0.96, 0.97);
-          vec3 cliff = vec3(0.58, 0.60, 0.63);
-          baseColor = mix(valley, ridge, smoothstep(0.0, 0.85, tElev));
-          baseColor = mix(baseColor, cliff, smoothstep(0.26, 0.58, trueSlopeFactor) * 0.55);
-          if (uSnowpackActive > 0.5) {
-            float macroN = fbm3(vLocalPosM.xz * 0.0022);
-            float midN = fbm3(vLocalPosM.xz * 0.012);
-            float gsm = computeGroundSnowMask(vElevM, macroN, midN, 0.5, -nTrueLocal.z, trueSlopeFactor);
-            vec3 bareCarto = mix(vec3(0.68, 0.75, 0.62), vec3(0.66, 0.64, 0.59), smoothstep(0.25, 0.85, tElev));
-            vec3 snowCarto = vec3(0.97, 0.98, 1.00);
-            baseColor = mix(mix(baseColor, bareCarto, 0.52), mix(baseColor, snowCarto, 0.55), gsm);
-          }
-        } else {
-          vec3 valley = vec3(0.15, 0.20, 0.26);
-          vec3 midSlope = vec3(0.27, 0.34, 0.42);
-          vec3 highSnow = vec3(0.56, 0.64, 0.73);
-          vec3 rockCliff = vec3(0.20, 0.23, 0.28);
-          baseColor = mix(valley, midSlope, smoothstep(0.0, 0.55, tElev));
-          baseColor = mix(baseColor, highSnow, smoothstep(0.45, 0.98, tElev));
-          baseColor = mix(baseColor, rockCliff, smoothstep(0.28, 0.60, trueSlopeFactor) * 0.55);
-          if (uSnowpackActive > 0.5) {
-            float macroN = fbm3(vLocalPosM.xz * 0.0022);
-            float midN = fbm3(vLocalPosM.xz * 0.012);
-            float gsm = computeGroundSnowMask(vElevM, macroN, midN, 0.5, -nTrueLocal.z, trueSlopeFactor);
-            vec3 bareCarto = mix(vec3(0.19, 0.27, 0.19), vec3(0.32, 0.31, 0.28), smoothstep(0.25, 0.85, tElev));
-            vec3 snowCarto = vec3(0.74, 0.82, 0.90);
-            baseColor = mix(mix(baseColor, bareCarto, 0.58), mix(baseColor, snowCarto, 0.48), gsm);
-          }
+        vec3 valley = vec3(0.15, 0.20, 0.26);
+        vec3 midSlope = vec3(0.27, 0.34, 0.42);
+        vec3 highSnow = vec3(0.56, 0.64, 0.73);
+        vec3 rockCliff = vec3(0.20, 0.23, 0.28);
+        baseColor = mix(valley, midSlope, smoothstep(0.0, 0.55, tElev));
+        baseColor = mix(baseColor, highSnow, smoothstep(0.45, 0.98, tElev));
+        baseColor = mix(baseColor, rockCliff, smoothstep(0.28, 0.60, trueSlopeFactor) * 0.55);
+        if (uSnowpackActive > 0.5) {
+          float macroN = fbm3(vLocalPosM.xz * 0.0022);
+          float midN = fbm3(vLocalPosM.xz * 0.012);
+          float gsm = computeGroundSnowMask(vElevM, macroN, midN, 0.5, -nTrueLocal.z, trueSlopeFactor);
+          vec3 bareCarto = mix(vec3(0.19, 0.27, 0.19), vec3(0.32, 0.31, 0.28), smoothstep(0.25, 0.85, tElev));
+          vec3 snowCarto = vec3(0.74, 0.82, 0.90);
+          baseColor = mix(mix(baseColor, bareCarto, 0.58), mix(baseColor, snowCarto, 0.48), gsm);
         }
       }
 
@@ -503,7 +499,36 @@ const FRAGMENT_SHADER = /* glsl */ `
       }
     }
 
-    // Anti-aliased topographic contours: fine 100 m + bold 500 m
+    // Pass 2: Non-exclusive analytical terrain overlays composited over Pass 1 lighting & snowpack (REQ-VIS-02)
+    if (uTerrainMode == 1 || uTerrainMode == 2) {
+      float baseLum = clamp(dot(col, vec3(0.299, 0.587, 0.114)), 0.08, 1.35);
+      float lightingMod = uMood == 4
+        ? clamp(0.24 + baseLum * 1.15, 0.18, 0.92)
+        : (uMood == 0
+          ? (uLightTheme == 1 ? clamp(0.45 + baseLum * 0.72, 0.35, 1.12) : clamp(0.38 + baseLum * 1.28, 0.28, 1.18))
+          : clamp(0.32 + baseLum * 0.92, 0.22, 1.22));
+
+      if (uTerrainMode == 1) {
+        // Aspect overlay: North (-Z in Three.js) = glacier cyan (#33adeb), South (+Z) = warm amber (#d67830)
+        vec2 horiz = nTrueLocal.xz;
+        float hLen = length(horiz);
+        float northness = hLen > 0.04 ? (-horiz.y / hLen) : 0.0;
+        float slopeWeight = smoothstep(0.04, 0.28, trueSlopeFactor);
+        vec3 northCol = vec3(0.200, 0.678, 0.922);
+        vec3 southCol = vec3(0.839, 0.471, 0.188);
+        vec3 aspectTint = northness >= 0.0 ? northCol : southCol;
+        float dirWeight = abs(northness) * slopeWeight;
+        float overlayStrength = uMood == 0 ? 0.78 : 0.62;
+        col = mix(col, aspectTint * lightingMod, dirWeight * overlayStrength);
+      } else if (uTerrainMode == 2) {
+        // Hypsometry elevation bands overlay modulated by active climate atmosphere luminance
+        vec3 hypsoLit = hypsometricRamp(vElevM) * lightingMod;
+        float overlayStrength = uMood == 0 ? 0.78 : 0.56;
+        col = mix(col, hypsoLit, overlayStrength);
+      }
+    }
+
+    // Pass 3: Anti-aliased topographic contours: fine 100 m + bold 500 m
     float c100 = contourLine(vElevM, 100.0, 1.05);
     float c500 = contourLine(vElevM, 500.0, 1.75);
     col = mix(col, contourCol, c100 * c100Alpha);
@@ -536,7 +561,7 @@ const FRAGMENT_SHADER = /* glsl */ `
       float distHoverPx = abs(vElevM - uHoverElevM) / fwHover;
       float hoverHairline = 1.0 - smoothstep(0.55, 1.65, distHoverPx);
       float hoverCore = 1.0 - smoothstep(0.15, 0.85, distHoverPx);
-      bool brightSurf = (uLightTheme == 1) || (uTerrainMode == 0 && (uMood == 1 || uMood == 3));
+      bool brightSurf = (uMood == 1 || uMood == 3) || (uMood == 0 && uLightTheme == 1);
       vec3 goldHair = brightSurf
         ? vec3(0.851, 0.467, 0.024)
         : vec3(0.984, 0.749, 0.141);
@@ -552,12 +577,14 @@ const FRAGMENT_SHADER = /* glsl */ `
       col = mix(col, vec3(0.22, 0.76, 1.0), 0.45);
     }
 
-    // Cohesive exponential fog matching Three.js FogExp2
+    // Cohesive sRGB atmospheric fog capped so multi-diorama /compare-3d overviews
+    // and Aspect/Hypsometry overlays stay bright and legible at 700-1100+ unit distance
     if (uFogDensity > 0.00001) {
       float dist = length(cameraPosition - vWorldPos);
-      float fd = dist * uFogDensity;
+      float fd = dist * uFogDensity * 0.52;
       float fogFactor = 1.0 - exp(-(fd * fd));
-      col = mix(col, uFogColor, clamp(fogFactor, 0.0, 0.84));
+      float maxFog = (uTerrainMode == 1 || uTerrainMode == 2) ? 0.24 : 0.38;
+      col = mix(col, linearToSrgb(uFogColor), clamp(fogFactor, 0.0, maxFog));
     }
 
     gl_FragColor = vec4(col, 1.0);
@@ -650,6 +677,13 @@ const SKIRT_FRAGMENT_SHADER = /* glsl */ `
   varying vec3 vWorldNormal;
   varying vec3 vWorldPos;
 
+  vec3 linearToSrgb(vec3 c) {
+    vec3 clamped = max(c, vec3(0.0));
+    vec3 lo = clamped * 12.92;
+    vec3 hi = 1.055 * pow(clamped, vec3(1.0 / 2.4)) - 0.055;
+    return mix(lo, hi, step(vec3(0.0031308), clamped));
+  }
+
   void main() {
     vec3 n = normalize(vWorldNormal);
     vec3 keyDir = normalize(vec3(0.55, 0.45, 0.70));
@@ -658,7 +692,7 @@ const SKIRT_FRAGMENT_SHADER = /* glsl */ `
     float fillDiff = max(dot(n, fillDir), 0.0);
     float sideShade = 0.68 + 0.30 * keyDiff + 0.12 * fillDiff;
 
-    vec3 col = uBaseColor * sideShade;
+    vec3 col = linearToSrgb(uBaseColor) * sideShade;
 
     // Laser-cut architectural model alternating 1,000 m tonal bands + subtle 500 m micro-step (REQ-3D-11)
     float relElev = vElevM - uStrataBaseM;
@@ -701,12 +735,12 @@ const SKIRT_FRAGMENT_SHADER = /* glsl */ `
       col = mix(col, hoverCol, hoverLine * 0.78);
     }
 
-    // Cohesive exponential fog matching Three.js FogExp2
+    // Cohesive sRGB atmospheric fog matching terrain shader
     if (uFogDensity > 0.00001) {
       float dist = length(cameraPosition - vWorldPos);
-      float fd = dist * uFogDensity;
+      float fd = dist * uFogDensity * 0.52;
       float fogFactor = 1.0 - exp(-(fd * fd));
-      col = mix(col, uFogColor, clamp(fogFactor, 0.0, 0.84));
+      col = mix(col, linearToSrgb(uFogColor), clamp(fogFactor, 0.0, 0.38));
     }
 
     gl_FragColor = vec4(col, 1.0);

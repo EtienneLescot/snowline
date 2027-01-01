@@ -22,6 +22,7 @@ import {
   getLastWinterDatePresets,
   inferMoodFromWeather,
   OPEN_METEO_ATTRIBUTION,
+  resolveSceneAtmosphereMood,
   type WeatherDomainTarget,
 } from '../services/weatherApi';
 import {
@@ -29,7 +30,6 @@ import {
   PRESET_DUELS,
   store,
   type PisteColorMode,
-  type TerrainRenderMode,
 } from '../state';
 import {
   buildDiorama,
@@ -92,11 +92,6 @@ interface TowerTickItem {
   lastShiftX: number;
 }
 
-interface SavedManualState {
-  mood: AtmosphereMood;
-  terrainMode: TerrainRenderMode;
-}
-
 export class Compare3DScreen {
   private root: HTMLElement;
   private renderer: THREE.WebGLRenderer | null = null;
@@ -136,23 +131,24 @@ export class Compare3DScreen {
   private buildingsUnavailableSlugs = new Set<string>();
   private buildingsAbort: AbortController | null = null;
 
-  // v1.2/v1.3.1 Live / Date Weather per-slot tracking
+  // v1.2/v1.3.1/v1.6 Live / Date Weather per-slot tracking (`REQ-VIS-03`)
   private liveWeatherMap = new Map<string, LiveWeatherSnapshot>();
   private weatherFailedSlugs = new Set<string>();
   private weatherLoadedKey = '';
+  private weatherInFlightKey = '';
+  private weatherDataModeDateKey = '';
   private weatherLoading = false;
+  private weatherRequestSeq = 0;
   private weatherAbort: AbortController | null = null;
 
-  // v1.3.1 Winter Average per-slot tracking (`REQ-LIVE-08`)
+  // v1.3.1/v1.6 Winter Average per-slot tracking (`REQ-LIVE-08`, `REQ-VIS-03`)
   private winterAvgMap = new Map<string, WinterAverageSnapshot>();
   private winterAvgFailedSlugs = new Set<string>();
   private winterAvgLoadedKey = '';
+  private winterAvgInFlightKey = '';
   private winterAvgLoading = false;
+  private winterAvgRequestSeq = 0;
   private winterAvgAbort: AbortController | null = null;
-
-  private savedBeforeAutoMood: SavedManualState | null = null;
-  private liveRenderMode: 'live_auto' | 'carto_alpine' | 'aspect' | 'hypsometry' = 'live_auto';
-  private liveAutoOption: HTMLOptionElement | null = null;
 
   // v1.4 Discreet Hover Altimeter & Opt-in Synchronized Contour (`REQ-3D-12`)
   private raycaster = new THREE.Raycaster();
@@ -491,56 +487,26 @@ export class Compare3DScreen {
     altEl.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0)`;
   }
 
-  private isAutoAtmosphereMode(): boolean {
-    const mode = store.state.climateMode;
-    return mode === 'live' || mode === 'date';
-  }
-
-  private isLiveAutoMoodActive(): boolean {
-    return (
-      this.isAutoAtmosphereMode() &&
-      store.state.terrainMode === 'alpine_topo' &&
-      this.liveRenderMode === 'live_auto'
-    );
-  }
-
   private getSlotMood(sl: DioramaSlot): AtmosphereMood {
-    const s = store.state;
-    if (s.terrainMode !== 'alpine_topo') {
-      return 'carto_alpine';
-    }
-    if (this.isAutoAtmosphereMode()) {
-      if (this.liveRenderMode === 'carto_alpine') {
-        return 'carto_alpine';
-      }
-      const wx = this.liveWeatherMap.get(sl.slug);
-      return wx ? inferMoodFromWeather(wx) : 'carto_alpine';
-    }
-    return s.mood;
+    const mode = store.state.climateMode;
+    if (mode === 'off') return 'carto_alpine';
+    if (mode === 'winter_avg') return 'bluebird_snow';
+    const wx = this.liveWeatherMap.get(sl.slug);
+    if (wx) return inferMoodFromWeather(wx);
+    // While fetching a newly added resort in live/date, match sibling loaded scene mood to avoid carto flash
+    return this.getSceneMood();
   }
 
   private getSceneMood(): AtmosphereMood {
-    const s = store.state;
-    if (s.terrainMode !== 'alpine_topo') {
-      return 'carto_alpine';
+    const mode = store.state.climateMode;
+    if (mode === 'off') return 'carto_alpine';
+    if (mode === 'winter_avg') return 'bluebird_snow';
+    const loadedMoods: AtmosphereMood[] = [];
+    for (const sl of this.slots) {
+      const wx = this.liveWeatherMap.get(sl.slug);
+      if (wx) loadedMoods.push(inferMoodFromWeather(wx));
     }
-    if (this.isAutoAtmosphereMode()) {
-      if (this.liveRenderMode === 'carto_alpine') {
-        return 'carto_alpine';
-      }
-      const uniqueMoods = new Set<AtmosphereMood>();
-      for (const sl of this.slots) {
-        const wx = this.liveWeatherMap.get(sl.slug);
-        if (wx) uniqueMoods.add(inferMoodFromWeather(wx));
-      }
-      // If all loaded live/date resorts share one mood, use its scene palette;
-      // if mixed (e.g. daytime France next to nighttime Canada), keep neutral studio lighting!
-      if (uniqueMoods.size === 1) {
-        return uniqueMoods.values().next().value!;
-      }
-      return 'carto_alpine';
-    }
-    return s.mood;
+    return resolveSceneAtmosphereMood(mode, loadedMoods);
   }
 
   private applyScenePalette(): void {
@@ -551,7 +517,7 @@ export class Compare3DScreen {
 
     this.scene.background = new THREE.Color(palette.backgroundHex);
     this.scene.fog =
-      palette.fogDensity > 0 ? new THREE.FogExp2(palette.fogHex, palette.fogDensity) : null;
+      palette.fogDensity > 0 ? new THREE.FogExp2(palette.fogHex, palette.fogDensity * 0.45) : null;
 
     if (this.ambientLight) {
       this.ambientLight.color.setHex(palette.ambientHex);
@@ -853,20 +819,14 @@ export class Compare3DScreen {
 
   private setClimateMode(mode: ClimateDisplayMode, dateIso?: string | null): void {
     const s = store.state;
-    const wasAuto = s.climateMode === 'live' || s.climateMode === 'date';
-    const nextAuto = mode === 'live' || mode === 'date';
+    const nextLiveOrDate = mode === 'live' || mode === 'date';
 
-    if (nextAuto) {
-      if (!wasAuto) {
-        this.savedBeforeAutoMood = {
-          mood: s.mood,
-          terrainMode: s.terrainMode,
-        };
-      }
-      this.liveRenderMode = 'live_auto';
+    if (nextLiveOrDate) {
+      this.winterAvgRequestSeq++;
       this.winterAvgAbort?.abort();
       this.winterAvgAbort = null;
       this.winterAvgLoading = false;
+      this.winterAvgInFlightKey = '';
 
       const resolvedDate =
         mode === 'date' ? (dateIso ?? s.liveWeatherDate ?? getLastWinterDatePresets().feb15) : null;
@@ -874,7 +834,6 @@ export class Compare3DScreen {
       const patch: Partial<typeof store.state> = {
         climateMode: mode,
         liveWeatherDate: resolvedDate,
-        terrainMode: 'alpine_topo',
       };
       if (s.align === 'base') {
         store.showToast(t(s.lang, 'climate_switched_absolute'));
@@ -884,25 +843,29 @@ export class Compare3DScreen {
       return;
     }
 
-    // Leaving auto atmosphere mode (`live`/`date`) -> abort live fetches & clear falling particles
+    // Leaving live/date -> abort live fetches & clear falling particles
+    this.weatherRequestSeq++;
     this.weatherAbort?.abort();
     this.weatherAbort = null;
     this.liveWeatherMap.clear();
     this.weatherFailedSlugs.clear();
     this.weatherLoadedKey = '';
+    this.weatherInFlightKey = '';
+    this.weatherDataModeDateKey = '';
     this.weatherLoading = false;
-    this.liveRenderMode = 'live_auto';
     for (const sl of this.slots) {
       sl.built.setWeather(null);
       if (mode === 'off') sl.built.setSnowpack(null);
     }
 
     if (mode === 'off') {
+      this.winterAvgRequestSeq++;
       this.winterAvgAbort?.abort();
       this.winterAvgAbort = null;
       this.winterAvgMap.clear();
       this.winterAvgFailedSlugs.clear();
       this.winterAvgLoadedKey = '';
+      this.winterAvgInFlightKey = '';
       this.winterAvgLoading = false;
     }
 
@@ -910,11 +873,6 @@ export class Compare3DScreen {
       climateMode: mode,
       liveWeatherDate: null,
     };
-    if (wasAuto && this.savedBeforeAutoMood) {
-      patch.mood = this.savedBeforeAutoMood.mood;
-      patch.terrainMode = this.savedBeforeAutoMood.terrainMode;
-      this.savedBeforeAutoMood = null;
-    }
     if (mode === 'winter_avg' && s.align === 'base') {
       store.showToast(t(s.lang, 'climate_switched_absolute'));
       patch.align = 'absolute';
@@ -927,16 +885,6 @@ export class Compare3DScreen {
     const dateBarVisible = s.climateMode === 'date';
     const dateBarVisChanged = dateBarVisible !== this.lastDateBarVisible;
     this.lastDateBarVisible = dateBarVisible;
-
-    if (!this.isAutoAtmosphereMode()) {
-      this.liveRenderMode = 'live_auto';
-    } else if (s.terrainMode === 'aspect') {
-      this.liveRenderMode = 'aspect';
-    } else if (s.terrainMode === 'hypsometry') {
-      this.liveRenderMode = 'hypsometry';
-    } else if (this.liveRenderMode !== 'carto_alpine') {
-      this.liveRenderMode = 'live_auto';
-    }
 
     this.applyScenePalette();
     this.renderHud();
@@ -1105,13 +1053,14 @@ export class Compare3DScreen {
     return total;
   }
 
-  // ---------- v1.2/v1.3.1 Batch Climate Data (`live` / `date` / `winter_avg`) ----------
+  // ---------- v1.2/v1.3.1/v1.6 Batch Climate Data (`live` / `date` / `winter_avg`, `REQ-VIS-03`) ----------
   private syncClimateDataState(): void {
     const s = store.state;
     const mode = s.climateMode;
 
     if (mode !== 'live' && mode !== 'date') {
       if (this.weatherAbort) {
+        this.weatherRequestSeq++;
         this.weatherAbort.abort();
         this.weatherAbort = null;
       }
@@ -1119,6 +1068,8 @@ export class Compare3DScreen {
         this.liveWeatherMap.clear();
         this.weatherFailedSlugs.clear();
         this.weatherLoadedKey = '';
+        this.weatherInFlightKey = '';
+        this.weatherDataModeDateKey = '';
         this.weatherLoading = false;
         for (const sl of this.slots) sl.built.setWeather(null);
       }
@@ -1126,6 +1077,7 @@ export class Compare3DScreen {
 
     if (mode !== 'winter_avg') {
       if (this.winterAvgAbort) {
+        this.winterAvgRequestSeq++;
         this.winterAvgAbort.abort();
         this.winterAvgAbort = null;
       }
@@ -1133,6 +1085,7 @@ export class Compare3DScreen {
         this.winterAvgMap.clear();
         this.winterAvgFailedSlugs.clear();
         this.winterAvgLoadedKey = '';
+        this.winterAvgInFlightKey = '';
         this.winterAvgLoading = false;
       }
     }
@@ -1150,11 +1103,15 @@ export class Compare3DScreen {
     if (mode === 'live' || mode === 'date') {
       const effectiveDate = mode === 'date' ? (s.liveWeatherDate ?? getLastWinterDatePresets().feb15) : null;
       const key = `${mode}|${this.slots.map((sl) => sl.slug).join(',')}|${effectiveDate ?? 'live'}`;
-      if (key === this.weatherLoadedKey || this.weatherLoading) return;
+      if (key === this.weatherLoadedKey || (this.weatherLoading && key === this.weatherInFlightKey)) {
+        return;
+      }
       void this.loadLiveWeatherBatch(false);
     } else if (mode === 'winter_avg') {
       const key = `wavg|${this.slots.map((sl) => sl.slug).join(',')}`;
-      if (key === this.winterAvgLoadedKey || this.winterAvgLoading) return;
+      if (key === this.winterAvgLoadedKey || (this.winterAvgLoading && key === this.winterAvgInFlightKey)) {
+        return;
+      }
       void this.loadWinterAverageBatch(false);
     }
   }
@@ -1166,15 +1123,27 @@ export class Compare3DScreen {
     if (mode !== 'live' && mode !== 'date') return;
     const dateIso = mode === 'date' ? (s.liveWeatherDate ?? getLastWinterDatePresets().feb15) : null;
     const slotSlugs = this.slots.map((sl) => sl.slug);
+    const slotSlugSet = new Set(slotSlugs);
+    const modeDateKey = `${mode}|${dateIso ?? 'live'}`;
     const key = `${mode}|${slotSlugs.join(',')}|${dateIso ?? 'live'}`;
 
+    const seq = ++this.weatherRequestSeq;
     this.weatherAbort?.abort();
     const ctrl = new AbortController();
     this.weatherAbort = ctrl;
     this.weatherLoading = true;
-    this.liveWeatherMap.clear();
+    this.weatherInFlightKey = key;
+    if (forceRetry || modeDateKey !== this.weatherDataModeDateKey) {
+      this.liveWeatherMap.clear();
+      this.weatherDataModeDateKey = modeDateKey;
+      this.weatherLoadedKey = '';
+    } else {
+      // Preserve snapshots for unchanged resorts so they never flash carto_alpine while a new resort loads!
+      for (const existingSlug of Array.from(this.liveWeatherMap.keys())) {
+        if (!slotSlugSet.has(existingSlug)) this.liveWeatherMap.delete(existingSlug);
+      }
+    }
     this.weatherFailedSlugs.clear();
-    if (forceRetry) this.weatherLoadedKey = '';
     this.renderLiveDateBar();
     this.renderRightPanel();
 
@@ -1196,6 +1165,7 @@ export class Compare3DScreen {
     try {
       const fetched = await fetchBatchDomainWeather(targets, dateIso, ctrl.signal);
       if (
+        seq !== this.weatherRequestSeq ||
         ctrl.signal.aborted ||
         store.state.climateMode !== mode ||
         (mode === 'date' &&
@@ -1206,6 +1176,7 @@ export class Compare3DScreen {
       }
 
       this.liveWeatherMap = fetched;
+      this.weatherDataModeDateKey = modeDateKey;
       this.weatherFailedSlugs.clear();
       for (const sl of this.slots) {
         if (!fetched.has(sl.slug)) {
@@ -1214,6 +1185,7 @@ export class Compare3DScreen {
       }
       this.weatherLoadedKey = key;
       this.weatherLoading = false;
+      this.weatherInFlightKey = '';
 
       this.applyScenePalette();
       this.applyVisualUpdates();
@@ -1222,14 +1194,21 @@ export class Compare3DScreen {
       this.renderLegend();
       this.renderRightPanel();
     } catch {
-      if (ctrl.signal.aborted) return;
+      if (seq !== this.weatherRequestSeq || ctrl.signal.aborted) return;
       this.weatherLoading = false;
+      this.weatherInFlightKey = '';
       this.weatherLoadedKey = key;
       this.liveWeatherMap.clear();
       for (const sl of this.slots) this.weatherFailedSlugs.add(sl.slug);
+      this.applyScenePalette();
       this.applyVisualUpdates();
       this.renderLiveDateBar();
       this.renderRightPanel();
+    } finally {
+      if (seq === this.weatherRequestSeq) {
+        this.weatherLoading = false;
+        this.weatherInFlightKey = '';
+      }
     }
   }
 
@@ -1238,15 +1217,24 @@ export class Compare3DScreen {
     const s = store.state;
     if (s.climateMode !== 'winter_avg') return;
     const slotSlugs = this.slots.map((sl) => sl.slug);
+    const slotSlugSet = new Set(slotSlugs);
     const key = `wavg|${slotSlugs.join(',')}`;
 
+    const seq = ++this.winterAvgRequestSeq;
     this.winterAvgAbort?.abort();
     const ctrl = new AbortController();
     this.winterAvgAbort = ctrl;
     this.winterAvgLoading = true;
-    this.winterAvgMap.clear();
+    this.winterAvgInFlightKey = key;
+    if (forceRetry) {
+      this.winterAvgMap.clear();
+      this.winterAvgLoadedKey = '';
+    } else {
+      for (const existingSlug of Array.from(this.winterAvgMap.keys())) {
+        if (!slotSlugSet.has(existingSlug)) this.winterAvgMap.delete(existingSlug);
+      }
+    }
     this.winterAvgFailedSlugs.clear();
-    if (forceRetry) this.winterAvgLoadedKey = '';
     this.renderRightPanel();
 
     const targets = [];
@@ -1268,6 +1256,7 @@ export class Compare3DScreen {
     try {
       const fetched = await fetchBatchWinterAverageClimate(targets, ctrl.signal);
       if (
+        seq !== this.winterAvgRequestSeq ||
         ctrl.signal.aborted ||
         store.state.climateMode !== 'winter_avg' ||
         this.slots.map((x) => x.slug).join(',') !== slotSlugs.join(',')
@@ -1284,6 +1273,7 @@ export class Compare3DScreen {
       }
       this.winterAvgLoadedKey = key;
       this.winterAvgLoading = false;
+      this.winterAvgInFlightKey = '';
 
       this.applyScenePalette();
       this.applyVisualUpdates();
@@ -1291,13 +1281,20 @@ export class Compare3DScreen {
       this.renderLegend();
       this.renderRightPanel();
     } catch {
-      if (ctrl.signal.aborted) return;
+      if (seq !== this.winterAvgRequestSeq || ctrl.signal.aborted) return;
       this.winterAvgLoading = false;
+      this.winterAvgInFlightKey = '';
       this.winterAvgLoadedKey = key;
       this.winterAvgMap.clear();
       for (const sl of this.slots) this.winterAvgFailedSlugs.add(sl.slug);
+      this.applyScenePalette();
       this.applyVisualUpdates();
       this.renderRightPanel();
+    } finally {
+      if (seq === this.winterAvgRequestSeq) {
+        this.winterAvgLoading = false;
+        this.winterAvgInFlightKey = '';
+      }
     }
   }
 
@@ -1373,7 +1370,7 @@ export class Compare3DScreen {
   }
 
   private async loadDioramas(slugs: string[]): Promise<void> {
-    this.clearDioramas();
+    this.clearDioramas(new Set(slugs));
     this.missingPacks.clear();
     this.loadingSlugs.clear();
 
@@ -1543,6 +1540,7 @@ export class Compare3DScreen {
       this.renderSummitTagHtml(sl);
     }
 
+    this.applyScenePalette();
     this.applyVisualUpdates();
 
     // Restore shared 3D camera pose (`REQ-SHR-02`) if present, otherwise auto-fit overview
@@ -1659,7 +1657,6 @@ export class Compare3DScreen {
     const mode = s.climateMode;
     const isLiveOrDate = mode === 'live' || mode === 'date';
     const isWinterAvg = mode === 'winter_avg';
-    const isLiveAuto = this.isLiveAutoMoodActive();
 
     for (const sl of this.slots) {
       const m = sl.built.pack.manifest;
@@ -1698,9 +1695,6 @@ export class Compare3DScreen {
         slotSnowM,
         slotMood,
       );
-      if (isLiveAuto && wx) {
-        sl.built.setMood(inferMoodFromWeather(wx), light);
-      }
       // Non-occluding cyan GLSL terrain isoline + outer perimeter wire rim (no flat glass sheet!)
       sl.built.setSnowline(slotSnowEnabled, slotSnowM, slotSnowEnabled);
       sl.built.setSnowpack(slotSnowDepthCm, slotGridElevM);
@@ -2004,19 +1998,8 @@ export class Compare3DScreen {
           <option value="linear_audit"></option>
           <option value="snowmaking"></option>
         </select>
-        <select class="hud-select hud-mood-select" id="hud-mood-terrain">
-          <optgroup id="hud-optg-mood" label="">
-            <option id="hud-opt-carto" value="mood:carto_alpine"></option>
-            <option id="hud-opt-bluebird" value="mood:bluebird_snow"></option>
-            <option id="hud-opt-alpenglow" value="mood:alpenglow"></option>
-            <option id="hud-opt-storm" value="mood:storm_powder"></option>
-            <option id="hud-opt-night" value="mood:night_ski"></option>
-          </optgroup>
-          <optgroup id="hud-optg-analysis" label="">
-            <option id="hud-opt-aspect" value="terrain:aspect"></option>
-            <option id="hud-opt-hypso" value="terrain:hypsometry"></option>
-          </optgroup>
-        </select>
+        <button type="button" class="pill-toggle pill-overlay" id="hud-overlay-aspect"></button>
+        <button type="button" class="pill-toggle pill-overlay" id="hud-overlay-hypso"></button>
         <button class="pill-toggle pill-buildings" id="hud-buildings"></button>
         <button class="pill-toggle" id="hud-lifts"></button>
         <button class="pill-toggle" id="hud-dag"></button>
@@ -2054,33 +2037,15 @@ export class Compare3DScreen {
       store.update({ colorBy: (e.target as HTMLSelectElement).value as PisteColorMode });
     });
 
-    const liveOpt = document.createElement('option');
-    liveOpt.id = 'hud-opt-live-auto';
-    liveOpt.value = 'live:auto';
-    this.liveAutoOption = liveOpt;
-
-    hud.querySelector<HTMLSelectElement>('#hud-mood-terrain')?.addEventListener('change', (e) => {
-      const val = (e.target as HTMLSelectElement).value;
-      const inAuto = this.isAutoAtmosphereMode();
-      if (val === 'live:auto') {
-        this.liveRenderMode = 'live_auto';
-        store.update({ terrainMode: 'alpine_topo' });
-      } else if (val.startsWith('mood:')) {
-        const mood = val.slice(5) as AtmosphereMood;
-        if (inAuto) {
-          if (mood !== 'carto_alpine') return;
-          this.liveRenderMode = 'carto_alpine';
-          store.update({ terrainMode: 'alpine_topo' });
-        } else {
-          store.update({ mood, terrainMode: 'alpine_topo' });
-        }
-      } else if (val === 'terrain:aspect') {
-        if (inAuto) this.liveRenderMode = 'aspect';
-        store.update({ terrainMode: 'aspect' });
-      } else if (val === 'terrain:hypsometry') {
-        if (inAuto) this.liveRenderMode = 'hypsometry';
-        store.update({ terrainMode: 'hypsometry' });
-      }
+    hud.querySelector('#hud-overlay-aspect')?.addEventListener('click', () => {
+      store.update({
+        terrainMode: store.state.terrainMode === 'aspect' ? 'alpine_topo' : 'aspect',
+      });
+    });
+    hud.querySelector('#hud-overlay-hypso')?.addEventListener('click', () => {
+      store.update({
+        terrainMode: store.state.terrainMode === 'hypsometry' ? 'alpine_topo' : 'hypsometry',
+      });
     });
 
     hud.querySelector('#hud-buildings')?.addEventListener('click', (ev) => {
@@ -2170,70 +2135,19 @@ export class Compare3DScreen {
     colorSel.options[3].textContent = t(s.lang, 'color_snowmaking');
     colorSel.value = s.colorBy;
 
-    const inAutoMode = this.isAutoAtmosphereMode();
-    const isDateMode = s.climateMode === 'date';
-    const moodSel = hud.querySelector<HTMLSelectElement>('#hud-mood-terrain')!;
-    moodSel.setAttribute('aria-label', fr ? 'Ambiance & rendu terrain' : 'Mood & terrain shading');
-    moodSel.title = inAutoMode
-      ? t(s.lang, isDateMode ? 'mood_date_locked_tooltip' : 'mood_live_locked_tooltip')
-      : fr
-        ? 'Ambiance & rendu terrain'
-        : 'Mood & terrain shading';
-    moodSel.classList.toggle('is-live-auto', this.isLiveAutoMoodActive() && !isDateMode);
-    moodSel.classList.toggle('is-date-auto', this.isLiveAutoMoodActive() && isDateMode);
+    const aspectBtn = hud.querySelector<HTMLButtonElement>('#hud-overlay-aspect')!;
+    const aspectOn = s.terrainMode === 'aspect';
+    aspectBtn.classList.toggle('active', aspectOn);
+    aspectBtn.setAttribute('aria-pressed', String(aspectOn));
+    aspectBtn.innerHTML = `🧭 <span>${t(s.lang, 'overlay_aspect_btn')}</span>`;
+    aspectBtn.title = t(s.lang, 'overlay_aspect_tip');
 
-    if (this.liveAutoOption) {
-      this.liveAutoOption.textContent = isDateMode
-        ? `📅 ${t(s.lang, 'mood_date_auto')}`
-        : `⚡ ${t(s.lang, 'mood_live_auto')}`;
-      if (inAutoMode) {
-        if (this.liveAutoOption.parentElement !== moodSel) {
-          moodSel.insertBefore(this.liveAutoOption, moodSel.firstChild);
-        }
-      } else if (this.liveAutoOption.parentElement === moodSel) {
-        this.liveAutoOption.remove();
-      }
-    }
-
-    hud.querySelector<HTMLOptGroupElement>('#hud-optg-mood')!.label = inAutoMode
-      ? t(s.lang, isDateMode ? 'mood_date_group' : 'mood_live_group')
-      : t(s.lang, 'mood_label');
-    hud.querySelector<HTMLOptGroupElement>('#hud-optg-analysis')!.label = fr
-      ? 'Analyse terrain'
-      : 'Terrain analysis';
-
-    const optCarto = hud.querySelector<HTMLOptionElement>('#hud-opt-carto')!;
-    const optBluebird = hud.querySelector<HTMLOptionElement>('#hud-opt-bluebird')!;
-    const optAlpenglow = hud.querySelector<HTMLOptionElement>('#hud-opt-alpenglow')!;
-    const optStorm = hud.querySelector<HTMLOptionElement>('#hud-opt-storm')!;
-    const optNight = hud.querySelector<HTMLOptionElement>('#hud-opt-night')!;
-    const optAspect = hud.querySelector<HTMLOptionElement>('#hud-opt-aspect')!;
-    const optHypso = hud.querySelector<HTMLOptionElement>('#hud-opt-hypso')!;
-
-    optCarto.textContent = `🗺 ${t(s.lang, 'mood_carto_alpine')}`;
-    optBluebird.textContent = `☀ ${t(s.lang, 'mood_bluebird_snow')}`;
-    optAlpenglow.textContent = `🌅 ${t(s.lang, 'mood_alpenglow')}`;
-    optStorm.textContent = `🌨 ${t(s.lang, 'mood_storm_powder')}`;
-    optNight.textContent = `🌙 ${t(s.lang, 'mood_night_ski')}`;
-    optAspect.textContent = `🧭 ${t(s.lang, 'terrain_aspect')}`;
-    optHypso.textContent = `📊 ${t(s.lang, 'terrain_hypsometry')}`;
-
-    // Lock all 4 weather/time-of-day moods in Live & Date; UNLOCK all 5 moods in Off & Winter Avg!
-    optCarto.disabled = false;
-    optBluebird.disabled = inAutoMode;
-    optAlpenglow.disabled = inAutoMode;
-    optStorm.disabled = inAutoMode;
-    optNight.disabled = inAutoMode;
-
-    if (s.terrainMode === 'aspect') {
-      moodSel.value = 'terrain:aspect';
-    } else if (s.terrainMode === 'hypsometry') {
-      moodSel.value = 'terrain:hypsometry';
-    } else if (inAutoMode) {
-      moodSel.value = this.liveRenderMode === 'carto_alpine' ? 'mood:carto_alpine' : 'live:auto';
-    } else {
-      moodSel.value = `mood:${s.mood}`;
-    }
+    const hypsoBtn = hud.querySelector<HTMLButtonElement>('#hud-overlay-hypso')!;
+    const hypsoOn = s.terrainMode === 'hypsometry';
+    hypsoBtn.classList.toggle('active', hypsoOn);
+    hypsoBtn.setAttribute('aria-pressed', String(hypsoOn));
+    hypsoBtn.innerHTML = `📊 <span>${t(s.lang, 'overlay_hypso_btn')}</span>`;
+    hypsoBtn.title = t(s.lang, 'overlay_hypso_tip');
 
     const bldBtn = hud.querySelector<HTMLButtonElement>('#hud-buildings')!;
     const bldLoading = this.buildingsLoadingSlugs.size > 0;
@@ -2433,11 +2347,9 @@ export class Compare3DScreen {
     const light = s.theme === 'topo_light';
     const effectiveMood = this.getSceneMood();
     const brightSurface =
-      s.terrainMode === 'alpine_topo'
-        ? effectiveMood === 'bluebird_snow' ||
-          effectiveMood === 'storm_powder' ||
-          (effectiveMood === 'carto_alpine' && light)
-        : light;
+      effectiveMood === 'bluebird_snow' ||
+      effectiveMood === 'storm_powder' ||
+      (effectiveMood === 'carto_alpine' && light);
 
     const el = this.root.querySelector<HTMLElement>('#c3d-legend')!;
     if (this.slots.length === 0) {
@@ -2467,7 +2379,9 @@ export class Compare3DScreen {
       `;
     } else {
       const blackSwatchStyle = brightSurface
-        ? 'background:#0f172a;box-shadow:0 0 0 1px rgba(15,23,42,0.55)'
+        ? light
+          ? 'background:#0f172a;box-shadow:0 0 0 1px rgba(15,23,42,0.55)'
+          : 'background:#0f172a;box-shadow:0 0 0 1px rgba(226,232,240,0.45)'
         : 'background:#e2e8f0';
       runLegend = `
         <span class="leg-item"><i style="background:#22c55e"></i>${fr ? 'Vert' : 'Green'}</span>
@@ -2478,15 +2392,18 @@ export class Compare3DScreen {
       `;
     }
 
-    const aspectLegend =
+    const overlayLegend =
       s.terrainMode === 'aspect'
         ? `
           <span class="muted" style="opacity:0.45">|</span>
-          <span class="leg-item"><i style="background:${light ? '#0284c7' : '#33adeb'};height:7px"></i>${fr ? 'Nord' : 'N'}</span>
-          <span class="leg-item"><i style="background:${light ? '#94a3b8' : '#525f70'};height:7px"></i>${fr ? 'E / O' : 'E / W'}</span>
-          <span class="leg-item"><i style="background:${light ? '#d97706' : '#d67830'};height:7px"></i>${fr ? 'Sud' : 'S'}</span>
+          <span class="leg-item"><i style="background:${light ? '#0284c7' : '#33adeb'};height:7px"></i><i style="background:${light ? '#d97706' : '#d67830'};height:7px"></i>${t(s.lang, 'legend_aspect')}</span>
         `
-        : '';
+        : s.terrainMode === 'hypsometry'
+          ? `
+            <span class="muted" style="opacity:0.45">|</span>
+            <span class="leg-item">📊 ${t(s.lang, 'legend_hypso')}</span>
+          `
+          : '';
 
     const visualKeyLegend =
       s.climateMode === 'live' || s.climateMode === 'date'
@@ -2503,7 +2420,7 @@ export class Compare3DScreen {
           `
           : '';
 
-    el.innerHTML = `${runLegend}${aspectLegend}${visualKeyLegend}`;
+    el.innerHTML = `${runLegend}${overlayLegend}${visualKeyLegend}`;
   }
 
   private renderRightPanel(): void {
@@ -3105,7 +3022,7 @@ export class Compare3DScreen {
     }</div>`;
   }
 
-  private clearDioramas(): void {
+  private clearDioramas(preserveSlugs?: Set<string>): void {
     this.clearHoverAltimeter();
     this.buildingsAbort?.abort();
     this.buildingsAbort = null;
@@ -3114,19 +3031,36 @@ export class Compare3DScreen {
     this.buildingsFailedSlugs.clear();
     this.buildingsUnavailableSlugs.clear();
 
+    this.weatherRequestSeq++;
     this.weatherAbort?.abort();
     this.weatherAbort = null;
-    this.liveWeatherMap.clear();
     this.weatherFailedSlugs.clear();
     this.weatherLoadedKey = '';
+    this.weatherInFlightKey = '';
     this.weatherLoading = false;
+    if (preserveSlugs && preserveSlugs.size > 0) {
+      for (const existingSlug of Array.from(this.liveWeatherMap.keys())) {
+        if (!preserveSlugs.has(existingSlug)) this.liveWeatherMap.delete(existingSlug);
+      }
+    } else {
+      this.liveWeatherMap.clear();
+      this.weatherDataModeDateKey = '';
+    }
 
+    this.winterAvgRequestSeq++;
     this.winterAvgAbort?.abort();
     this.winterAvgAbort = null;
-    this.winterAvgMap.clear();
     this.winterAvgFailedSlugs.clear();
     this.winterAvgLoadedKey = '';
+    this.winterAvgInFlightKey = '';
     this.winterAvgLoading = false;
+    if (preserveSlugs && preserveSlugs.size > 0) {
+      for (const existingSlug of Array.from(this.winterAvgMap.keys())) {
+        if (!preserveSlugs.has(existingSlug)) this.winterAvgMap.delete(existingSlug);
+      }
+    } else {
+      this.winterAvgMap.clear();
+    }
 
     this.clearGridAndTower();
     for (const sl of this.slots) {

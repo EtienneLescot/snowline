@@ -5,6 +5,7 @@
 
 import type {
   AtmosphereMood,
+  ClimateDisplayMode,
   LiveWeatherMode,
   LiveWeatherSnapshot,
   SnowClimatology,
@@ -345,6 +346,52 @@ export function inferMoodFromWeather(snapshot: LiveWeatherSnapshot): AtmosphereM
     return 'storm_powder';
   }
   return 'bluebird_snow';
+}
+
+/**
+ * Resolves the global scene atmosphere palette (sky, lights, fog) from the active
+ * `ClimateDisplayMode` and each loaded diorama's derived mood (`REQ-VIS-01`, `T-VIS-01`):
+ * - `'off'` -> `'carto_alpine'`
+ * - `'winter_avg'` -> `'bluebird_snow'`
+ * - `'live'` / `'date'`:
+ *   - empty (still loading) -> `'carto_alpine'`
+ *   - single unique mood -> that mood
+ *   - mixed day/twilight + `'night_ski'` -> neutral studio `'carto_alpine'` (each diorama keeps its own shader `uMood`)
+ *   - multiple purely daytime/twilight moods -> majority mood (tie-break: `'bluebird_snow'` > `'storm_powder'` > `'alpenglow'`)
+ */
+export function resolveSceneAtmosphereMood(
+  climateMode: ClimateDisplayMode,
+  slotMoods: ReadonlyArray<AtmosphereMood>,
+): AtmosphereMood {
+  if (climateMode === 'off') return 'carto_alpine';
+  if (climateMode === 'winter_avg') return 'bluebird_snow';
+
+  const valid = slotMoods.filter((m) => m !== 'carto_alpine');
+  if (valid.length === 0) return 'carto_alpine';
+
+  const unique = new Set(valid);
+  if (unique.size === 1) {
+    return valid[0];
+  }
+  if (unique.has('night_ski')) {
+    return 'carto_alpine';
+  }
+
+  const counts = new Map<AtmosphereMood, number>();
+  for (const m of valid) {
+    counts.set(m, (counts.get(m) ?? 0) + 1);
+  }
+  const priority: AtmosphereMood[] = ['bluebird_snow', 'storm_powder', 'alpenglow'];
+  let best: AtmosphereMood = 'bluebird_snow';
+  let bestCount = -1;
+  for (const cand of priority) {
+    const c = counts.get(cand) ?? 0;
+    if (c > bestCount) {
+      bestCount = c;
+      best = cand;
+    }
+  }
+  return best;
 }
 
 function formatLocalTodayIso(now = new Date()): string {
