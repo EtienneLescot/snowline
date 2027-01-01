@@ -1515,6 +1515,11 @@
     white-space: normal;
   }
 
+  .c3d-canvas-host .perf-chip {
+    top: 52px;
+    right: 8px;
+  }
+
   .mdc-wx-meta-right {
     margin-left: 0;
   }

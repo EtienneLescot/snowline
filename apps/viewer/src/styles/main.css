@@ -4232,6 +4232,11 @@ input[type='range'] {
   text-overflow: ellipsis;
 }
 
+.c3d-canvas-host .perf-chip {
+  top: 46px;
+  right: 12px;
+}
+
 [data-theme='topo_light'] .perf-chip {
   background: rgba(250, 249, 245, 0.92);
   border-color: rgba(15, 23, 42, 0.22);

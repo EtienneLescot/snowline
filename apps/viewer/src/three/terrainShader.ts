@@ -214,6 +214,7 @@ const FRAGMENT_SHADER = /* glsl */ `
   uniform float uSnowpackActive; // 0.0 = stylized winter default, 1.0 = driven by real snowDepthCm
   uniform float uSnowpackCover;  // 0.0 = bare ground .. 1.0 = deep snowpack blanket
   uniform float uSnowpackBaseM;  // estimated ground snowpack lower altitude (m)
+  uniform float uRainWetness;    // 0.0..1.0 wet rock/meadow darkening & sheen below LPN (REQ-REND-06)
   uniform float uHoverElevM;     // >= 0.0 renders opt-in ~1.5 px laser hover contour (REQ-3D-12)
   uniform float uMinElevM;
   uniform float uMaxElevM;
@@ -749,6 +750,15 @@ const FRAGMENT_SHADER = /* glsl */ `
       albedo = mix(albedo, screeCol, screeMask * 0.72);
       albedo = mix(albedo, rockAlbedo, rockMask);
 
+      // Wet rain darkening & specular mask below LPN during active rainfall/storm (REQ-REND-06)
+      float rainWetBand = (uSnowlineEnabled == 1 && uRainWetness > 0.01)
+        ? (1.0 - smoothstep(uSnowlineM - 75.0, uSnowlineM + 35.0, vElevM)) * clamp(uRainWetness, 0.0, 1.0)
+        : 0.0;
+      if (rainWetBand > 0.005) {
+        float drySurfWeight = 1.0 - groundSnowMask * 0.72;
+        albedo *= 1.0 - rainWetBand * 0.24 * drySurfWeight;
+      }
+
       float snowWeight = clamp(groundSnowMask * (1.0 - rockMask) * (1.0 - forestMask * 0.72), 0.0, 1.0);
 
       // Perturb world normal subtly for wind-carved snow drifts & rocky crags (rotated cleanly to world XZ)
@@ -778,6 +788,10 @@ const FRAGMENT_SHADER = /* glsl */ `
         vec3 rimCol = vec3(0.72, 0.90, 1.0) * rim * (0.18 + 0.08 * sunVis) * snowWeight;
 
         col = albedo * lighting + specCol + rimCol;
+        if (rainWetBand > 0.005) {
+          float wetSpec = pow(max(dot(nLit, halfVec), 0.0001), 54.0);
+          col += vec3(0.86, 0.93, 1.0) * wetSpec * rainWetBand * (0.24 + 0.18 * rockMask) * sunVis;
+        }
         c100Alpha = 0.055;
         c500Alpha = 0.14;
         contourCol = vec3(0.32, 0.44, 0.58);
@@ -815,6 +829,11 @@ const FRAGMENT_SHADER = /* glsl */ `
         vec3 rimCol = vec3(0.82, 0.89, 0.96) * rim * 0.15;
 
         col = albedo * overcastTint * localContrast + rimCol;
+        if (rainWetBand > 0.005) {
+          vec3 halfWet = normalize(sunDir + viewDir);
+          float wetSpec = pow(max(dot(nLit, halfWet), 0.0001), 42.0);
+          col += vec3(0.76, 0.86, 0.96) * wetSpec * rainWetBand * (0.28 + 0.20 * rockMask);
+        }
         c100Alpha = 0.07;
         c500Alpha = 0.18;
         contourCol = vec3(0.30, 0.38, 0.48);
@@ -920,11 +939,14 @@ const FRAGMENT_SHADER = /* glsl */ `
       col = mix(col, vec3(0.22, 0.76, 1.0), 0.45);
     }
 
-    // Cohesive sRGB atmospheric fog capped so multi-diorama /compare-3d overviews
-    // and Aspect/Hypsometry overlays stay bright and legible at 700-1100+ unit distance
+    // Cohesive altitude-aware sRGB atmospheric perspective (REQ-REND-04):
+    // valleys below 1500 m carry slightly richer aerial depth while high alpine summits stay crystal clear,
+    // capped strictly so multi-diorama /compare-3d views and overlays remain vivid at 700-1100+ unit distance.
     if (uFogDensity > 0.00001) {
       float dist = length(cameraPosition - vWorldPos);
-      float fd = dist * uFogDensity * 0.52;
+      float valleyWeight = 1.0 - smoothstep(1100.0, 2900.0, vElevM);
+      float altFogScale = mix(0.76, 1.24, valleyWeight);
+      float fd = dist * uFogDensity * 0.52 * altFogScale;
       float fogFactor = 1.0 - exp(-(fd * fd));
       float maxFog = (uTerrainMode == 1 || uTerrainMode == 2) ? 0.24 : 0.38;
       col = mix(col, linearToSrgb(uFogColor), clamp(fogFactor, 0.0, maxFog));
@@ -980,6 +1002,7 @@ export function createAlpineTerrainMaterial(params: {
       uSnowpackActive: { value: params.snowpackActive ? 1.0 : 0.0 },
       uSnowpackCover: { value: params.snowpackCover ?? 1.0 },
       uSnowpackBaseM: { value: params.snowpackBaseM ?? 0.0 },
+      uRainWetness: { value: 0.0 },
       uHoverElevM: { value: -1.0 },
       uMinElevM: { value: params.minElevM },
       uMaxElevM: { value: params.maxElevM },

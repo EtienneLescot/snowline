@@ -821,4 +821,88 @@ describe('pinBeacon (REQ-GEO-02) & BuiltDiorama integration (REQ-LIVE-06)', () =
 
     diorama.dispose();
   });
+
+  it('supports Phase 2 turbulent weather volume override, wet rain specular, altitude haze & instanced conifer forest caps (REQ-REND-04..06)', () => {
+    // 1. WeatherParticles wind-gust turbulence, storm mist & FPV volume override
+    const wx = createWeatherParticlesSystem({
+      widthWorld: 20,
+      depthWorld: 20,
+      terrainMinYM: 1480,
+      terrainMaxYM: 2320,
+      exag: 1.0,
+    });
+    wx.setWeather(
+      makeWeather({ condition: 'storm', windSpeedKmh: 55, precipIntensity: 0.9, rainMmH: 4.0 }),
+      1.0,
+    );
+    const snowPts = wx.group.children.find((c) => c instanceof THREE.Points) as THREE.Points;
+    const rainLines = wx.group.children.find((c) => c instanceof THREE.LineSegments) as THREE.LineSegments;
+    const mistMesh = wx.group.children.find((c) => c instanceof THREE.Mesh) as THREE.Mesh;
+    const snowMat = snowPts.material as THREE.ShaderMaterial;
+    const rainMat = rainLines.material as THREE.ShaderMaterial;
+    expect(mistMesh.visible).toBe(true);
+    expect(snowMat.uniforms.uGustStrength.value).toBeGreaterThan(1.0);
+    expect(rainMat.uniforms.uGustStrength.value).toBeGreaterThan(1.0);
+
+    // Near-camera FPV volume override centers & shrinks snow/rain volume cleanly
+    wx.setVolumeOverride([3.5, -4.2], 2.4);
+    expect((snowMat.uniforms.uVolumeCenterXZ.value as THREE.Vector2).x).toBeCloseTo(3.5);
+    expect((snowMat.uniforms.uVolumeCenterXZ.value as THREE.Vector2).y).toBeCloseTo(-4.2);
+    expect((snowMat.uniforms.uVolumeSizeXZ.value as THREE.Vector2).x).toBeCloseTo(2.4);
+    expect((rainMat.uniforms.uVolumeSizeXZ.value as THREE.Vector2).y).toBeCloseTo(2.4);
+
+    wx.setVolumeOverride(null);
+    expect((snowMat.uniforms.uVolumeCenterXZ.value as THREE.Vector2).x).toBe(0);
+    expect((snowMat.uniforms.uVolumeSizeXZ.value as THREE.Vector2).x).toBe(20);
+    wx.dispose();
+
+    // 2. BuiltDiorama wet rain specular (`uRainWetness`), altitude haze & instanced conifer forest
+    const pack = makeSyntheticPack();
+    const diorama = buildDiorama(pack, '#38bdf8', {
+      exag: 1.0,
+      floorYWorld: 14.0,
+      colorBy: 'difficulty',
+      terrainMode: 'alpine_topo',
+      mood: 'bluebird_snow',
+      lightTheme: false,
+      snowlineEnabled: true,
+      snowlineM: 1850,
+      forestBudget: 400,
+    });
+
+    expect(diorama.terrainMat.fragmentShader).toContain('uRainWetness');
+    expect(diorama.terrainMat.fragmentShader).toContain('altFogScale');
+    expect(diorama.terrainMat.uniforms.uRainWetness.value).toBe(0.0);
+
+    // Instanced conifer forest mounted inside contentGroup, hidden in carto_alpine, capped dynamically
+    const forestMesh = diorama.contentGroup.children.find(
+      (c) => c instanceof THREE.InstancedMesh,
+    ) as THREE.InstancedMesh | undefined;
+    expect(forestMesh).toBeDefined();
+    expect(forestMesh!.visible).toBe(true);
+    expect(diorama.getForestCount()).toBeGreaterThan(0);
+
+    diorama.setMood('carto_alpine', false);
+    expect(forestMesh!.visible).toBe(false);
+    expect(diorama.getForestCount()).toBe(0);
+
+    diorama.setMood('bluebird_snow', false);
+    expect(forestMesh!.visible).toBe(true);
+    diorama.setForestCap(0);
+    expect(forestMesh!.visible).toBe(false);
+    diorama.setForestCap(25);
+    expect(forestMesh!.visible).toBe(true);
+    expect(diorama.getForestCount()).toBeLessThanOrEqual(25);
+
+    // Rain / storm drives `uRainWetness`; clear / null resets to 0
+    diorama.setWeather(makeWeather({ condition: 'rain', rainMmH: 3.5, windSpeedKmh: 30 }));
+    expect(diorama.terrainMat.uniforms.uRainWetness.value).toBeGreaterThan(0.5);
+    expect(diorama.hasActiveEffects()).toBe(true);
+
+    diorama.setWeather(null);
+    expect(diorama.terrainMat.uniforms.uRainWetness.value).toBe(0.0);
+    expect(diorama.hasActiveEffects()).toBe(false);
+
+    diorama.dispose();
+  });
 });

@@ -51,6 +51,7 @@ import {
   type EffectiveQualityTier,
   type QualityProfile,
 } from '../three/perfGovernor';
+import { createAlpineSkyDome, type AlpineSkyDome } from '../three/skyDome';
 import {
   compose3DSnapshot,
   type SnapshotDomainBadge,
@@ -100,6 +101,7 @@ export class Explore3DScreen {
   private ambientLight: THREE.AmbientLight | null = null;
   private dirLight: THREE.DirectionalLight | null = null;
   private hemiLight: THREE.HemisphereLight | null = null;
+  private skyDome: AlpineSkyDome | null = null;
   private diorama: BuiltDiorama | null = null;
   private summitLabelObj: CSS2DObject | null = null;
   private summitTagEl: HTMLDivElement | null = null;
@@ -315,6 +317,10 @@ export class Explore3DScreen {
     this.hemiLight = new THREE.HemisphereLight(0xcbd5e1, 0x1e293b, 0.35);
     this.scene.add(this.hemiLight);
 
+    this.skyDome = createAlpineSkyDome();
+    this.skyDome.setVisible(false);
+    this.scene.add(this.skyDome.mesh);
+
     // 3D glowing beacon synchronized with 2D elevation profile hover
     this.cursorBeacon = new THREE.Mesh(
       new THREE.SphereGeometry(1.1, 16, 16),
@@ -415,6 +421,7 @@ export class Explore3DScreen {
           this.prevCamPos.copy(this.camera.position);
           this.prevControlsTarget.copy(this.controls.target);
         }
+        this.syncSkyDome(this.elapsedSec);
         const tRender0 = performance.now();
         this.renderer.render(this.scene, this.camera);
         this.labelRenderer?.render(this.scene, this.camera);
@@ -466,12 +473,42 @@ export class Explore3DScreen {
       this.renderer.setPixelRatio(targetDpr);
       this.markDirty();
     }
-    const qKey = `${profile.tier}|${profile.bsplineMode}|${profile.shadowSteps}|${profile.maxSnowParticles}|${profile.maxRainParticles}`;
+    const qKey = `${profile.tier}|${profile.bsplineMode}|${profile.shadowSteps}|${profile.maxSnowParticles}|${profile.maxRainParticles}|${profile.maxTreesExplore}|${profile.enableSkyClouds ? 1 : 0}`;
     if (forceDiorama || qKey !== this.lastAppliedQualityKey) {
       this.lastAppliedQualityKey = qKey;
       this.diorama?.setQualityProfile(profile);
+      this.diorama?.setForestCap(profile.maxTreesExplore);
+      this.syncSkyDome(this.elapsedSec);
       this.markDirty();
     }
+  }
+
+  private resolveSceneCloudCoverPct(): number {
+    const mode = store.state.climateMode;
+    if (mode === 'off') return 0;
+    if (mode === 'winter_avg') return 14;
+    if (this.liveWeather && Number.isFinite(this.liveWeather.cloudCoverPct)) {
+      return this.liveWeather.cloudCoverPct;
+    }
+    return 24;
+  }
+
+  private syncSkyDome(elapsedSec: number): void {
+    if (!this.skyDome || !this.camera) return;
+    const s = store.state;
+    const mood = this.getEffectiveMood();
+    const visible = mood !== 'carto_alpine';
+    this.skyDome.setVisible(visible);
+    if (!visible) return;
+    const profile = this.perfGovernor.getProfile();
+    this.skyDome.update({
+      mood,
+      lightTheme: s.theme === 'topo_light',
+      cloudCoverPct: this.resolveSceneCloudCoverPct(),
+      enableClouds: profile.enableSkyClouds,
+      elapsedSec,
+      cameraPos: this.camera.position,
+    });
   }
 
   private applyQualityProfile(forceDiorama = false): void {
@@ -699,6 +736,7 @@ export class Explore3DScreen {
       this.hemiLight.color.setHex(palette.hemiSkyHex);
       this.hemiLight.groundColor.setHex(palette.hemiGroundHex);
     }
+    this.syncSkyDome(this.elapsedSec);
     this.markDirty();
   }
 
@@ -875,6 +913,7 @@ export class Explore3DScreen {
         snowlineEnabled: false,
         snowlineM: cur.snowlineM,
         qualityProfile: activeProfile,
+        forestBudget: 8000,
       });
       this.perfGovernor.setReliefBakeMs(this.diorama.reliefBakeMs);
       this.scene.add(this.diorama.root);
@@ -3199,6 +3238,11 @@ export class Explore3DScreen {
     if (this.diorama) {
       this.scene.remove(this.diorama.root);
       this.diorama.dispose();
+    }
+    if (this.skyDome) {
+      this.scene.remove(this.skyDome.mesh);
+      this.skyDome.dispose();
+      this.skyDome = null;
     }
     this.controls?.dispose();
     this.renderer?.dispose();
