@@ -17,12 +17,15 @@ import type {
   VectorRun3D,
 } from '../types';
 import { createBuildingsLayer, type BuildingsLayer } from './buildingsMesh';
+import type { QualityProfile } from './perfGovernor';
 import { createPinBeaconSystem, type PinConnectorTarget } from './pinBeacon';
+import { bakeReliefMap } from './reliefPrecompute';
 import {
   createAlpineTerrainMaterial,
   createSkirtMaterial,
   syncSkirtMaterialMood,
   syncTerrainMaterialMood,
+  syncTerrainQuality,
 } from './terrainShader';
 import { createWeatherParticlesSystem } from './weatherParticles';
 
@@ -45,6 +48,12 @@ export interface BuiltDiorama {
   contentGroup: THREE.Group;
   terrainMesh: THREE.Mesh;
   terrainMat: THREE.ShaderMaterial;
+  /** 16-bit RG8 NearestFilter GPU heightmap DataTexture (`REQ-REND-01`). */
+  heightmapTex: THREE.DataTexture;
+  /** LinearFilter RGBA8 precomputed ReliefMap (R=skyAO, G=curvature, B=pisteMask, A=slope; `REQ-REND-02`). */
+  reliefMapTex: THREE.DataTexture;
+  /** CPU time spent baking `ReliefMap` + heightmap texture in ms (`REQ-PERF-03`). */
+  reliefBakeMs: number;
   skirtMesh: THREE.Mesh;
   skirtMat: THREE.ShaderMaterial;
   rimLine: THREE.LineLoop;
@@ -85,6 +94,8 @@ export interface BuiltDiorama {
   setBuildings: (footprints: BuildingFootprint3D[] | null) => void;
   getBuildingCount: () => number;
   setWeather: (snapshot: LiveWeatherSnapshot | null) => void;
+  setQualityProfile: (profile: QualityProfile) => void;
+  hasActiveEffects: () => boolean;
   setPin: (pin: PinMarker3D | null, nearestRunEnu?: PinConnectorTarget | null) => void;
   getPinWorldPosition: (out: THREE.Vector3) => THREE.Vector3 | null;
   tickEffects: (dt: number, elapsedSec: number) => void;
@@ -371,6 +382,7 @@ export function buildDiorama(
     lightTheme: boolean;
     snowlineEnabled: boolean;
     snowlineM: number;
+    qualityProfile?: QualityProfile;
   },
 ): BuiltDiorama {
   const { manifest, elevations, vectors } = pack;
@@ -406,6 +418,43 @@ export function buildDiorama(
   terrainGeo.setAttribute('aElevM', new THREE.BufferAttribute(elevAttr, 1));
   terrainGeo.computeVertexNormals();
 
+  // Bake per-diorama 16-bit RG8 heightmap + RGBA8 ReliefMap (< 5 ms CPU, `REQ-REND-01..02`)
+  const relief = bakeReliefMap(pack);
+
+  // CRITICAL WebGL invariant: NearestFilter + flipY=false prevents hardware linear wrap spikes on 16-bit RG8!
+  const heightmapTex = new THREE.DataTexture(
+    relief.heightTexData,
+    relief.gridX,
+    relief.gridZ,
+    THREE.RGBAFormat,
+    THREE.UnsignedByteType,
+  );
+  heightmapTex.minFilter = THREE.NearestFilter;
+  heightmapTex.magFilter = THREE.NearestFilter;
+  heightmapTex.wrapS = THREE.ClampToEdgeWrapping;
+  heightmapTex.wrapT = THREE.ClampToEdgeWrapping;
+  heightmapTex.flipY = false;
+  heightmapTex.generateMipmaps = false;
+  heightmapTex.needsUpdate = true;
+
+  const reliefMapTex = new THREE.DataTexture(
+    relief.reliefTexData,
+    relief.gridX,
+    relief.gridZ,
+    THREE.RGBAFormat,
+    THREE.UnsignedByteType,
+  );
+  reliefMapTex.minFilter = THREE.LinearFilter;
+  reliefMapTex.magFilter = THREE.LinearFilter;
+  reliefMapTex.wrapS = THREE.ClampToEdgeWrapping;
+  reliefMapTex.wrapT = THREE.ClampToEdgeWrapping;
+  reliefMapTex.flipY = false;
+  reliefMapTex.generateMipmaps = false;
+  reliefMapTex.needsUpdate = true;
+
+  let currentQualityProfile: QualityProfile | null = opts.qualityProfile ?? null;
+  let lastWeatherSnapshot: LiveWeatherSnapshot | null = null;
+
   const terrainMat = createAlpineTerrainMaterial({
     minElevM: manifest.bounds_m.terrain_min_y_m,
     maxElevM: manifest.bounds_m.terrain_max_y_m,
@@ -415,6 +464,15 @@ export function buildDiorama(
     exag: currentExag,
     snowlineEnabled: currentSnowlineEnabled,
     snowlineM: currentSnowlineM,
+    heightmapTex,
+    reliefMapTex,
+    gridX: relief.gridX,
+    gridZ: relief.gridZ,
+    widthXM: manifest.bounds_m.width_x_m,
+    depthZM: manifest.bounds_m.depth_z_m,
+    heightTexMinM: relief.minElevM,
+    heightTexMaxM: relief.maxElevM,
+    quality: currentQualityProfile ?? undefined,
   });
   const terrainMesh = new THREE.Mesh(terrainGeo, terrainMat);
   contentGroup.add(terrainMesh);
@@ -872,9 +930,40 @@ export function buildDiorama(
 
   const getBuildingCount = (): number => buildingsLayer?.buildingCount ?? 0;
 
-  const setWeather = (snapshot: LiveWeatherSnapshot | null) => {
-    weatherParticles.setWeather(snapshot, currentExag);
+  const applyWeatherParticleBudget = () => {
+    if (!currentQualityProfile) return;
+    for (const child of weatherParticles.group.children) {
+      if (child instanceof THREE.Points) {
+        const currentCount = child.geometry.drawRange.count;
+        if (currentCount > currentQualityProfile.maxSnowParticles) {
+          child.geometry.setDrawRange(0, currentQualityProfile.maxSnowParticles);
+        }
+      } else if (child instanceof THREE.LineSegments) {
+        const maxVerts = currentQualityProfile.maxRainParticles * 2;
+        if (child.geometry.drawRange.count > maxVerts) {
+          child.geometry.setDrawRange(0, maxVerts);
+        }
+      }
+    }
   };
+
+  const setWeather = (snapshot: LiveWeatherSnapshot | null) => {
+    lastWeatherSnapshot = snapshot;
+    weatherParticles.setWeather(snapshot, currentExag);
+    applyWeatherParticleBudget();
+  };
+
+  const setQualityProfile = (profile: QualityProfile) => {
+    currentQualityProfile = profile;
+    syncTerrainQuality(terrainMat, profile);
+    if (lastWeatherSnapshot) {
+      weatherParticles.setWeather(lastWeatherSnapshot, currentExag);
+      applyWeatherParticleBudget();
+    }
+  };
+
+  const hasActiveEffects = (): boolean =>
+    weatherParticles.group.visible || pinBeacon.group.visible;
 
   const setPin = (pin: PinMarker3D | null, nearestRunEnu?: PinConnectorTarget | null) => {
     pinBeacon.setPin(pin, nearestRunEnu);
@@ -891,6 +980,8 @@ export function buildDiorama(
   const dispose = () => {
     terrainGeo.dispose();
     terrainMat.dispose();
+    heightmapTex.dispose();
+    reliefMapTex.dispose();
     skirtMesh.geometry.dispose();
     skirtMat.dispose();
     rimGeo.dispose();
@@ -925,6 +1016,9 @@ export function buildDiorama(
     contentGroup,
     terrainMesh,
     terrainMat,
+    heightmapTex,
+    reliefMapTex,
+    reliefBakeMs: relief.bakeMs,
     skirtMesh,
     skirtMat,
     rimLine,
@@ -949,6 +1043,8 @@ export function buildDiorama(
     setBuildings,
     getBuildingCount,
     setWeather,
+    setQualityProfile,
+    hasActiveEffects,
     setPin,
     getPinWorldPosition,
     tickEffects,

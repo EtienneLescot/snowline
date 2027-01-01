@@ -37,6 +37,7 @@ import {
   PRESET_DUELS,
   store,
   type PisteColorMode,
+  type QualityTierPref,
 } from '../state';
 import {
   buildDiorama,
@@ -44,6 +45,12 @@ import {
   WORLD_SCALE,
   type BuiltDiorama,
 } from '../three/dioramaBuilder';
+import {
+  detectDefaultHardwareTier,
+  FramePerfGovernor,
+  type EffectiveQualityTier,
+  type QualityProfile,
+} from '../three/perfGovernor';
 import {
   compose3DSnapshot,
   type SnapshotDomainBadge,
@@ -185,6 +192,21 @@ export class Explore3DScreen {
   };
   private shareProvider: ShareableScreen;
 
+  // Phase 1 Performance Governor, Adaptive Quality & Render-on-Demand (`REQ-PERF-01..03`)
+  private perfGovernor = new FramePerfGovernor();
+  private hardwareTier: EffectiveQualityTier = 'balanced';
+  private lastAppliedDpr = 0;
+  private lastAppliedQualityKey = '';
+  private renderDirty = true;
+  private wasIdlePrevFrame = true;
+  private lastActiveRenderTs = 0;
+  private lastPerfChipUpdateMs = 0;
+  private perfChipEnabled = false;
+  private prevCamPos = new THREE.Vector3(Number.NaN, Number.NaN, Number.NaN);
+  private prevControlsTarget = new THREE.Vector3(Number.NaN, Number.NaN, Number.NaN);
+  private prevHoverContourActive = false;
+  private readonly perfOwnerToken = Symbol('explore3d-perf');
+
   constructor(root: HTMLElement) {
     this.root = root;
     this.shareProvider = {
@@ -219,6 +241,7 @@ export class Explore3DScreen {
           <div class="live-date-bar hidden" id="exp-live-bar"></div>
           <div class="exp-canvas-host" id="exp-canvas-host">
             <div class="c3d-loading-banner" id="exp-loading"></div>
+            <div class="perf-chip hidden" id="exp-perf-chip" aria-hidden="true"></div>
             <div class="c3d-overlay-empty" id="exp-error"></div>
             <div class="exp-pin-banner hidden" id="exp-pin-banner"></div>
             <div class="exp-visual-key hidden" id="exp-visual-key"></div>
@@ -256,7 +279,11 @@ export class Explore3DScreen {
       return;
     }
 
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    this.perfChipEnabled =
+      new URLSearchParams(window.location.search).get('perf') === '1';
+    this.hardwareTier = detectDefaultHardwareTier(this.renderer.getContext());
+    this.registerPerfTelemetryHook();
+    this.applyQualityProfile(false);
     this.renderer.setSize(w, h);
     host.appendChild(this.renderer.domElement);
 
@@ -274,6 +301,10 @@ export class Explore3DScreen {
     this.controls.maxPolarAngle = Math.PI * 0.49;
     this.controls.addEventListener('start', () => {
       this.cameraAnim = null;
+      this.markDirty();
+    });
+    this.controls.addEventListener('change', () => {
+      this.markDirty();
     });
 
     this.ambientLight = new THREE.AmbientLight(0xffffff, 0.75);
@@ -334,6 +365,7 @@ export class Explore3DScreen {
       this.lastFrameMs = now;
       this.elapsedSec += dt;
 
+      let camAnimActive = false;
       if (this.cameraAnim && this.camera && this.controls) {
         const p = Math.min(1, (now - this.cameraAnim.t0) / this.cameraAnim.dur);
         const ease = 1 - Math.pow(1 - p, 3);
@@ -343,21 +375,125 @@ export class Explore3DScreen {
           this.cameraAnim.endTarget,
           ease,
         );
+        camAnimActive = true;
         if (p >= 1) this.cameraAnim = null;
       }
 
-      this.diorama?.tickEffects(dt, this.elapsedSec);
+      const effectsActive = Boolean(this.diorama?.hasActiveEffects());
+      if (effectsActive) {
+        this.diorama?.tickEffects(dt, this.elapsedSec);
+      }
       this.controls?.update();
       if (this.hoverPending) {
         this.hoverPending = false;
         this.processHoverRaycast();
       }
+
+      const camMoved = Boolean(
+        this.camera &&
+          this.controls &&
+          (this.camera.position.distanceToSquared(this.prevCamPos) > 1e-10 ||
+            this.controls.target.distanceToSquared(this.prevControlsTarget) > 1e-10),
+      );
+
+      const needsRender =
+        this.renderDirty || camMoved || camAnimActive || effectsActive;
+
+      if (!needsRender) {
+        this.wasIdlePrevFrame = true;
+        this.perfGovernor.recordIdleSkip();
+        if (this.perfChipEnabled && now - this.lastPerfChipUpdateMs >= 450) {
+          this.lastPerfChipUpdateMs = now;
+          this.renderPerfChip();
+        }
+        return;
+      }
+
       if (this.renderer && this.camera) {
+        this.renderDirty = false;
+        if (this.controls) {
+          this.prevCamPos.copy(this.camera.position);
+          this.prevControlsTarget.copy(this.controls.target);
+        }
+        const tRender0 = performance.now();
         this.renderer.render(this.scene, this.camera);
         this.labelRenderer?.render(this.scene, this.camera);
+        const renderCpuMs = performance.now() - tRender0;
+        const frameMs = this.wasIdlePrevFrame
+          ? renderCpuMs
+          : Math.min(250, Math.max(renderCpuMs, now - this.lastActiveRenderTs));
+        this.wasIdlePrevFrame = false;
+        this.lastActiveRenderTs = now;
+
+        const downgraded = this.perfGovernor.recordFrame(frameMs, this.renderer.info);
+        if (downgraded) {
+          this.applyEffectiveQualityProfile(this.perfGovernor.getProfile(), true);
+        }
+        if (this.perfChipEnabled && now - this.lastPerfChipUpdateMs >= 250) {
+          this.lastPerfChipUpdateMs = now;
+          this.renderPerfChip();
+        }
       }
     };
     tick();
+  }
+
+  private markDirty(): void {
+    this.renderDirty = true;
+  }
+
+  private registerPerfTelemetryHook(): void {
+    const win = window as unknown as Record<string, unknown>;
+    win.__snowlinePerfOwner = this.perfOwnerToken;
+    Object.defineProperty(win, '__snowlinePerf', {
+      configurable: true,
+      get: () => this.perfGovernor.getSnapshot(),
+    });
+  }
+
+  private unregisterPerfTelemetryHook(): void {
+    const win = window as unknown as Record<string, unknown>;
+    if (win.__snowlinePerfOwner === this.perfOwnerToken) {
+      delete win.__snowlinePerf;
+      delete win.__snowlinePerfOwner;
+    }
+  }
+
+  private applyEffectiveQualityProfile(profile: QualityProfile, forceDiorama: boolean): void {
+    const targetDpr = Math.min(window.devicePixelRatio || 1, profile.maxDpr);
+    if (this.renderer && Math.abs(targetDpr - this.lastAppliedDpr) > 0.01) {
+      this.lastAppliedDpr = targetDpr;
+      this.renderer.setPixelRatio(targetDpr);
+      this.markDirty();
+    }
+    const qKey = `${profile.tier}|${profile.bsplineMode}|${profile.shadowSteps}|${profile.maxSnowParticles}|${profile.maxRainParticles}`;
+    if (forceDiorama || qKey !== this.lastAppliedQualityKey) {
+      this.lastAppliedQualityKey = qKey;
+      this.diorama?.setQualityProfile(profile);
+      this.markDirty();
+    }
+  }
+
+  private applyQualityProfile(forceDiorama = false): void {
+    const s = store.state;
+    const isMobile = typeof window !== 'undefined' && window.innerWidth <= 768;
+    const profile = this.perfGovernor.setConfig(s.qualityTier, this.hardwareTier, 1, isMobile);
+    this.applyEffectiveQualityProfile(profile, forceDiorama);
+  }
+
+  private renderPerfChip(): void {
+    const el = this.root.querySelector<HTMLElement>('#exp-perf-chip');
+    if (!el) return;
+    if (!this.perfChipEnabled) {
+      el.classList.add('hidden');
+      return;
+    }
+    const snap = this.perfGovernor.getSnapshot();
+    const tierTag = snap.tier === 'high' ? 'HI' : snap.tier === 'eco' ? 'ECO' : 'BAL';
+    el.textContent = `${tierTag} · ${Math.round(snap.fps)} fps · ${snap.avgFrameMs.toFixed(1)} ms (p95 ${snap.p95FrameMs.toFixed(1)}) · ${snap.drawCalls} dc · idle ${snap.idleSkippedFrames}`;
+    el.classList.remove('hidden');
+    el.classList.toggle('is-hot', snap.p95FrameMs > 24);
+    el.classList.toggle('is-warn', snap.p95FrameMs > 16.67 && snap.p95FrameMs <= 24);
   }
 
   private isHoverContourActive(): boolean {
@@ -370,6 +506,10 @@ export class Explore3DScreen {
     const el = this.root.querySelector<HTMLElement>('#exp-hover-alt');
     if (el) el.classList.toggle('has-contour', showContour);
     this.diorama?.setHoverElevation(showContour ? this.lastHoverElevM : null);
+    if (showContour || this.prevHoverContourActive) {
+      this.prevHoverContourActive = showContour;
+      this.markDirty();
+    }
   }
 
   private clearHoverAltimeter(): void {
@@ -468,6 +608,8 @@ export class Explore3DScreen {
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
     this.labelRenderer?.setSize(w, h);
+    this.applyQualityProfile(false);
+    this.markDirty();
   }
 
   private handleKey(e: KeyboardEvent): void {
@@ -557,6 +699,7 @@ export class Explore3DScreen {
       this.hemiLight.color.setHex(palette.hemiSkyHex);
       this.hemiLight.groundColor.setHex(palette.hemiGroundHex);
     }
+    this.markDirty();
   }
 
   private syncFromStore(force: boolean): void {
@@ -565,6 +708,7 @@ export class Explore3DScreen {
     const dateBarVisChanged = dateBarVisible !== this.lastDateBarVisible;
     this.lastDateBarVisible = dateBarVisible;
 
+    this.applyQualityProfile(false);
     this.applyScenePalette();
     this.renderHud();
     this.renderLiveDateBar();
@@ -715,6 +859,12 @@ export class Explore3DScreen {
       const cur = store.state;
       const light = cur.theme === 'topo_light';
       const floorM = Math.max(0, pack.manifest.bounds_m.terrain_min_y_m - 120);
+      const activeProfile = this.perfGovernor.setConfig(
+        cur.qualityTier,
+        this.hardwareTier,
+        1,
+        typeof window !== 'undefined' && window.innerWidth <= 768,
+      );
       this.diorama = buildDiorama(pack, light ? '#0284c7' : '#38bdf8', {
         exag: cur.exag,
         floorYWorld: floorM * WORLD_SCALE * cur.exag,
@@ -724,7 +874,9 @@ export class Explore3DScreen {
         lightTheme: light,
         snowlineEnabled: false,
         snowlineM: cur.snowlineM,
+        qualityProfile: activeProfile,
       });
+      this.perfGovernor.setReliefBakeMs(this.diorama.reliefBakeMs);
       this.scene.add(this.diorama.root);
 
       const summitAnchorWrap = document.createElement('div');
@@ -736,6 +888,8 @@ export class Explore3DScreen {
       this.summitLabelObj = new CSS2DObject(summitAnchorWrap);
       this.diorama.summitAnchorObj.add(this.summitLabelObj);
 
+      this.applyQualityProfile(true);
+      this.applyScenePalette();
       this.applyVisuals();
 
       // Restore shared 3D camera pose (`REQ-SHR-02`) if present, otherwise auto-frame mountain
@@ -843,6 +997,7 @@ export class Explore3DScreen {
         return;
       }
       this.diorama.setBuildings(res.buildings);
+      this.markDirty();
       this.buildingsCount = this.diorama.getBuildingCount();
       this.buildingsLoadedForSlug = slug;
       this.buildingsFailedSlug = null;
@@ -1245,6 +1400,7 @@ export class Explore3DScreen {
     this.activePin = pin;
     this.recomputeActivePinProximity();
     this.diorama.setPin(pin, this.pinProximity?.nearestRun ?? null);
+    this.markDirty();
 
     // Smooth 650 ms ease-out camera fly-to toward the placed pin (`REQ-GEO-02`)
     const pinWorld = this.diorama.getPinWorldPosition(new THREE.Vector3());
@@ -1302,6 +1458,7 @@ export class Explore3DScreen {
     this.activePin = pin;
     this.recomputeActivePinProximity();
     this.diorama.setPin(pin, this.pinProximity?.nearestRun ?? null);
+    this.markDirty();
 
     if (flyCameraToPin && this.camera && this.controls) {
       const pinWorld = this.diorama.getPinWorldPosition(new THREE.Vector3());
@@ -1447,6 +1604,7 @@ export class Explore3DScreen {
     this.activePin = null;
     this.pinProximity = null;
     this.diorama?.setPin(null, null);
+    this.markDirty();
     document.title = buildShareSummary(store.state, null).title;
     this.renderPinViews();
   }
@@ -1602,6 +1760,7 @@ export class Explore3DScreen {
       );
     }
     if (this.selectedRun) this.highlightRun3D(this.selectedRun);
+    this.markDirty();
   }
 
   private renderVisualKey(): void {
@@ -1713,6 +1872,7 @@ export class Explore3DScreen {
     if (this.diorama) {
       (this.diorama.runsLines.material as THREE.LineBasicMaterial).opacity = 0.42;
     }
+    this.markDirty();
   }
 
   private clearSelectedRunVisual(): void {
@@ -1726,6 +1886,7 @@ export class Explore3DScreen {
     if (this.diorama) {
       (this.diorama.runsLines.material as THREE.LineBasicMaterial).opacity = 0.95;
     }
+    this.markDirty();
   }
 
   private renderProfileDrawer(): void {
@@ -1869,6 +2030,7 @@ export class Explore3DScreen {
           (iy + 6.0) * WORLD_SCALE * store.state.exag,
           iz * WORLD_SCALE,
         );
+        this.markDirty();
       }
       const localSlope = Math.atan2(Math.abs(a.elev - b.elev), segLen) * (180 / Math.PI);
       const cur = store.state;
@@ -1878,7 +2040,10 @@ export class Explore3DScreen {
     svg.addEventListener('mouseleave', () => {
       vline.setAttribute('opacity', '0');
       dot.setAttribute('opacity', '0');
-      if (this.cursorBeacon) this.cursorBeacon.visible = false;
+      if (this.cursorBeacon) {
+        this.cursorBeacon.visible = false;
+        this.markDirty();
+      }
     });
   }
 
@@ -1906,6 +2071,12 @@ export class Explore3DScreen {
           <option value="slope"></option>
           <option value="linear_audit"></option>
           <option value="snowmaking"></option>
+        </select>
+        <select class="hud-select hud-quality-select" id="hud-quality">
+          <option value="auto"></option>
+          <option value="eco"></option>
+          <option value="balanced"></option>
+          <option value="high"></option>
         </select>
         <button type="button" class="pill-toggle pill-overlay" id="hud-overlay-aspect"></button>
         <button type="button" class="pill-toggle pill-overlay" id="hud-overlay-hypso"></button>
@@ -1937,6 +2108,13 @@ export class Explore3DScreen {
 
     hud.querySelector<HTMLSelectElement>('#exp-colorby')?.addEventListener('change', (e) => {
       store.update({ colorBy: (e.target as HTMLSelectElement).value as PisteColorMode });
+    });
+
+    hud.querySelector<HTMLSelectElement>('#hud-quality')?.addEventListener('change', (e) => {
+      store.update(
+        { qualityTier: (e.target as HTMLSelectElement).value as QualityTierPref },
+        { syncUrl: false },
+      );
     });
 
     hud.querySelector('#hud-overlay-aspect')?.addEventListener('click', () => {
@@ -2034,6 +2212,15 @@ export class Explore3DScreen {
     colorSel.options[2].textContent = t(s.lang, 'color_linear_audit');
     colorSel.options[3].textContent = t(s.lang, 'color_snowmaking');
     colorSel.value = s.colorBy;
+
+    const qualitySel = hud.querySelector<HTMLSelectElement>('#hud-quality')!;
+    qualitySel.setAttribute('aria-label', t(s.lang, 'quality_aria'));
+    qualitySel.title = t(s.lang, 'quality_aria');
+    qualitySel.options[0].textContent = t(s.lang, 'quality_auto');
+    qualitySel.options[1].textContent = t(s.lang, 'quality_eco');
+    qualitySel.options[2].textContent = t(s.lang, 'quality_balanced');
+    qualitySel.options[3].textContent = t(s.lang, 'quality_high');
+    qualitySel.value = s.qualityTier;
 
     const aspectBtn = hud.querySelector<HTMLButtonElement>('#hud-overlay-aspect')!;
     const aspectOn = s.terrainMode === 'aspect';
@@ -2978,15 +3165,18 @@ export class Explore3DScreen {
             Number(row.dataset.bmin),
             Number(row.dataset.bmax),
           );
+          this.markDirty();
         });
         row.addEventListener('mouseleave', () => {
           this.diorama?.setHypsometryHighlight(null, null);
+          this.markDirty();
         });
       });
     }
   }
 
   dispose(): void {
+    this.unregisterPerfTelemetryHook();
     if (store.getShareProvider() === this.shareProvider) {
       store.registerShareProvider(null);
     }

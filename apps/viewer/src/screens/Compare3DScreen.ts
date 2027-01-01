@@ -30,6 +30,7 @@ import {
   PRESET_DUELS,
   store,
   type PisteColorMode,
+  type QualityTierPref,
 } from '../state';
 import {
   buildDiorama,
@@ -37,6 +38,12 @@ import {
   WORLD_SCALE,
   type BuiltDiorama,
 } from '../three/dioramaBuilder';
+import {
+  detectDefaultHardwareTier,
+  FramePerfGovernor,
+  type EffectiveQualityTier,
+  type QualityProfile,
+} from '../three/perfGovernor';
 import { compose3DSnapshot, type SnapshotDomainBadge } from '../three/snapshotComposer';
 import type {
   AtmosphereMood,
@@ -179,6 +186,21 @@ export class Compare3DScreen {
   private loadingSlugs = new Set<string>();
   private shareProvider: ShareableScreen;
 
+  // Phase 1 Performance Governor, Adaptive Quality & Render-on-Demand (`REQ-PERF-01..03`)
+  private perfGovernor = new FramePerfGovernor();
+  private hardwareTier: EffectiveQualityTier = 'balanced';
+  private lastAppliedDpr = 0;
+  private lastAppliedQualityKey = '';
+  private renderDirty = true;
+  private wasIdlePrevFrame = true;
+  private lastActiveRenderTs = 0;
+  private lastPerfChipUpdateMs = 0;
+  private perfChipEnabled = false;
+  private prevCamPos = new THREE.Vector3(Number.NaN, Number.NaN, Number.NaN);
+  private prevControlsTarget = new THREE.Vector3(Number.NaN, Number.NaN, Number.NaN);
+  private prevHoverContourActive = false;
+  private readonly perfOwnerToken = Symbol('compare3d-perf');
+
   constructor(root: HTMLElement) {
     this.root = root;
     this.shareProvider = {
@@ -211,6 +233,7 @@ export class Compare3DScreen {
         <div class="c3d-stage-wrap">
           <div class="c3d-canvas-host" id="c3d-canvas-host">
             <div class="scale-banner" id="c3d-scale-banner"></div>
+            <div class="perf-chip hidden" id="c3d-perf-chip" aria-hidden="true"></div>
             <div class="c3d-legend" id="c3d-legend"></div>
             <div class="hover-altimeter hidden" id="c3d-hover-alt" aria-hidden="true"></div>
             <div class="c3d-overlay-empty" id="c3d-empty"></div>
@@ -241,7 +264,11 @@ export class Compare3DScreen {
       return;
     }
 
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    this.perfChipEnabled =
+      new URLSearchParams(window.location.search).get('perf') === '1';
+    this.hardwareTier = detectDefaultHardwareTier(this.renderer.getContext());
+    this.registerPerfTelemetryHook();
+    this.applyQualityProfile(false);
     this.renderer.setSize(w, h);
     host.appendChild(this.renderer.domElement);
 
@@ -261,6 +288,10 @@ export class Compare3DScreen {
     this.controls.maxDistance = 3600;
     this.controls.addEventListener('start', () => {
       this.cameraAnim = null;
+      this.markDirty();
+    });
+    this.controls.addEventListener('change', () => {
+      this.markDirty();
     });
 
     // Studio & atmospheric lighting
@@ -308,17 +339,28 @@ export class Compare3DScreen {
       this.lastFrameMs = now;
       this.elapsedSec += dt;
 
-      // Smooth vertical alignment shift + per-diorama weather/beacon animation
+      // Smooth vertical alignment shift + per-diorama active weather/beacon animation
+      let alignMoving = false;
+      let effectsActive = false;
       for (const sl of this.slots) {
         const diff = sl.targetY - sl.currentY;
         if (Math.abs(diff) > 0.01) {
           sl.currentY += diff * 0.16;
           sl.built.root.position.y = sl.currentY;
+          alignMoving = true;
+        } else if (sl.currentY !== sl.targetY) {
+          sl.currentY = sl.targetY;
+          sl.built.root.position.y = sl.currentY;
+          alignMoving = true;
         }
-        sl.built.tickEffects(dt, this.elapsedSec);
+        if (sl.built.hasActiveEffects()) {
+          sl.built.tickEffects(dt, this.elapsedSec);
+          effectsActive = true;
+        }
       }
 
       // Smooth camera focus transition
+      let camAnimActive = false;
       if (this.cameraAnim && this.camera && this.controls) {
         const p = Math.min(1, (now - this.cameraAnim.t0) / this.cameraAnim.dur);
         const ease = 1 - Math.pow(1 - p, 3);
@@ -328,6 +370,7 @@ export class Compare3DScreen {
           this.cameraAnim.endTarget,
           ease,
         );
+        camAnimActive = true;
         if (p >= 1) this.cameraAnim = null;
       }
 
@@ -336,13 +379,120 @@ export class Compare3DScreen {
         this.hoverPending = false;
         this.processHoverRaycast();
       }
+
+      const camMoved = Boolean(
+        this.camera &&
+          this.controls &&
+          (this.camera.position.distanceToSquared(this.prevCamPos) > 1e-10 ||
+            this.controls.target.distanceToSquared(this.prevControlsTarget) > 1e-10),
+      );
+
+      const needsRender =
+        this.renderDirty || camMoved || camAnimActive || alignMoving || effectsActive;
+
+      if (!needsRender) {
+        this.wasIdlePrevFrame = true;
+        this.perfGovernor.recordIdleSkip();
+        if (this.perfChipEnabled && now - this.lastPerfChipUpdateMs >= 450) {
+          this.lastPerfChipUpdateMs = now;
+          this.renderPerfChip();
+        }
+        return;
+      }
+
       if (this.renderer && this.camera) {
+        this.renderDirty = false;
+        if (this.controls) {
+          this.prevCamPos.copy(this.camera.position);
+          this.prevControlsTarget.copy(this.controls.target);
+        }
+        const tRender0 = performance.now();
         this.renderer.render(this.scene, this.camera);
         this.labelRenderer?.render(this.scene, this.camera);
         this.resolveLabelCollisions();
+        const renderCpuMs = performance.now() - tRender0;
+        const frameMs = this.wasIdlePrevFrame
+          ? renderCpuMs
+          : Math.min(250, Math.max(renderCpuMs, now - this.lastActiveRenderTs));
+        this.wasIdlePrevFrame = false;
+        this.lastActiveRenderTs = now;
+
+        const downgraded = this.perfGovernor.recordFrame(frameMs, this.renderer.info);
+        if (downgraded) {
+          this.applyEffectiveQualityProfile(this.perfGovernor.getProfile(), true);
+        }
+        if (this.perfChipEnabled && now - this.lastPerfChipUpdateMs >= 250) {
+          this.lastPerfChipUpdateMs = now;
+          this.renderPerfChip();
+        }
       }
     };
     tick();
+  }
+
+  private markDirty(): void {
+    this.renderDirty = true;
+  }
+
+  private registerPerfTelemetryHook(): void {
+    const win = window as unknown as Record<string, unknown>;
+    win.__snowlinePerfOwner = this.perfOwnerToken;
+    Object.defineProperty(win, '__snowlinePerf', {
+      configurable: true,
+      get: () => this.perfGovernor.getSnapshot(),
+    });
+  }
+
+  private unregisterPerfTelemetryHook(): void {
+    const win = window as unknown as Record<string, unknown>;
+    if (win.__snowlinePerfOwner === this.perfOwnerToken) {
+      delete win.__snowlinePerf;
+      delete win.__snowlinePerfOwner;
+    }
+  }
+
+  private applyEffectiveQualityProfile(profile: QualityProfile, forceDioramas: boolean): void {
+    const targetDpr = Math.min(window.devicePixelRatio || 1, profile.maxDpr);
+    if (this.renderer && Math.abs(targetDpr - this.lastAppliedDpr) > 0.01) {
+      this.lastAppliedDpr = targetDpr;
+      this.renderer.setPixelRatio(targetDpr);
+      this.markDirty();
+    }
+    const qKey = `${profile.tier}|${profile.bsplineMode}|${profile.shadowSteps}|${profile.maxSnowParticles}|${profile.maxRainParticles}`;
+    if (forceDioramas || qKey !== this.lastAppliedQualityKey) {
+      this.lastAppliedQualityKey = qKey;
+      for (const sl of this.slots) {
+        sl.built.setQualityProfile(profile);
+      }
+      this.markDirty();
+    }
+  }
+
+  private applyQualityProfile(forceDioramas = false): void {
+    const s = store.state;
+    const isMobile = typeof window !== 'undefined' && window.innerWidth <= 768;
+    const profile = this.perfGovernor.setConfig(
+      s.qualityTier,
+      this.hardwareTier,
+      Math.max(1, this.slots.length),
+      isMobile,
+    );
+    this.applyEffectiveQualityProfile(profile, forceDioramas);
+  }
+
+  private renderPerfChip(): void {
+    const el = this.root.querySelector<HTMLElement>('#c3d-perf-chip');
+    if (!el) return;
+    if (!this.perfChipEnabled) {
+      el.classList.add('hidden');
+      return;
+    }
+    const snap = this.perfGovernor.getSnapshot();
+    const tierTag = snap.tier === 'high' ? 'HI' : snap.tier === 'eco' ? 'ECO' : 'BAL';
+    el.textContent = `${tierTag} · ${Math.round(snap.fps)} fps · ${snap.avgFrameMs.toFixed(1)} ms (p95 ${snap.p95FrameMs.toFixed(1)}) · ${snap.drawCalls} dc · idle ${snap.idleSkippedFrames}`;
+    el.classList.remove('hidden');
+    el.classList.toggle('is-hot', snap.p95FrameMs > 24);
+    el.classList.toggle('is-warn', snap.p95FrameMs > 16.67 && snap.p95FrameMs <= 24);
   }
 
   private isHoverContourActive(): boolean {
@@ -356,12 +506,18 @@ export class Compare3DScreen {
     if (el) el.classList.toggle('has-contour', showContour);
 
     if (!showContour || this.lastHoverElevM === null) {
+      if (this.prevHoverContourActive) {
+        this.prevHoverContourActive = false;
+        this.markDirty();
+      }
       for (const sl of this.slots) {
         sl.built.setHoverElevation(null);
       }
       return;
     }
 
+    this.prevHoverContourActive = true;
+    this.markDirty();
     if (store.state.align === 'absolute') {
       for (const sl of this.slots) {
         sl.built.setHoverElevation(this.lastHoverElevM);
@@ -532,6 +688,7 @@ export class Compare3DScreen {
       this.hemiLight.color.setHex(palette.hemiSkyHex);
       this.hemiLight.groundColor.setHex(palette.hemiGroundHex);
     }
+    this.markDirty();
   }
 
   private resolveLabelCollisions(): void {
@@ -777,6 +934,8 @@ export class Compare3DScreen {
       tk.lastVisible = null;
       tk.lastShiftX = Number.NaN;
     }
+    this.applyQualityProfile(false);
+    this.markDirty();
   }
 
   private handleKey(e: KeyboardEvent): void {
@@ -886,6 +1045,7 @@ export class Compare3DScreen {
     const dateBarVisChanged = dateBarVisible !== this.lastDateBarVisible;
     this.lastDateBarVisible = dateBarVisible;
 
+    this.applyQualityProfile(false);
     this.applyScenePalette();
     this.renderHud();
     this.renderLiveDateBar();
@@ -1018,6 +1178,7 @@ export class Compare3DScreen {
           const liveSlot = this.slots.find((x) => x.slug === sl.slug);
           if (liveSlot) {
             liveSlot.built.setBuildings(res.buildings);
+            this.markDirty();
           }
           this.buildingsLoadingSlugs.delete(sl.slug);
           this.buildingsFailedSlugs.delete(sl.slug);
@@ -1454,6 +1615,14 @@ export class Compare3DScreen {
       zCursor += rowDepths[r] + gapZ;
     }
 
+    const activeProfile = this.perfGovernor.setConfig(
+      latest.qualityTier,
+      this.hardwareTier,
+      Math.max(1, ok.length),
+      typeof window !== 'undefined' && window.innerWidth <= 768,
+    );
+    let totalReliefBakeMs = 0;
+
     for (let r = 0; r < rowCount; r++) {
       const start = r * cols;
       const end = Math.min(ok.length, start + cols);
@@ -1475,7 +1644,9 @@ export class Compare3DScreen {
           lightTheme: light,
           snowlineEnabled: false,
           snowlineM: latest.snowlineM,
+          qualityProfile: activeProfile,
         });
+        totalReliefBakeMs += built.reliefBakeMs;
 
         built.root.position.set(centerX, 0, centerZ);
         this.scene.add(built.root);
@@ -1540,6 +1711,8 @@ export class Compare3DScreen {
       this.renderSummitTagHtml(sl);
     }
 
+    this.perfGovernor.setReliefBakeMs(totalReliefBakeMs);
+    this.applyQualityProfile(true);
     this.applyScenePalette();
     this.applyVisualUpdates();
 
@@ -1729,6 +1902,7 @@ export class Compare3DScreen {
     }
 
     this.renderScaleBanner();
+    this.markDirty();
   }
 
   private getTableBoundsWorld(): {
@@ -1940,6 +2114,7 @@ export class Compare3DScreen {
       this.camera.position.copy(endPos);
       this.controls.target.copy(endTarget);
       this.controls.update();
+      this.markDirty();
     } else {
       this.animateCamera(endPos, endTarget);
     }
@@ -1966,6 +2141,7 @@ export class Compare3DScreen {
       t0: performance.now(),
       dur: 550,
     };
+    this.markDirty();
   }
 
   private mountHud(): void {
@@ -1997,6 +2173,12 @@ export class Compare3DScreen {
           <option value="slope"></option>
           <option value="linear_audit"></option>
           <option value="snowmaking"></option>
+        </select>
+        <select class="hud-select hud-quality-select" id="hud-quality">
+          <option value="auto"></option>
+          <option value="eco"></option>
+          <option value="balanced"></option>
+          <option value="high"></option>
         </select>
         <button type="button" class="pill-toggle pill-overlay" id="hud-overlay-aspect"></button>
         <button type="button" class="pill-toggle pill-overlay" id="hud-overlay-hypso"></button>
@@ -2035,6 +2217,13 @@ export class Compare3DScreen {
 
     hud.querySelector<HTMLSelectElement>('#hud-colorby')?.addEventListener('change', (e) => {
       store.update({ colorBy: (e.target as HTMLSelectElement).value as PisteColorMode });
+    });
+
+    hud.querySelector<HTMLSelectElement>('#hud-quality')?.addEventListener('change', (e) => {
+      store.update(
+        { qualityTier: (e.target as HTMLSelectElement).value as QualityTierPref },
+        { syncUrl: false },
+      );
     });
 
     hud.querySelector('#hud-overlay-aspect')?.addEventListener('click', () => {
@@ -2134,6 +2323,15 @@ export class Compare3DScreen {
     colorSel.options[2].textContent = t(s.lang, 'color_linear_audit');
     colorSel.options[3].textContent = t(s.lang, 'color_snowmaking');
     colorSel.value = s.colorBy;
+
+    const qualitySel = hud.querySelector<HTMLSelectElement>('#hud-quality')!;
+    qualitySel.setAttribute('aria-label', t(s.lang, 'quality_aria'));
+    qualitySel.title = t(s.lang, 'quality_aria');
+    qualitySel.options[0].textContent = t(s.lang, 'quality_auto');
+    qualitySel.options[1].textContent = t(s.lang, 'quality_eco');
+    qualitySel.options[2].textContent = t(s.lang, 'quality_balanced');
+    qualitySel.options[3].textContent = t(s.lang, 'quality_high');
+    qualitySel.value = s.qualityTier;
 
     const aspectBtn = hud.querySelector<HTMLButtonElement>('#hud-overlay-aspect')!;
     const aspectOn = s.terrainMode === 'aspect';
@@ -3072,9 +3270,11 @@ export class Compare3DScreen {
       sl.built.dispose();
     }
     this.slots = [];
+    this.markDirty();
   }
 
   dispose(): void {
+    this.unregisterPerfTelemetryHook();
     if (store.getShareProvider() === this.shareProvider) {
       store.registerShareProvider(null);
     }

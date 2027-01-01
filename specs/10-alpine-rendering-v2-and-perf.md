@@ -1,6 +1,6 @@
 # 10 — Rendu Alpin v2 Haute Fidélité, Bâtiments Chalets, Vue 1ère Personne & Architecture Performance (SDD v1.7–v2.0)
 
-**Statut** : Proposition d'architecture & feuille de route SDD (validable par phase)  
+**Statut** : Validé v1.7–v2.0 (exécution itérative en 4 phases)  
 **Dépendances** : [00-constitution.md](00-constitution.md), [04-threejs-viewer-and-3d-pack.md](04-threejs-viewer-and-3d-pack.md), [07-buildings-geocoding-moods-and-live-weather.md](07-buildings-geocoding-moods-and-live-weather.md), [09-visual-rendering-and-climate-rationalization.md](09-visual-rendering-and-climate-rationalization.md)  
 **Référence d'ingénierie externe auditée** : [`exolunehq/exolune`](https://github.com/exolunehq/exolune) (moteur planétaire temps réel temps-vol / sol-orbite de l'auteur — études `docs/spec-normales-spline.md`, `docs/spec-texturage-universel.md`, `docs/spec-parois-minerales.md`, `docs/spec-roche-organique.md`, `docs/recherche-ombres-relief.md`, `docs/recherche-profondeur-atmospherique.md`, `docs/recherche-tons-exposition.md`, `docs/direction-artistique-vegetation.md`, `docs/optimisation.md`, `docs/optimisation-vegetation.md`, `MyPlanetEngine/ColdHabitat.hlsli`, `MyPlanetEngine/DisplayResponse.hlsli`, `MyPlanetEngine/Atmosphere.hlsli`).
 

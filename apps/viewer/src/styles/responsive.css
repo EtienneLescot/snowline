@@ -59,6 +59,12 @@
     font-size: 11px;
   }
 
+  .hud-quality-select {
+    max-width: 142px;
+    padding: 4px 6px;
+    font-size: 11px;
+  }
+
   .compare-dock {
     padding: 7px 12px;
     gap: 8px;
@@ -539,6 +545,7 @@
   .hud-top .pill-toggle,
   .hud-top .pill-overlay,
   .hud-top .hud-select,
+  .hud-top .hud-quality-select,
   .hud-top .hud-slider,
   .hud-top .seg-mini,
   .hud-top .btn-ghost {
@@ -1490,6 +1497,22 @@
     padding: 4px 8px;
     font-size: 11px;
     min-height: 32px;
+  }
+
+  .hud-top .hud-quality-select {
+    max-width: 136px;
+    padding: 4px 6px;
+    font-size: 11px;
+    min-height: 32px;
+  }
+
+  .perf-chip {
+    top: 42px;
+    right: 8px;
+    max-width: calc(100% - 16px);
+    padding: 3px 6px;
+    font-size: 9.5px;
+    white-space: normal;
   }
 
   .mdc-wx-meta-right {

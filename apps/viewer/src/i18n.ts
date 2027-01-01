@@ -256,6 +256,12 @@ const FR = {
     'Surcouche tranches d’altitude — cumulable avec Live, Date et Moy. Hiver',
   legend_aspect: 'Expo : Nord (cyan) / Sud (ambre)',
   legend_hypso: 'Hypsométrie (altitude)',
+  // v1.7 Alpine Rendering v2 Quality Selector (`REQ-PERF-01`)
+  quality_aria: 'Qualité graphique 3D',
+  quality_auto: 'Qualité : Auto',
+  quality_eco: 'Qualité : Éco',
+  quality_balanced: 'Qualité : Équilibrée',
+  quality_high: 'Qualité : Haute',
 } as const;
 
 export type I18nKey = keyof typeof FR;
@@ -514,6 +520,12 @@ const EN: Record<I18nKey, string> = {
     'Elevation bands overlay — combinable with Live, Date & Winter Avg',
   legend_aspect: 'Aspect: North (cyan) / South (amber)',
   legend_hypso: 'Hypsometry (elevation)',
+  // v1.7 Alpine Rendering v2 Quality Selector (`REQ-PERF-01`)
+  quality_aria: '3D graphics quality',
+  quality_auto: 'Quality: Auto',
+  quality_eco: 'Quality: Eco',
+  quality_balanced: 'Quality: Balanced',
+  quality_high: 'Quality: High',
 };
 
 export function t(lang: Lang, key: I18nKey): string {

@@ -9,6 +9,7 @@ import type {
 } from '../types';
 import { buildMergedBuildingsGeometry, createBuildingsLayer } from './buildingsMesh';
 import { buildDiorama, computeSkiableSummitPoint, WORLD_SCALE } from './dioramaBuilder';
+import { resolveQualityProfile } from './perfGovernor';
 import { createPinBeaconSystem } from './pinBeacon';
 import {
   atmosphereMoodToInt,
@@ -732,5 +733,92 @@ describe('pinBeacon (REQ-GEO-02) & BuiltDiorama integration (REQ-LIVE-06)', () =
     expect(beacon.group.visible).toBe(false);
     expect(beacon.getPinWorldPosition(new THREE.Vector3())).toBeNull();
     beacon.dispose();
+  });
+
+  it('binds NearestFilter 16-bit heightmap, LinearFilter ReliefMap, Exolune B-Spline/shadow shader & quality profiles (REQ-REND-01..03, REQ-PERF-01..02)', () => {
+    const pack = makeSyntheticPack();
+    const balancedProfile = resolveQualityProfile('balanced', 'balanced', 1, false);
+    const ecoProfile = resolveQualityProfile('eco', 'balanced', 1, false);
+    const highProfile = resolveQualityProfile('high', 'high', 1, false);
+
+    const diorama = buildDiorama(pack, '#38bdf8', {
+      exag: 1.0,
+      floorYWorld: 14.0,
+      colorBy: 'difficulty',
+      terrainMode: 'alpine_topo',
+      mood: 'bluebird_snow',
+      lightTheme: false,
+      snowlineEnabled: true,
+      snowlineM: 1850,
+      qualityProfile: balancedProfile,
+    });
+
+    // 1. Critical WebGL DataTexture invariants (`NearestFilter` for 16-bit RG8 heightmap, `LinearFilter` for ReliefMap, `flipY = false`)
+    expect(diorama.heightmapTex).toBeInstanceOf(THREE.DataTexture);
+    expect(diorama.heightmapTex.minFilter).toBe(THREE.NearestFilter);
+    expect(diorama.heightmapTex.magFilter).toBe(THREE.NearestFilter);
+    expect(diorama.heightmapTex.wrapS).toBe(THREE.ClampToEdgeWrapping);
+    expect(diorama.heightmapTex.wrapT).toBe(THREE.ClampToEdgeWrapping);
+    expect(diorama.heightmapTex.flipY).toBe(false);
+
+    expect(diorama.reliefMapTex).toBeInstanceOf(THREE.DataTexture);
+    expect(diorama.reliefMapTex.minFilter).toBe(THREE.LinearFilter);
+    expect(diorama.reliefMapTex.magFilter).toBe(THREE.LinearFilter);
+    expect(diorama.reliefMapTex.wrapS).toBe(THREE.ClampToEdgeWrapping);
+    expect(diorama.reliefMapTex.wrapT).toBe(THREE.ClampToEdgeWrapping);
+    expect(diorama.reliefMapTex.flipY).toBe(false);
+
+    expect(diorama.reliefBakeMs).toBeGreaterThanOrEqual(0);
+    expect(diorama.terrainMat.uniforms.uHasHeightTex.value).toBe(1);
+    expect(diorama.terrainMat.uniforms.uHeightmapTex.value).toBe(diorama.heightmapTex);
+    expect(diorama.terrainMat.uniforms.uReliefMapTex.value).toBe(diorama.reliefMapTex);
+    expect((diorama.terrainMat.uniforms.uGridSize.value as THREE.Vector2).x).toBe(9);
+    expect((diorama.terrainMat.uniforms.uGridSize.value as THREE.Vector2).y).toBe(9);
+    expect(diorama.terrainMat.uniforms.uHeightTexMinM.value).toBeCloseTo(1480, 1);
+    expect(diorama.terrainMat.uniforms.uHeightTexMaxM.value).toBeCloseTo(2320, 1);
+
+    // 2. Exolune GLSL shader features present alongside sRGB fog & Pass 2 overlays
+    const frag = diorama.terrainMat.fragmentShader;
+    expect(frag).toContain('evalBsplineSurface');
+    expect(frag).toContain('computeHorizonShadow');
+    expect(frag).toContain('filmCurve');
+    expect(frag).toContain('linearToSrgb');
+    expect(frag).toContain('uReliefMapTex');
+    expect(frag).toContain('uHeightmapTex');
+
+    // 3. Quality profile hot-swapping updates shader uniforms & particle budgets dynamically
+    expect(diorama.terrainMat.uniforms.uQualityLevel.value).toBe(1);
+    expect(diorama.terrainMat.uniforms.uBsplineMode.value).toBe(1);
+    expect(diorama.terrainMat.uniforms.uShadowSteps.value).toBe(6);
+
+    diorama.setWeather(makeWeather({ condition: 'heavy_snow', precipIntensity: 1.0 }));
+    expect(diorama.hasActiveEffects()).toBe(true);
+
+    diorama.setQualityProfile(ecoProfile);
+    expect(diorama.terrainMat.uniforms.uQualityLevel.value).toBe(0);
+    expect(diorama.terrainMat.uniforms.uBsplineMode.value).toBe(0);
+    expect(diorama.terrainMat.uniforms.uShadowSteps.value).toBe(0);
+
+    diorama.setQualityProfile(highProfile);
+    expect(diorama.terrainMat.uniforms.uQualityLevel.value).toBe(2);
+    expect(diorama.terrainMat.uniforms.uBsplineMode.value).toBe(2);
+    expect(diorama.terrainMat.uniforms.uShadowSteps.value).toBe(10);
+
+    // 4. Render-on-Demand `hasActiveEffects()` settles to `false` when clear weather & no pin
+    diorama.setWeather(null);
+    expect(diorama.hasActiveEffects()).toBe(false);
+    diorama.setPin({
+      name: 'Hotel Summit',
+      xM: 0,
+      zM: 0,
+      groundElevM: 1900,
+      lat: 45.33,
+      lon: 6.58,
+    });
+    expect(diorama.hasActiveEffects()).toBe(true);
+    diorama.setPin(null);
+    expect(diorama.hasActiveEffects()).toBe(false);
+
+    diorama.dispose();
   });
 });
