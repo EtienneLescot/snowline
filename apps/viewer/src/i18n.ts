@@ -262,6 +262,20 @@ const FR = {
   quality_eco: 'Qualité : Éco',
   quality_balanced: 'Qualité : Équilibrée',
   quality_high: 'Qualité : Haute',
+  // v2.0 First-Person Mountain View (`REQ-FPV-01..03`)
+  fpv_enter_btn: '1ère personne',
+  fpv_enter_tip: 'Vue 1ère personne 1:1 en météo live (touche V)',
+  fpv_exit_btn: 'Quitter 1ère pers.',
+  fpv_vp_summit: 'Sommet',
+  fpv_vp_snowfront: 'Front de neige',
+  fpv_vp_lift: 'Gare remontée',
+  fpv_vp_pin: 'Lieu épinglé',
+  fpv_vp_teleport: 'Téléporter (clic)',
+  fpv_vp_teleport_active: 'Cliquez sur le relief…',
+  fpv_eye_height: 'Œil',
+  fpv_controls_hint:
+    'Glisser : regarder 360° · ZQSD / Flèches : glisser · Clic : téléporter · Échap : quitter',
+  fpv_slope_label: 'Pente',
 } as const;
 
 export type I18nKey = keyof typeof FR;
@@ -526,6 +540,20 @@ const EN: Record<I18nKey, string> = {
   quality_eco: 'Quality: Eco',
   quality_balanced: 'Quality: Balanced',
   quality_high: 'Quality: High',
+  // v2.0 First-Person Mountain View (`REQ-FPV-01..03`)
+  fpv_enter_btn: 'First-Person',
+  fpv_enter_tip: 'Live 1:1 First-Person mountain view (key V)',
+  fpv_exit_btn: 'Exit First-Person',
+  fpv_vp_summit: 'Summit',
+  fpv_vp_snowfront: 'Snowfront',
+  fpv_vp_lift: 'Lift terminal',
+  fpv_vp_pin: 'Pinned place',
+  fpv_vp_teleport: 'Teleport (click)',
+  fpv_vp_teleport_active: 'Click terrain to move…',
+  fpv_eye_height: 'Eye',
+  fpv_controls_hint:
+    'Drag: look 360° · WASD / Arrows: glide · Click: teleport · Esc: exit',
+  fpv_slope_label: 'Slope',
 };
 
 export function t(lang: Lang, key: I18nKey): string {

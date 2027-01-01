@@ -13,7 +13,9 @@
 import { EnuProjector, hasValidGeoOrigin, type GeoBbox } from '../geo/enu';
 import type {
   BuildingFootprint3D,
+  BuildingRoofShape,
   BuildingRoofStyle,
+  BuildingWallMaterial,
   Domain3DVectors,
   Loaded3DPack,
 } from '../types';
@@ -421,13 +423,13 @@ export function computeVillageClusterBboxesGeo(
   });
 }
 
-/** Builds a compact Overpass union query over clustered village bboxes (`REQ-BLD-05`). */
+/** Builds a compact Overpass union query over clustered village bboxes (`REQ-BLD-05`, `REQ-BLD-06`). */
 export function buildOverpassBuildingsQuery(bboxes: GeoBbox[]): string {
   const clauses = bboxes
-    .map(
-      (b) =>
-        `way["building"](${b.south.toFixed(5)},${b.west.toFixed(5)},${b.north.toFixed(5)},${b.east.toFixed(5)});`,
-    )
+    .map((b) => {
+      const box = `${b.south.toFixed(5)},${b.west.toFixed(5)},${b.north.toFixed(5)},${b.east.toFixed(5)}`;
+      return `way["building"](${box});way["building:part"](${box});`;
+    })
     .join('');
   return `[out:json][timeout:20][maxsize:12582912];(${clauses});out tags geom;`;
 }
@@ -678,6 +680,177 @@ const PITCHED_ROOF_SHAPES = new Set([
   'saltbox',
 ]);
 
+const VALID_ROOF_SHAPES = new Set<BuildingRoofShape>([
+  'gabled',
+  'hipped',
+  'pyramidal',
+  'skillion',
+  'flat',
+]);
+
+const VALID_WALL_MATERIALS = new Set<BuildingWallMaterial>([
+  'timber',
+  'plaster',
+  'stone',
+  'modern',
+  'station',
+]);
+
+const NAMED_ROOF_HEX: Record<string, string> = {
+  slate: '#475569',
+  grey: '#64748b',
+  gray: '#64748b',
+  darkgrey: '#334155',
+  darkgray: '#334155',
+  charcoal: '#334155',
+  black: '#262d38',
+  anthracite: '#2f3844',
+  brown: '#5c4033',
+  darkbrown: '#463026',
+  saddlebrown: '#6b4226',
+  red: '#8b3a2b',
+  darkred: '#6f2c22',
+  terracotta: '#9c4a35',
+  maroon: '#6d2b2b',
+  orange: '#a85532',
+  copper: '#4a6b5d',
+  green: '#3f5f4e',
+  darkgreen: '#2d4739',
+  silver: '#94a3b8',
+  lightgrey: '#94a3b8',
+  lightgray: '#94a3b8',
+  white: '#e2e8f0',
+  blue: '#3b5978',
+};
+
+function parseOsmMetricMeters(raw: string | undefined): number | undefined {
+  if (!raw) return undefined;
+  const cleaned = raw.trim().toLowerCase().replace(',', '.');
+  const match = cleaned.match(
+    /^([+-]?\d+(?:\.\d+)?)\s*(m|meter|meters|metre|metres|ft|feet|foot|')?/,
+  );
+  if (!match) return undefined;
+  let val = parseFloat(match[1]);
+  if (!Number.isFinite(val)) return undefined;
+  const unit = match[2] ?? 'm';
+  if (unit === 'ft' || unit === 'feet' || unit === 'foot' || unit === "'") {
+    val *= 0.3048;
+  }
+  return val;
+}
+
+/** Parses explicit `building:levels` as a clamped `[1, 20]` integer (undefined when absent). */
+export function parseBuildingLevels(
+  tags: Record<string, string | undefined>,
+): number | undefined {
+  const raw = tags['building:levels'];
+  if (!raw) return undefined;
+  const val = parseFloat(raw.trim().replace(',', '.'));
+  if (!Number.isFinite(val) || val <= 0) return undefined;
+  return Math.max(1, Math.min(20, Math.round(val)));
+}
+
+/** Maps explicit OSM `roof:shape` to our compact v2 enum (`undefined` when unmapped/absent). */
+export function parseRoofShape(
+  tags: Record<string, string | undefined>,
+): BuildingRoofShape | undefined {
+  const raw = (tags['roof:shape'] ?? '').trim().toLowerCase();
+  if (!raw) return undefined;
+  if (raw === 'flat') return 'flat';
+  if (raw === 'gabled' || raw === 'gambrel' || raw === 'saltbox' || raw === 'pitched') {
+    return 'gabled';
+  }
+  if (raw === 'hipped' || raw === 'half-hipped' || raw === 'mansard') {
+    return 'hipped';
+  }
+  if (raw === 'pyramidal' || raw === 'cone' || raw === 'dome' || raw === 'onion') {
+    return 'pyramidal';
+  }
+  if (raw === 'skillion' || raw === 'lean_to') {
+    return 'skillion';
+  }
+  return undefined;
+}
+
+/** Parses explicit `roof:height` clamped to `[0.5, min(20, heightM * 0.75)]` rounded to 0.1 m. */
+export function parseRoofHeightM(
+  tags: Record<string, string | undefined>,
+  heightM: number,
+): number | undefined {
+  const val = parseOsmMetricMeters(tags['roof:height']);
+  if (val === undefined || val < 0.5) return undefined;
+  const maxRoof = Math.max(0.5, Math.min(20.0, heightM * 0.75));
+  const clamped = Math.max(0.5, Math.min(maxRoof, val));
+  return Math.round(clamped * 10) / 10;
+}
+
+/** Parses `min_height` (or `building:min_level * 3.2`) for stepped `building:part` volumes. */
+export function parseMinHeightM(
+  tags: Record<string, string | undefined>,
+  heightM: number,
+): number | undefined {
+  let val = parseOsmMetricMeters(tags.min_height);
+  if (val === undefined && tags['building:min_level']) {
+    const minLvl = parseFloat(tags['building:min_level'].trim().replace(',', '.'));
+    if (Number.isFinite(minLvl) && minLvl > 0) {
+      val = minLvl * 3.2;
+    }
+  }
+  if (val === undefined || val <= 0.1 || val >= heightM - 1.0) return undefined;
+  return Math.round(val * 10) / 10;
+}
+
+/** Infers explicit facade material class from OSM `building:material`/`building:colour`/station tags. */
+export function parseWallMaterial(
+  tags: Record<string, string | undefined>,
+): BuildingWallMaterial | undefined {
+  const aerialway = (tags.aerialway ?? '').trim().toLowerCase();
+  const bType = (tags.building ?? tags['building:part'] ?? '').trim().toLowerCase();
+  if (aerialway === 'station' || bType === 'station' || bType === 'train_station') {
+    return 'station';
+  }
+
+  const mat = (
+    tags['building:material'] ??
+    tags['building:facade:material'] ??
+    tags.material ??
+    ''
+  )
+    .trim()
+    .toLowerCase();
+  if (mat) {
+    if (/wood|timber|log|plank|larch|pine|cedar/.test(mat)) return 'timber';
+    if (/stone|granite|limestone|masonry|slate|brick|sandstone|rubble/.test(mat)) return 'stone';
+    if (/plaster|stucco|render|lime|adobe|clay/.test(mat)) return 'plaster';
+    if (/glass|metal|steel|concrete|mirror|alumin|panel|cladding/.test(mat)) return 'modern';
+  }
+
+  const col = (tags['building:colour'] ?? tags.colour ?? '').trim().toLowerCase();
+  if (col) {
+    if (/brown|sienna|peru|tan|ochre|wood|chestnut|mahogany/.test(col)) return 'timber';
+    if (/white|cream|ivory|beige|linen|yellow|peach|sand|bisque/.test(col)) return 'plaster';
+    if (/grey|gray|silver|slate|anthracite|charcoal/.test(col)) return 'stone';
+  }
+
+  return undefined;
+}
+
+/** Sanitizes OSM `roof:colour` into a strict lowercase `#rrggbb` hex string (or `undefined`). */
+export function sanitizeRoofColorHex(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  const cleaned = raw.trim().toLowerCase();
+  if (!cleaned) return undefined;
+  const fullHex = /^#?([0-9a-f]{6})$/.exec(cleaned);
+  if (fullHex) return `#${fullHex[1]}`;
+  const shortHex = /^#?([0-9a-f]{3})$/.exec(cleaned);
+  if (shortHex) {
+    const [r, g, b] = shortHex[1];
+    return `#${r}${r}${g}${g}${b}${b}`;
+  }
+  const compact = cleaned.replace(/[\s_-]+/g, '');
+  return NAMED_ROOF_HEX[compact];
+}
+
 /**
  * Classifies a building roof as `'pitched'` (alpine chalet gable/hipped) or `'flat'` (`REQ-BLD-02`).
  */
@@ -764,7 +937,7 @@ export function parseOverpassBuildings(
     if (seenIds.has(id)) continue;
 
     const tags = el.tags ?? {};
-    if (tags.building === 'no') continue;
+    if (tags.building === 'no' || tags['building:part'] === 'no') continue;
     if (tags.location === 'underground') continue;
     if (tags['building:levels'] === '0' && parseFloat(tags.layer ?? '0') < 0) continue;
 
@@ -813,28 +986,51 @@ export function parseOverpassBuildings(
       simplified.reverse();
     }
 
-    const heightM = inferBuildingHeightM(tags);
+    const heightM = Math.round(inferBuildingHeightM(tags) * 10) / 10;
     const roofStyle = classifyRoofStyle(tags, simplified, areaSqM, heightM);
-    const buildingType = (tags.tourism || tags.building || 'yes').trim().toLowerCase();
+    const buildingType = (
+      tags.tourism ||
+      tags.building ||
+      tags['building:part'] ||
+      'yes'
+    )
+      .trim()
+      .toLowerCase();
 
-    // Round to 0.01 m for compact caching & deterministic output
+    // Compact 0.1 m coordinate quantization (`REQ-BLD-06`, keeps R2 gzip < 150 KB/resort)
     const roundedPoly: [number, number][] = simplified.map(([x, z]) => [
-      Math.round(x * 100) / 100,
-      Math.round(z * 100) / 100,
+      Math.round(x * 10) / 10,
+      Math.round(z * 10) / 10,
     ]);
 
-    seenIds.add(id);
-    parsed.push({
+    const footprint: BuildingFootprint3D = {
       id,
       polygon: roundedPoly,
-      centroidXM: Math.round(cx * 100) / 100,
-      centroidZM: Math.round(cz * 100) / 100,
-      heightM: Math.round(heightM * 10) / 10,
+      centroidXM: Math.round(cx * 10) / 10,
+      centroidZM: Math.round(cz * 10) / 10,
+      heightM,
       roofStyle,
       buildingType,
       areaSqM: Math.round(areaSqM * 10) / 10,
-      hash: hashBuildingId(id),
-    });
+      hash: Math.round(hashBuildingId(id) * 10000) / 10000,
+    };
+
+    // Optional v2 architectural tags omitted when absent/default for lean JSON payloads
+    const levels = parseBuildingLevels(tags);
+    if (levels !== undefined) footprint.levels = levels;
+    const roofShape = parseRoofShape(tags);
+    if (roofShape !== undefined) footprint.roofShape = roofShape;
+    const roofHeightM = parseRoofHeightM(tags, heightM);
+    if (roofHeightM !== undefined) footprint.roofHeightM = roofHeightM;
+    const minHeightM = parseMinHeightM(tags, heightM);
+    if (minHeightM !== undefined) footprint.minHeightM = minHeightM;
+    const wallMat = parseWallMaterial(tags);
+    if (wallMat !== undefined) footprint.wallMat = wallMat;
+    const roofColor = sanitizeRoofColorHex(tags['roof:colour']);
+    if (roofColor !== undefined) footprint.roofColor = roofColor;
+
+    seenIds.add(id);
+    parsed.push(footprint);
   }
 
   const totalMatched = parsed.length;
@@ -903,7 +1099,7 @@ function normalizePackBuilding(raw: unknown): BuildingFootprint3D | null {
     typeof obj.hash === 'number' && Number.isFinite(obj.hash)
       ? obj.hash
       : hashBuildingId(obj.id);
-  return {
+  const out: BuildingFootprint3D = {
     id: obj.id,
     polygon,
     centroidXM: obj.centroidXM,
@@ -914,6 +1110,44 @@ function normalizePackBuilding(raw: unknown): BuildingFootprint3D | null {
     areaSqM,
     hash,
   };
+
+  // Preserve optional v2 architectural metadata while remaining 100% v1-compatible (`REQ-BLD-06`)
+  if (typeof obj.levels === 'number' && Number.isFinite(obj.levels) && obj.levels >= 1) {
+    out.levels = Math.max(1, Math.min(20, Math.round(obj.levels)));
+  }
+  if (
+    typeof obj.roofShape === 'string' &&
+    VALID_ROOF_SHAPES.has(obj.roofShape as BuildingRoofShape)
+  ) {
+    out.roofShape = obj.roofShape as BuildingRoofShape;
+  }
+  if (
+    typeof obj.roofHeightM === 'number' &&
+    Number.isFinite(obj.roofHeightM) &&
+    obj.roofHeightM >= 0.5
+  ) {
+    out.roofHeightM = Math.round(Math.min(20, obj.roofHeightM) * 10) / 10;
+  }
+  if (
+    typeof obj.minHeightM === 'number' &&
+    Number.isFinite(obj.minHeightM) &&
+    obj.minHeightM > 0 &&
+    obj.minHeightM < obj.heightM - 0.5
+  ) {
+    out.minHeightM = Math.round(obj.minHeightM * 10) / 10;
+  }
+  if (
+    typeof obj.wallMat === 'string' &&
+    VALID_WALL_MATERIALS.has(obj.wallMat as BuildingWallMaterial)
+  ) {
+    out.wallMat = obj.wallMat as BuildingWallMaterial;
+  }
+  if (typeof obj.roofColor === 'string') {
+    const cleanHex = sanitizeRoofColorHex(obj.roofColor);
+    if (cleanHex) out.roofColor = cleanHex;
+  }
+
+  return out;
 }
 
 async function tryFetchPrebakedPackBuildings(

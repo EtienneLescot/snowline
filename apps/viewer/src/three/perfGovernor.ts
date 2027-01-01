@@ -55,10 +55,13 @@ export interface FramePerfGovernorOptions {
   hardwareTier?: EffectiveQualityTier;
   dioramaCount?: number;
   isMobileViewport?: boolean;
+  /** Number of initial post-reset shader-compile frames skipped from timing stats (default `2`). */
+  warmupSkipFrames?: number;
   nowFn?: () => number;
 }
 
 const SLIDING_WINDOW_SIZE = 45;
+const DEFAULT_WARMUP_SKIP_FRAMES = 2;
 const DOWNGRADE_AVG_MS = 24.0;
 const DOWNGRADE_HYSTERESIS_MS = 10_000;
 const FRAME_BUDGET_MS = 16.67;
@@ -243,10 +246,12 @@ export class FramePerfGovernor {
   private dioramaCount: number;
   private isMobileViewport: boolean;
   private readonly nowFn: () => number;
+  private readonly warmupSkipFrames: number;
 
   private autoDowngradeSteps = 0;
   private lastDowngradeAtMs = -Infinity;
   private framesSinceLastDowngrade = 0;
+  private warmupFramesRemaining = 0;
   private profile: QualityProfile;
 
   private readonly frameWindow = new Float64Array(SLIDING_WINDOW_SIZE);
@@ -268,6 +273,11 @@ export class FramePerfGovernor {
     this.hardwareTier = opts.hardwareTier ?? 'balanced';
     this.dioramaCount = Math.max(1, Math.floor(opts.dioramaCount ?? 1));
     this.isMobileViewport = opts.isMobileViewport ?? false;
+    this.warmupSkipFrames = Math.max(
+      0,
+      Math.floor(opts.warmupSkipFrames ?? DEFAULT_WARMUP_SKIP_FRAMES),
+    );
+    this.warmupFramesRemaining = this.warmupSkipFrames;
     this.nowFn = opts.nowFn ?? (() => performance.now());
     this.profile = this.computeEffectiveProfile();
   }
@@ -295,6 +305,7 @@ export class FramePerfGovernor {
     this.windowCount = 0;
     this.windowCursor = 0;
     this.framesSinceLastDowngrade = 0;
+    this.warmupFramesRemaining = this.warmupSkipFrames;
   }
 
   setConfig(
@@ -351,6 +362,13 @@ export class FramePerfGovernor {
     }
 
     if (!Number.isFinite(frameMs) || frameMs < 0) {
+      return false;
+    }
+
+    // Skip the first `warmupSkipFrames` (default 2) post-reset shader-compile frames from timing
+    // stats while still capturing accurate renderer geometry/draw telemetry (`#177` polish).
+    if (this.warmupFramesRemaining > 0) {
+      this.warmupFramesRemaining -= 1;
       return false;
     }
 

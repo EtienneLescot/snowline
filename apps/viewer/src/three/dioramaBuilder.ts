@@ -404,6 +404,9 @@ export function buildDiorama(
   let currentLightTheme = opts.lightTheme;
   let currentSnowlineEnabled = opts.snowlineEnabled;
   let currentSnowlineM = opts.snowlineM;
+  let currentSnowpackActive = false;
+  let currentSnowpackCover = 1.0;
+  let currentSnowpackBaseM = 0.0;
   let showLocalSnowRim = true;
 
   const root = new THREE.Group();
@@ -851,10 +854,14 @@ export function buildDiorama(
 
   const setSnowpack = (snowDepthCm: number | null, gridElevM?: number) => {
     if (snowDepthCm === null || !Number.isFinite(snowDepthCm)) {
+      currentSnowpackActive = false;
+      currentSnowpackCover = 1.0;
+      currentSnowpackBaseM = 0.0;
       terrainMat.uniforms.uSnowpackActive.value = 0.0;
       terrainMat.uniforms.uSnowpackCover.value = 1.0;
       terrainMat.uniforms.uSnowpackBaseM.value = 0.0;
       forestLayer?.updateSnowpack(false, 1.0, 0.0);
+      buildingsLayer?.updateSnowpack(false, 1.0, 0.0);
       return;
     }
 
@@ -877,10 +884,14 @@ export function buildDiorama(
         ? manifest.bounds_m.terrain_max_y_m + 500
         : Math.max(0, refElevM - Math.min(depthCm, 200) * 8.0);
 
+    currentSnowpackActive = true;
+    currentSnowpackCover = cover;
+    currentSnowpackBaseM = baseM;
     terrainMat.uniforms.uSnowpackActive.value = 1.0;
     terrainMat.uniforms.uSnowpackCover.value = cover;
     terrainMat.uniforms.uSnowpackBaseM.value = baseM;
     forestLayer?.updateSnowpack(true, cover, baseM);
+    buildingsLayer?.updateSnowpack(true, cover, baseM);
   };
 
   const updateTerrainStyle = (
@@ -947,7 +958,7 @@ export function buildDiorama(
       buildingsLayer.dispose();
       buildingsLayer = null;
     }
-    if (!footprints || footprints.length === 0) return;
+    if (!footprints || (footprints.length === 0 && vectors.lifts.length === 0)) return;
 
     buildingsLayer = createBuildingsLayer(footprints, pack, {
       exag: currentExag,
@@ -955,6 +966,12 @@ export function buildDiorama(
       lightTheme: currentLightTheme,
       snowlineEnabled: currentSnowlineEnabled,
       snowlineM: currentSnowlineM,
+      lifts: vectors.lifts,
+      snowpack: {
+        active: currentSnowpackActive,
+        cover: currentSnowpackCover,
+        baseM: currentSnowpackBaseM,
+      },
     });
     contentGroup.add(buildingsLayer.mesh);
   };

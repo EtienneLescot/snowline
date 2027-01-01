@@ -905,4 +905,146 @@ describe('pinBeacon (REQ-GEO-02) & BuiltDiorama integration (REQ-LIVE-06)', () =
 
     diorama.dispose();
   });
+
+  it('builds Phase 3 1-draw-call alpine chalets with 0.75 m eaves overhangs, closed gables, L-roofs, minHeightM, synthetic lift stations & real roof snowpack coupling (REQ-BLD-07..08)', () => {
+    const pack = makeSyntheticPack();
+    const footprints: BuildingFootprint3D[] = [
+      {
+        id: 'way/chalet-gable',
+        polygon: [
+          [-10, -5],
+          [10, -5],
+          [10, 5],
+          [-10, 5],
+        ],
+        centroidXM: 0,
+        centroidZM: 0,
+        heightM: 10.5,
+        roofStyle: 'pitched',
+        buildingType: 'chalet',
+        areaSqM: 200,
+        hash: 0.2,
+        levels: 3,
+        roofShape: 'gabled',
+        roofHeightM: 3.0,
+        wallMat: 'timber',
+        roofColor: '#3d4554',
+      },
+      {
+        id: 'way/terrace-part',
+        polygon: [
+          [20, -4],
+          [32, -4],
+          [32, 4],
+          [20, 4],
+        ],
+        centroidXM: 26,
+        centroidZM: 0,
+        heightM: 14.0,
+        minHeightM: 4.5,
+        roofStyle: 'pitched',
+        buildingType: 'hotel',
+        areaSqM: 96,
+        hash: 0.55,
+        roofShape: 'hipped',
+        wallMat: 'plaster',
+      },
+      {
+        id: 'way/l-chalet',
+        // Non-convex 6-vertex L-shaped chalet footprint
+        polygon: [
+          [-40, -10],
+          [-22, -10],
+          [-22, -2],
+          [-32, -2],
+          [-32, 8],
+          [-40, 8],
+        ],
+        centroidXM: -33,
+        centroidZM: -3,
+        heightM: 9.5,
+        roofStyle: 'pitched',
+        buildingType: 'chalet',
+        areaSqM: 224,
+        hash: 0.78,
+        wallMat: 'stone',
+      },
+    ];
+
+    // 1. Merged single BufferGeometry includes 0.75 m eave overhang beyond wall footprint,
+    //    elevated minHeightM part, L-roof, and 2 synthetic gondola terminal stations!
+    const { geometry, count, syntheticStationCount } = buildMergedBuildingsGeometry(
+      footprints,
+      pack,
+      pack.vectors.lifts,
+    );
+    expect(count).toBe(3);
+    expect(syntheticStationCount).toBe(2); // Gondola Express base & top terminals (far from buildings)
+
+    const pos = geometry.attributes.position as THREE.BufferAttribute;
+    const data = geometry.attributes.aBuildingData as THREE.BufferAttribute;
+    const anchors = geometry.attributes.aElevAnchor as THREE.BufferAttribute;
+    const archMeta = geometry.attributes.aArchMeta as THREE.BufferAttribute;
+    expect(archMeta).toBeDefined();
+
+    // Verify chalet-gable roof extends ~0.75 m beyond wall bounds (x = ±10 m -> ±10.75 m -> world ±0.1075)
+    let maxChaletRoofX = -Infinity;
+    let foundElevatedPart = false;
+    for (let i = 0; i < pos.count; i++) {
+      const xM = pos.getX(i) / WORLD_SCALE;
+      const zM = pos.getZ(i) / WORLD_SCALE;
+      const isRoof = data.getX(i);
+      const minH = archMeta.getZ(i);
+      if (isRoof > 0.5 && Math.abs(zM) < 8 && Math.abs(xM) < 15) {
+        if (xM > maxChaletRoofX) maxChaletRoofX = xM;
+      }
+      if (minH > 4.0 && anchors.getY(i) >= 4.4) {
+        foundElevatedPart = true;
+      }
+    }
+    expect(maxChaletRoofX).toBeGreaterThan(10.5);
+    expect(foundElevatedPart).toBe(true);
+    geometry.dispose();
+
+    // 2. Real Ground Snowpack coupling on roofs via BuiltDiorama (`setSnowpack` <-> `setBuildings` in any order!)
+    const diorama = buildDiorama(pack, '#38bdf8', {
+      exag: 1.0,
+      floorYWorld: 14.0,
+      colorBy: 'difficulty',
+      terrainMode: 'alpine_topo',
+      mood: 'bluebird_snow',
+      lightTheme: false,
+      snowlineEnabled: true,
+      snowlineM: 1850,
+    });
+
+    // Apply 0 cm summer snowpack BEFORE buildings load lazily
+    diorama.setSnowpack(0, 1800);
+    diorama.setBuildings(footprints);
+    expect(diorama.getBuildingCount()).toBe(3);
+
+    const bldMesh = diorama.contentGroup.children.find(
+      (c) => c instanceof THREE.Mesh && c.name.startsWith('buildings:'),
+    ) as THREE.Mesh;
+    expect(bldMesh).toBeDefined();
+    const bldMat = bldMesh.material as THREE.ShaderMaterial;
+
+    // Lazy-loaded buildings immediately inherit 0 cm bare summer roof state!
+    expect(bldMat.uniforms.uSnowpackActive.value).toBe(1.0);
+    expect(bldMat.uniforms.uSnowpackCover.value).toBe(0.0);
+    expect(bldMat.fragmentShader).toContain('filmCurve');
+    expect(bldMat.fragmentShader).toContain('linearToSrgb');
+    expect(bldMat.fragmentShader).toContain('uSnowpackCover');
+
+    // Updating snowpack to 90 cm winter immediately snow-covers chalet roofs
+    diorama.setSnowpack(90, 1800);
+    expect(bldMat.uniforms.uSnowpackActive.value).toBe(1.0);
+    expect(bldMat.uniforms.uSnowpackCover.value).toBe(1.0);
+
+    // Clearing snowpack restores stylized default
+    diorama.setSnowpack(null);
+    expect(bldMat.uniforms.uSnowpackActive.value).toBe(0.0);
+
+    diorama.dispose();
+  });
 });

@@ -87,6 +87,7 @@ describe('perfGovernor (`REQ-PERF-01`, `REQ-PERF-03`)', () => {
       hardwareTier: 'balanced',
       dioramaCount: 2,
       isMobileViewport: false,
+      warmupSkipFrames: 0,
       nowFn: () => now,
     });
 
@@ -134,6 +135,7 @@ describe('perfGovernor (`REQ-PERF-01`, `REQ-PERF-03`)', () => {
       hardwareTier: 'high',
       dioramaCount: 1,
       isMobileViewport: false,
+      warmupSkipFrames: 0,
       nowFn: () => now,
     });
 
@@ -192,5 +194,49 @@ describe('perfGovernor (`REQ-PERF-01`, `REQ-PERF-03`)', () => {
       expect(gov.recordFrame(45)).toBe(false);
     }
     expect(gov.getProfile().tier).toBe('high');
+  });
+
+  it('skips the first 2 post-reset shader-compile warmup frames while keeping rendererInfo telemetry live', () => {
+    let now = 0;
+    const gov = new FramePerfGovernor({
+      pref: 'auto',
+      hardwareTier: 'high',
+      dioramaCount: 1,
+      isMobileViewport: false,
+      nowFn: () => now,
+    });
+
+    // Two cold shader-compile spikes (180 ms, 125 ms) must NOT pollute avgFrameMs/fps,
+    // while drawCalls & triangles still update immediately for readiness probes!
+    gov.recordFrame(180, {
+      render: { calls: 11, triangles: 275_000 },
+      memory: { textures: 2, geometries: 11 },
+    });
+    gov.recordFrame(125, {
+      render: { calls: 13, triangles: 277_352 },
+      memory: { textures: 2, geometries: 13 },
+    });
+
+    let snap = gov.getSnapshot();
+    expect(snap.activeRenderFrames).toBe(0);
+    expect(snap.avgFrameMs).toBe(0);
+    expect(snap.fps).toBe(0);
+    expect(snap.drawCalls).toBe(13);
+    expect(snap.triangles).toBe(277_352);
+
+    // 3rd frame enters steady-state window cleanly
+    gov.recordFrame(16.0);
+    snap = gov.getSnapshot();
+    expect(snap.activeRenderFrames).toBe(1);
+    expect(snap.avgFrameMs).toBe(16);
+    expect(snap.fps).toBe(62.5);
+
+    // Calling resetWindow() (or changing diorama count) re-arms the 2-frame compile skip
+    gov.resetWindow();
+    gov.recordFrame(210);
+    gov.recordFrame(140);
+    expect(gov.getSnapshot().avgFrameMs).toBe(0);
+    gov.recordFrame(15.0);
+    expect(gov.getSnapshot().avgFrameMs).toBe(15);
   });
 });
