@@ -89,7 +89,6 @@ function makeState(overrides: Partial<AppState> = {}): AppState {
     showLifts: true,
     showDagChain: false,
     showHoverContour: false,
-    qualityTier: 'auto',
     preset: 'balanced_explorer',
     weights: {},
     normalization: 'percentile_rank',

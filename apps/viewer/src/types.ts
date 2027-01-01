@@ -353,16 +353,10 @@ export type AtmosphereMood =
 
 export type BuildingRoofStyle = 'pitched' | 'flat';
 
-export type BuildingRoofShape = 'gabled' | 'hipped' | 'pyramidal' | 'skillion' | 'flat';
-
-export type BuildingWallMaterial = 'timber' | 'plaster' | 'stone' | 'modern' | 'station';
-
 /**
  * Simplified OSM building footprint in Three.js local metric ENU coordinates
  * (`xM = +East`, `zM = +South = -North`), ready for single-draw-call extrusion
  * and bilinear terrain draping.
- * All v2 architectural fields (`REQ-BLD-06`) are strictly optional for 100%
- * backward compatibility with pre-baked v1 `buildings.json` packs on R2.
  */
 export interface BuildingFootprint3D {
   /** OSM way identifier (e.g. `"way/123456"`). */
@@ -380,18 +374,6 @@ export interface BuildingFootprint3D {
   areaSqM: number;
   /** Deterministic `[0, 1)` hash derived from OSM ID for facade tint and window pattern. */
   hash: number;
-  /** Explicit or parsed floor count (`building:levels`) driving procedural window/balcony grid. */
-  levels?: number;
-  /** Fine-grained OSM roof geometry shape (`roof:shape`). */
-  roofShape?: BuildingRoofShape;
-  /** Dedicated roof height in meters (`roof:height`). */
-  roofHeightM?: number;
-  /** Base elevation offset above ground in meters for stepped/cantilevered `building:part` (`min_height`). */
-  minHeightM?: number;
-  /** Architectural facade material class inferred from `building:material`/`building:colour`/station tags. */
-  wallMat?: BuildingWallMaterial;
-  /** Sanitized lowercase `#rrggbb` roof color from OSM `roof:colour`. */
-  roofColor?: string;
 }
 
 export type GeocodedPlaceCategory = 'hotel' | 'chalet' | 'residence' | 'street' | 'poi';

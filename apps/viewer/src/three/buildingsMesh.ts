@@ -1,39 +1,27 @@
-// Single-Draw-Call Merged 3D Alpine Village Chalets & Lift Stations (`REQ-BLD-02..03`, `REQ-BLD-07..08`).
-// - Merges up to 2,500 OSM building footprints + synthetic lift terminal stations into ONE
-//   `THREE.BufferGeometry` / ONE `THREE.Mesh` (strictly 1 draw call per resort!).
-// - Bilinearly drapes every ground footprint onto `pack.elevations` with a -2.0 m foundation skirt
-//   (or elevates cantilevered `building:part` volumes via `minHeightM`) so zero buildings float.
-// - Supports `gabled` (0.75 m eaves overhangs + closed gable end walls), `hipped`, `pyramidal`,
-//   `skillion`, L/U-shaped pitched chalet roofs (`<= 10` vertices), and triangulated `flat` roofs.
-// - Procedural zero-texture architectural GLSL facade shader (`fwidth`-antialiased):
-//   stone base plinth (0..2.8 m), material-coded upper walls (`timber` / `plaster` / `stone` /
-//   `modern` / `station`), balcony floor ledges, realistic reflective daytime + warm glowing
-//   twilight/night windows, under-eaves ambient occlusion, Exolune `FilmCurve`, and exact sRGB fog.
-// - Real Ground Snowpack coupling on roofs (`updateSnowpack`): dry slate/shingle/metal roofs at
-//   `0 cm` summer snow vs thick alpine snow cushions in winter (`>= 50 cm`).
+// Single-Draw-Call Merged 3D Alpine Village Buildings (`REQ-BLD-02`, `REQ-BLD-03`).
+// - Merges up to 2,500 OSM building footprints into ONE THREE.BufferGeometry / ONE THREE.Mesh (1 draw call).
+// - Bilinearly drapes every footprint onto `pack.elevations` with a -2.0 m foundation skirt
+//   so buildings never float on steep alpine slopes.
+// - Supports both `pitched` (alpine chalet hipped/gable roof aligned along footprint OBB long axis)
+//   and `flat` roofs (cleanly triangulated via THREE.ShapeUtils).
+// - GPU-driven `updateExag(exag)` keeps foundations anchored on steep slopes without over-stretching roof pitch.
+// - GPU-driven `updateMood(mood, lightTheme)` renders crisp slate/chalk alpine architecture in daytime
+//   and cozy glowing warm amber chalet windows in `alpenglow` and `night_ski` (zero extra draw calls!).
 
 import * as THREE from 'three';
-import type { AtmosphereMood, BuildingFootprint3D, Loaded3DPack, VectorLift3D } from '../types';
+import type { AtmosphereMood, BuildingFootprint3D, Loaded3DPack } from '../types';
 import { atmosphereMoodToInt, getMoodScenePalette } from './terrainShader';
 
 const WORLD_SCALE = 0.01; // 1 Three.js unit = 100 real meters
 const FOUNDATION_SKIRT_M = 2.0;
-const EAVE_OVERHANG_M = 0.75;
-const EAVE_DROP_M = 0.24;
 const MAX_BUILDINGS = 2500;
-const MAX_SYNTHETIC_STATIONS = 120;
-
-export type ResolvedRoofShape = 'gabled' | 'hipped' | 'pyramidal' | 'skillion' | 'flat';
-export type ResolvedWallMat = 'timber' | 'plaster' | 'stone' | 'modern' | 'station';
 
 export interface BuildingsLayer {
   mesh: THREE.Mesh;
   buildingCount: number;
-  syntheticStationCount: number;
   updateExag: (exag: number) => void;
   updateMood: (mood: AtmosphereMood, lightTheme: boolean) => void;
   updateSnowline: (enabled: boolean, snowlineM: number) => void;
-  updateSnowpack: (active: boolean, cover: number, baseM: number) => void;
   dispose: () => void;
 }
 
@@ -101,66 +89,6 @@ function isConvexCCWFromUp(poly: [number, number][]): boolean {
     if (cross > 1e-4) return false;
   }
   return true;
-}
-
-/** Point-in-polygon ray test in XZ coordinates. */
-function isPointInPolyXZ(px: number, pz: number, poly: [number, number][]): boolean {
-  let inside = false;
-  const n = poly.length;
-  for (let i = 0, j = n - 1; i < n; j = i++) {
-    const xi = poly[i][0];
-    const zi = poly[i][1];
-    const xj = poly[j][0];
-    const zj = poly[j][1];
-    const intersect =
-      zi > pz !== zj > pz && px < ((xj - xi) * (pz - zi)) / (zj - zi + 1e-12) + xi;
-    if (intersect) inside = !inside;
-  }
-  return inside;
-}
-
-/**
- * Offsets a CCW-from-+Y polygon outward by `offsetM` (e.g. `0.75 m` chalet eaves overhang)
- * via mitered edge-normal bisectors with clamped spike guard.
- */
-function offsetPolygonCCW(poly: [number, number][], offsetM: number): [number, number][] {
-  const n = poly.length;
-  const out: [number, number][] = new Array(n);
-  const maxMiter = Math.abs(offsetM) * 1.65;
-
-  for (let i = 0; i < n; i++) {
-    const prev = poly[(i - 1 + n) % n];
-    const curr = poly[i];
-    const next = poly[(i + 1) % n];
-
-    const e0x = curr[0] - prev[0];
-    const e0z = curr[1] - prev[1];
-    const l0 = Math.hypot(e0x, e0z) || 1;
-    // Outward normal for CCW-from-+Y is (dz, -dx)
-    const n0x = e0z / l0;
-    const n0z = -e0x / l0;
-
-    const e1x = next[0] - curr[0];
-    const e1z = next[1] - curr[1];
-    const l1 = Math.hypot(e1x, e1z) || 1;
-    const n1x = e1z / l1;
-    const n1z = -e1x / l1;
-
-    let bx = n0x + n1x;
-    let bz = n0z + n1z;
-    const bLen = Math.hypot(bx, bz);
-    if (bLen < 1e-4) {
-      out[i] = [curr[0] + n0x * offsetM, curr[1] + n0z * offsetM];
-      continue;
-    }
-    bx /= bLen;
-    bz /= bLen;
-
-    const cosHalf = Math.max(0.35, bx * n0x + bz * n0z);
-    const miterLen = Math.max(-maxMiter, Math.min(maxMiter, offsetM / cosHalf));
-    out[i] = [curr[0] + bx * miterLen, curr[1] + bz * miterLen];
-  }
-  return out;
 }
 
 interface Obb2D {
@@ -245,239 +173,20 @@ function computeMinObbXZ(poly: [number, number][]): Obb2D {
   return best;
 }
 
-function parseHexColorRgb(hex?: string): [number, number, number] | null {
-  if (!hex || typeof hex !== 'string') return null;
-  const trimmed = hex.trim();
-  const m = /^#([0-9a-fA-F]{6})$/.exec(trimmed);
-  if (!m) return null;
-  const v = parseInt(m[1], 16);
-  return [((v >> 16) & 0xff) / 255, ((v >> 8) & 0xff) / 255, (v & 0xff) / 255];
-}
-
-function wallMatToCode(mat: ResolvedWallMat): number {
-  switch (mat) {
-    case 'timber':
-      return 0;
-    case 'plaster':
-      return 1;
-    case 'stone':
-      return 2;
-    case 'modern':
-      return 3;
-    case 'station':
-      return 4;
-  }
-}
-
-function inferWallMat(b: BuildingFootprint3D, hash: number): ResolvedWallMat {
-  if (
-    b.wallMat === 'timber' ||
-    b.wallMat === 'plaster' ||
-    b.wallMat === 'stone' ||
-    b.wallMat === 'modern' ||
-    b.wallMat === 'station'
-  ) {
-    return b.wallMat;
-  }
-  const bt = (b.buildingType || '').toLowerCase();
-  if (bt === 'service' || bt === 'lift_station' || bt === 'station') return 'station';
-  if (bt === 'chalet' || bt === 'cabin') return hash < 0.72 ? 'timber' : 'plaster';
-  if (bt === 'commercial' || bt === 'retail') return hash < 0.52 ? 'modern' : 'plaster';
-  if (bt === 'hotel' || bt === 'apartments') {
-    if (hash < 0.44) return 'plaster';
-    if (hash < 0.78) return 'timber';
-    return 'stone';
-  }
-  if (hash < 0.42) return 'timber';
-  if (hash < 0.76) return 'plaster';
-  return 'stone';
-}
-
-function inferRoofShape(
-  b: BuildingFootprint3D,
-  n: number,
-  obb: Obb2D,
-  hash: number,
-): ResolvedRoofShape {
-  if (
-    b.roofShape === 'gabled' ||
-    b.roofShape === 'hipped' ||
-    b.roofShape === 'pyramidal' ||
-    b.roofShape === 'skillion' ||
-    b.roofShape === 'flat'
-  ) {
-    return b.roofShape;
-  }
-  if (b.roofStyle === 'flat') return 'flat';
-  if (n > 10) return 'flat';
-  if (obb.lenU <= obb.lenV * 1.16) return 'pyramidal';
-  return hash < 0.58 ? 'gabled' : 'hipped';
-}
-
-// Architectural scale-model matte facade palettes (`REQ-MAQ-03` — Apple Maps 3D / wood & plaster maquette)
-function facadeColorForMat(mat: ResolvedWallMat, hash: number): [number, number, number] {
-  const tint = 0.96 + 0.08 * ((hash * 13.7) % 1);
-  let base: [number, number, number];
-  switch (mat) {
-    case 'timber':
-      base = hash < 0.5 ? [0.800, 0.710, 0.596] : [0.755, 0.665, 0.558]; // Pale Nordic timber #ccb598
-      break;
-    case 'stone':
-      base = hash < 0.5 ? [0.784, 0.804, 0.824] : [0.745, 0.762, 0.782]; // Light matte stone #c8cdd2
-      break;
-    case 'modern':
-      base = hash < 0.5 ? [0.840, 0.855, 0.875] : [0.790, 0.810, 0.835]; // Matte architectural chalk
-      break;
-    case 'station':
-      base = [0.486, 0.529, 0.580]; // Quiet matte slate lift station #7c8794
-      break;
-    case 'plaster':
-    default:
-      base = hash < 0.5 ? [0.898, 0.882, 0.847] : [0.875, 0.858, 0.824]; // Warm ivory plaster #e5e1d8
-      break;
-  }
-  return [
-    Math.min(1, base[0] * tint),
-    Math.min(1, base[1] * tint),
-    Math.min(1, base[2] * tint),
-  ];
-}
-
-const ROOF_PALETTE: [number, number, number][] = [
-  [0.380, 0.424, 0.478], // Soft muted alpine slate #616c7a
-  [0.490, 0.459, 0.420], // Warm matte shingle #7d756b
-  [0.608, 0.447, 0.380], // Muted architectural terracotta #9b7261
-  [0.431, 0.463, 0.510], // Pale mountain lauze #6e7682
+// Neutral non-commercial alpine architectural palettes (`REQ-BLD-03`)
+const FACADE_PALETTE: [number, number, number][] = [
+  [0.84, 0.81, 0.76], // Warm alpine plaster #d6cec2
+  [0.77, 0.75, 0.71], // Stone grey-cream #c5beb4
+  [0.72, 0.66, 0.58], // Weathered larch timber #b8a995
+  [0.87, 0.86, 0.84], // Chalk stucco #dedbd6
+  [0.67, 0.62, 0.56], // Alpine chalet wood #ab9e8f
 ];
 
-function isMajorLiftForStation(liftType: string): boolean {
-  const lt = (liftType || '').toLowerCase();
-  return (
-    lt === 'gondola' ||
-    lt === 'cable_car' ||
-    lt === 'mixed_lift' ||
-    lt === 'chair_lift' ||
-    lt === 'funicular'
-  );
-}
-
-/**
- * Generates synthetic lift terminal station footprints at major lift endpoints
- * where no existing OSM building lies within `18 m` (`REQ-BLD-07`).
- */
-function buildSyntheticLiftStations(
-  footprints: BuildingFootprint3D[],
-  lifts: VectorLift3D[],
-  widthXM: number,
-  depthZM: number,
-): BuildingFootprint3D[] {
-  if (!lifts || lifts.length === 0) return [];
-  const halfW = widthXM * 0.5 - 12;
-  const halfD = depthZM * 0.5 - 12;
-  if (halfW <= 0 || halfD <= 0) return [];
-
-  const stations: BuildingFootprint3D[] = [];
-  const placedCenters: [number, number][] = [];
-  const osmClearSq = 18 * 18;
-  const stationClearSq = 20 * 20;
-
-  for (let li = 0; li < lifts.length && stations.length < MAX_SYNTHETIC_STATIONS; li++) {
-    const lift = lifts[li];
-    if (!isMajorLiftForStation(lift.lift_type)) continue;
-    const pts = lift.points;
-    if (!pts || pts.length < 6) continue;
-    const nPts = Math.floor(pts.length / 3);
-    if (nPts < 2) continue;
-
-    const isMajorCab =
-      lift.lift_type === 'gondola' ||
-      lift.lift_type === 'cable_car' ||
-      lift.lift_type === 'mixed_lift' ||
-      lift.lift_type === 'funicular';
-    const lenU = isMajorCab ? 15.5 : 10.5;
-    const lenV = isMajorCab ? 8.8 : 6.2;
-    const stationH = isMajorCab ? 7.0 : 5.0;
-
-    const endpoints: Array<{ x: number; z: number; tx: number; tz: number; tag: string }> = [
-      {
-        x: pts[0],
-        z: pts[2],
-        tx: pts[3] - pts[0],
-        tz: pts[5] - pts[2],
-        tag: 'base',
-      },
-      {
-        x: pts[(nPts - 1) * 3],
-        z: pts[(nPts - 1) * 3 + 2],
-        tx: pts[(nPts - 1) * 3] - pts[(nPts - 2) * 3],
-        tz: pts[(nPts - 1) * 3 + 2] - pts[(nPts - 2) * 3 + 2],
-        tag: 'top',
-      },
-    ];
-
-    for (const ep of endpoints) {
-      if (stations.length >= MAX_SYNTHETIC_STATIONS) break;
-      if (!Number.isFinite(ep.x) || !Number.isFinite(ep.z)) continue;
-      if (Math.abs(ep.x) > halfW || Math.abs(ep.z) > halfD) continue;
-
-      let blocked = false;
-      for (let bi = 0; bi < footprints.length; bi++) {
-        const dx = footprints[bi].centroidXM - ep.x;
-        const dz = footprints[bi].centroidZM - ep.z;
-        if (dx * dx + dz * dz < osmClearSq) {
-          blocked = true;
-          break;
-        }
-      }
-      if (blocked) continue;
-      for (let si = 0; si < placedCenters.length; si++) {
-        const dx = placedCenters[si][0] - ep.x;
-        const dz = placedCenters[si][1] - ep.z;
-        if (dx * dx + dz * dz < stationClearSq) {
-          blocked = true;
-          break;
-        }
-      }
-      if (blocked) continue;
-
-      const tLen = Math.hypot(ep.tx, ep.tz) || 1;
-      const ux = ep.tx / tLen;
-      const uz = ep.tz / tLen;
-      const vx = -uz;
-      const vz = ux;
-      const hu = lenU * 0.5;
-      const hv = lenV * 0.5;
-
-      // Rectangle aligned with cable axis (CCW viewed from +Y)
-      const poly: [number, number][] = [
-        [ep.x - ux * hu - vx * hv, ep.z - uz * hu - vz * hv],
-        [ep.x - ux * hu + vx * hv, ep.z - uz * hu + vz * hv],
-        [ep.x + ux * hu + vx * hv, ep.z + uz * hu + vz * hv],
-        [ep.x + ux * hu - vx * hv, ep.z + uz * hu - vz * hv],
-      ];
-
-      placedCenters.push([ep.x, ep.z]);
-      stations.push({
-        id: `station:${lift.id}:${ep.tag}`,
-        polygon: poly,
-        centroidXM: ep.x,
-        centroidZM: ep.z,
-        heightM: stationH,
-        roofStyle: 'pitched',
-        buildingType: 'service',
-        areaSqM: lenU * lenV,
-        hash: ((li * 0.6180339887 + (ep.tag === 'top' ? 0.37 : 0.11)) % 1),
-        levels: isMajorCab ? 2 : 1,
-        roofShape: 'skillion',
-        roofHeightM: isMajorCab ? 1.8 : 1.3,
-        wallMat: 'station',
-        roofColor: '#54606e',
-      });
-    }
-  }
-
-  return stations;
-}
+const ROOF_PALETTE: [number, number, number][] = [
+  [0.23, 0.26, 0.32], // Alpine slate #3b4252
+  [0.29, 0.27, 0.25], // Dark larch shingle #4a443f
+  [0.33, 0.36, 0.41], // Mountain stone tile #545c69
+];
 
 interface MeshBuffers {
   positions: number[];
@@ -485,7 +194,6 @@ interface MeshBuffers {
   colors: number[];
   elevAnchors: number[];
   buildingData: number[];
-  archMeta: number[];
 }
 
 function pushTri(
@@ -511,10 +219,6 @@ function pushTri(
   col: [number, number, number],
   isRoof: number,
   hash: number,
-  wallMatCode: number,
-  eaveTopOffsetM: number,
-  minHeightM: number,
-  levels: number,
 ): void {
   const ay = (ayAnchor + ayOffset) * WORLD_SCALE;
   const by = (byAnchor + byOffset) * WORLD_SCALE;
@@ -535,20 +239,6 @@ function pushTri(
   buf.colors.push(col[0], col[1], col[2], col[0], col[1], col[2], col[0], col[1], col[2]);
   buf.elevAnchors.push(ayAnchor, ayOffset, byAnchor, byOffset, cyAnchor, cyOffset);
   buf.buildingData.push(isRoof, aU, hash, isRoof, bU, hash, isRoof, cU, hash);
-  buf.archMeta.push(
-    wallMatCode,
-    eaveTopOffsetM,
-    minHeightM,
-    levels,
-    wallMatCode,
-    eaveTopOffsetM,
-    minHeightM,
-    levels,
-    wallMatCode,
-    eaveTopOffsetM,
-    minHeightM,
-    levels,
-  );
 }
 
 function pushOrientedRoofTri(
@@ -567,10 +257,6 @@ function pushOrientedRoofTri(
   cz: number,
   col: [number, number, number],
   hash: number,
-  wallMatCode: number,
-  eaveTopOffsetM: number,
-  minHeightM: number,
-  levels: number,
 ): void {
   const ay = ayAnchor + ayOffset;
   const by = byAnchor + byOffset;
@@ -616,10 +302,6 @@ function pushOrientedRoofTri(
       col,
       1,
       hash,
-      wallMatCode,
-      eaveTopOffsetM,
-      minHeightM,
-      levels,
     );
     return;
   }
@@ -648,131 +330,36 @@ function pushOrientedRoofTri(
     col,
     1,
     hash,
-    wallMatCode,
-    eaveTopOffsetM,
-    minHeightM,
-    levels,
-  );
-}
-
-function pushVerticalWallQuad(
-  buf: MeshBuffers,
-  ax: number,
-  az: number,
-  cx: number,
-  cz: number,
-  baseAnchor: number,
-  baseOffset: number,
-  topAnchor: number,
-  topOffsetA: number,
-  topOffsetC: number,
-  u0: number,
-  u1: number,
-  nx: number,
-  nz: number,
-  facadeCol: [number, number, number],
-  hash: number,
-  wallMatCode: number,
-  eaveTopOffsetM: number,
-  minHeightM: number,
-  levels: number,
-): void {
-  pushTri(
-    buf,
-    ax,
-    baseAnchor,
-    baseOffset,
-    az,
-    u0,
-    cx,
-    baseAnchor,
-    baseOffset,
-    cz,
-    u1,
-    cx,
-    topAnchor,
-    topOffsetC,
-    cz,
-    u1,
-    nx,
-    0,
-    nz,
-    facadeCol,
-    0,
-    hash,
-    wallMatCode,
-    eaveTopOffsetM,
-    minHeightM,
-    levels,
-  );
-  pushTri(
-    buf,
-    ax,
-    baseAnchor,
-    baseOffset,
-    az,
-    u0,
-    cx,
-    topAnchor,
-    topOffsetC,
-    cz,
-    u1,
-    ax,
-    topAnchor,
-    topOffsetA,
-    az,
-    u0,
-    nx,
-    0,
-    nz,
-    facadeCol,
-    0,
-    hash,
-    wallMatCode,
-    eaveTopOffsetM,
-    minHeightM,
-    levels,
   );
 }
 
 /**
- * Pure geometry builder merging all building footprints (+ optional synthetic lift terminal
- * stations) into a SINGLE `THREE.BufferGeometry` (1 draw call).
+ * Pure geometry builder merging all building footprints into a SINGLE `THREE.BufferGeometry`.
+ * Exported so unit tests can inspect vertex counts, draw calls, foundation skirts, and roofs.
  */
 export function buildMergedBuildingsGeometry(
   footprints: BuildingFootprint3D[],
   pack: Loaded3DPack,
-  lifts?: VectorLift3D[],
-): { geometry: THREE.BufferGeometry; count: number; syntheticStationCount: number } {
+): { geometry: THREE.BufferGeometry; count: number } {
   const { manifest, elevations } = pack;
   const gridX = manifest.heightmap.grid_x;
   const gridZ = manifest.heightmap.grid_z;
   const widthXM = manifest.bounds_m.width_x_m;
   const depthZM = manifest.bounds_m.depth_z_m;
 
-  const baseList = footprints.slice(0, MAX_BUILDINGS);
-  const syntheticStations = lifts
-    ? buildSyntheticLiftStations(baseList, lifts, widthXM, depthZM)
-    : [];
-  const allItems =
-    syntheticStations.length > 0 ? [...baseList, ...syntheticStations] : baseList;
-
+  const limit = Math.min(footprints.length, MAX_BUILDINGS);
   const buf: MeshBuffers = {
     positions: [],
     normals: [],
     colors: [],
     elevAnchors: [],
     buildingData: [],
-    archMeta: [],
   };
 
   let builtCount = 0;
-  let builtSyntheticStations = 0;
-  const osmLimit = baseList.length;
 
-  for (let bi = 0; bi < allItems.length; bi++) {
-    const isSynthetic = bi >= osmLimit;
-    const b = allItems[bi];
+  for (let bi = 0; bi < limit; bi++) {
+    const b = footprints[bi];
     if (!b.polygon || b.polygon.length < 3) continue;
 
     // Normalize polygon orientation so it is strictly CCW viewed from +Y (`signedArea2XZ < 0`)
@@ -810,65 +397,41 @@ export function buildMergedBuildingsGeometry(
     if (yCenter < yMin) yMin = yCenter;
     if (yCenter > yMax) yMax = yCenter;
 
-    const minHeightM =
-      typeof b.minHeightM === 'number' && Number.isFinite(b.minHeightM)
-        ? Math.max(0, Math.min(40, b.minHeightM))
-        : 0;
+    const yBaseM = yMin - FOUNDATION_SKIRT_M;
     const yRefM = Math.max(yCenter, yMax - 1.0);
-    const totalH = Math.max(3.0, Math.min(65.0, b.heightM));
-    const structH = Math.max(2.6, totalH - minHeightM);
+    const totalH = Math.max(3.0, Math.min(60.0, b.heightM));
 
     const hash = Number.isFinite(b.hash) ? Math.abs(b.hash) % 1 : (bi * 0.6180339887) % 1;
-    const wallMat = inferWallMat(b, hash);
-    const wallMatCode = wallMatToCode(wallMat);
-    const levels =
-      typeof b.levels === 'number' && Number.isFinite(b.levels) && b.levels >= 1
-        ? Math.min(20, Math.round(b.levels))
-        : Math.max(1, Math.round(structH / 3.1));
+    const facadeBase = FACADE_PALETTE[Math.floor(hash * FACADE_PALETTE.length) % FACADE_PALETTE.length];
+    const roofBase = ROOF_PALETTE[Math.floor(((hash * 7.31) % 1) * ROOF_PALETTE.length) % ROOF_PALETTE.length];
 
-    const facadeCol = facadeColorForMat(wallMat, hash);
-    const parsedRoof = parseHexColorRgb(b.roofColor);
-    const roofBase =
-      parsedRoof ??
-      ROOF_PALETTE[Math.floor(((hash * 7.31) % 1) * ROOF_PALETTE.length) % ROOF_PALETTE.length];
-    const roofCol: [number, number, number] = parsedRoof
-      ? roofBase
-      : [
-          Math.min(1, roofBase[0] * (0.94 + 0.12 * hash)),
-          Math.min(1, roofBase[1] * (0.94 + 0.12 * hash)),
-          Math.min(1, roofBase[2] * (0.94 + 0.12 * hash)),
-        ];
+    // Subtle tonal micro-variation per building
+    const tint = 0.94 + 0.12 * ((hash * 13.7) % 1);
+    const facadeCol: [number, number, number] = [
+      Math.min(1, facadeBase[0] * tint),
+      Math.min(1, facadeBase[1] * tint),
+      Math.min(1, facadeBase[2] * tint),
+    ];
+    const roofCol: [number, number, number] = [
+      Math.min(1, roofBase[0] * (0.95 + 0.1 * hash)),
+      Math.min(1, roofBase[1] * (0.95 + 0.1 * hash)),
+      Math.min(1, roofBase[2] * (0.95 + 0.1 * hash)),
+    ];
 
-    const obb = computeMinObbXZ(poly);
-    const convex = isConvexCCWFromUp(poly);
-    const roofShape = inferRoofShape(b, n, obb, hash);
+    const canPitch =
+      b.roofStyle === 'pitched' && n <= 8 && isConvexCCWFromUp(poly);
 
-    const hasPitchedRoof = roofShape !== 'flat' && n <= 10;
+    let hWall = totalH;
     let hRidge = 0;
-    if (hasPitchedRoof) {
-      if (typeof b.roofHeightM === 'number' && Number.isFinite(b.roofHeightM) && b.roofHeightM > 0.4) {
-        hRidge = Math.max(0.9, Math.min(7.5, Math.min(b.roofHeightM, structH * 0.62)));
-      } else {
-        hRidge = Math.max(1.5, Math.min(4.8, 0.30 * obb.lenV));
-      }
+    let obb: Obb2D | null = null;
+    if (canPitch) {
+      obb = computeMinObbXZ(poly);
+      hRidge = Math.max(1.4, Math.min(4.5, 0.28 * obb.lenV));
+      hWall = Math.max(2.8, totalH - hRidge);
     }
-    const hWall = hasPitchedRoof ? Math.max(2.6, structH - hRidge) : structH;
-    const baseAnchor = minHeightM > 0.05 ? yRefM : yMin - FOUNDATION_SKIRT_M;
-    const baseOffset = minHeightM > 0.05 ? minHeightM : 0;
-    const eaveOffset = minHeightM + hWall;
-    const ridgeTopOffset = eaveOffset + hRidge;
 
-    // Helper for skillion per-vertex top height along OBB short axis (`v`)
-    const skillionOffsetAt = (x: number, z: number): number => {
-      const v = x * obb.vx + z * obb.vz;
-      const frac = obb.lenV > 1e-3 ? Math.max(0, Math.min(1, (v - obb.minV) / obb.lenV)) : 0;
-      return eaveOffset + frac * hRidge;
-    };
-
-    // 1. Extrude perimeter walls from foundation skirt (or `minHeightM`) up to eaves
+    // 1. Extrude perimeter walls from foundation skirt (`yBaseM`, offset 0) up to eaves (`yRefM`, offset `hWall`)
     let perimU = 0;
-    const edgeU0 = new Float32Array(n);
-    const edgeU1 = new Float32Array(n);
     for (let i = 0; i < n; i++) {
       const a = poly[i];
       const c = poly[(i + 1) % n];
@@ -877,83 +440,71 @@ export function buildMergedBuildingsGeometry(
       const edgeLen = Math.hypot(dx, dz);
       if (edgeLen < 1e-4) continue;
 
+      // For CCW viewed from +Y, outward horizontal normal is (dz, 0, -dx) normalized
       const nx = dz / edgeLen;
       const nz = -dx / edgeLen;
       const u0 = perimU;
       const u1 = perimU + edgeLen;
-      edgeU0[i] = u0;
-      edgeU1[i] = u1;
       perimU = u1;
 
-      const topA = roofShape === 'skillion' && convex ? skillionOffsetAt(a[0], a[1]) : eaveOffset;
-      const topC = roofShape === 'skillion' && convex ? skillionOffsetAt(c[0], c[1]) : eaveOffset;
-
-      pushVerticalWallQuad(
+      // Wall quad = 2 triangles with outward normal
+      pushTri(
         buf,
         a[0],
+        yBaseM,
+        0,
         a[1],
-        c[0],
-        c[1],
-        baseAnchor,
-        baseOffset,
-        yRefM,
-        topA,
-        topC,
         u0,
+        c[0],
+        yBaseM,
+        0,
+        c[1],
+        u1,
+        c[0],
+        yRefM,
+        hWall,
+        c[1],
         u1,
         nx,
+        0,
         nz,
         facadeCol,
+        0,
         hash,
-        wallMatCode,
-        eaveOffset,
-        minHeightM,
-        levels,
+      );
+      pushTri(
+        buf,
+        a[0],
+        yBaseM,
+        0,
+        a[1],
+        u0,
+        c[0],
+        yRefM,
+        hWall,
+        c[1],
+        u1,
+        a[0],
+        yRefM,
+        hWall,
+        a[1],
+        u0,
+        nx,
+        0,
+        nz,
+        facadeCol,
+        0,
+        hash,
       );
     }
 
-    // 2. Build roof: 0.75 m eave overhangs, closed gables, hipped, skillion, L/U chalet, or flat
-    if (roofShape === 'skillion' && convex) {
-      const eavePoly = offsetPolygonCCW(poly, EAVE_OVERHANG_M);
-      const contour = eavePoly.map(([x, z]) => new THREE.Vector2(x, z));
-      const faces = THREE.ShapeUtils.triangulateShape(contour, []);
-      for (const [ia, ib, ic] of faces) {
-        const pA = eavePoly[ia];
-        const pB = eavePoly[ib];
-        const pC = eavePoly[ic];
-        pushOrientedRoofTri(
-          buf,
-          pA[0],
-          yRefM,
-          skillionOffsetAt(pA[0], pA[1]) - EAVE_DROP_M * 0.5,
-          pA[1],
-          pB[0],
-          yRefM,
-          skillionOffsetAt(pB[0], pB[1]) - EAVE_DROP_M * 0.5,
-          pB[1],
-          pC[0],
-          yRefM,
-          skillionOffsetAt(pC[0], pC[1]) - EAVE_DROP_M * 0.5,
-          pC[1],
-          roofCol,
-          hash,
-          wallMatCode,
-          eaveOffset,
-          minHeightM,
-          levels,
-        );
-      }
-      if (isSynthetic) builtSyntheticStations++;
-      else builtCount++;
-      continue;
-    }
-
-    if (hasPitchedRoof && convex && n <= 8) {
-      const eavePoly = offsetPolygonCCW(poly, EAVE_OVERHANG_M);
-      const eaveOuterOffset = eaveOffset - EAVE_DROP_M;
+    // 2. Build roof: pitched alpine chalet hipped/gable roof OR flat triangulated roof
+    if (canPitch && obb) {
       const uMid = 0.5 * (obb.minU + obb.maxU);
+      const ridgeTopOffset = hWall + hRidge;
 
-      if (roofShape !== 'pyramidal' && n >= 4 && obb.lenU > obb.lenV * 1.12) {
+      // Decide between elongated ridge-line chalet roof vs pyramid roof (near-square / triangle)
+      if (n >= 4 && obb.lenU > obb.lenV * 1.15) {
         const sideIdx = new Int8Array(n);
         let transitions = 0;
         let sum0X = 0;
@@ -982,196 +533,11 @@ export function buildMergedBuildingsGeometry(
         }
 
         if (transitions === 2 && cnt0 >= 1 && cnt1 >= 1) {
+          // Compute guaranteed-interior ridge endpoints along the long axis
           const half0X = sum0X / cnt0;
           const half0Z = sum0Z / cnt0;
           const half1X = sum1X / cnt1;
           const half1Z = sum1Z / cnt1;
-
-          if (roofShape === 'gabled') {
-            // Classic 2-slope Alpine chalet: closed vertical gable end walls + 0.75 m eave overhangs!
-            const axisDx = half1X - half0X;
-            const axisDz = half1Z - half0Z;
-            const axisLen = Math.hypot(axisDx, axisDz) || 1;
-            const axX = axisDx / axisLen;
-            const axZ = axisDz / axisLen;
-
-            // Roof ridge extends outward by EAVE_OVERHANG_M past both gable walls
-            const r0ExtX = half0X - axX * EAVE_OVERHANG_M;
-            const r0ExtZ = half0Z - axZ * EAVE_OVERHANG_M;
-            const r1ExtX = half1X + axX * EAVE_OVERHANG_M;
-            const r1ExtZ = half1Z + axZ * EAVE_OVERHANG_M;
-
-            for (let i = 0; i < n; i++) {
-              const j = (i + 1) % n;
-              const sa = sideIdx[i];
-              const sc = sideIdx[j];
-              const aWall = poly[i];
-              const cWall = poly[j];
-              const aEave = eavePoly[i];
-              const cEave = eavePoly[j];
-
-              if (sa === 0 && sc === 0) {
-                // Closed vertical gable triangle wall (`isRoof = 0`, wall material!)
-                const dx = cWall[0] - aWall[0];
-                const dz = cWall[1] - aWall[1];
-                const len = Math.hypot(dx, dz) || 1;
-                pushTri(
-                  buf,
-                  aWall[0],
-                  yRefM,
-                  eaveOffset,
-                  aWall[1],
-                  edgeU0[i],
-                  cWall[0],
-                  yRefM,
-                  eaveOffset,
-                  cWall[1],
-                  edgeU1[i],
-                  half0X,
-                  yRefM,
-                  ridgeTopOffset,
-                  half0Z,
-                  0.5 * (edgeU0[i] + edgeU1[i]),
-                  dz / len,
-                  0,
-                  -dx / len,
-                  facadeCol,
-                  0,
-                  hash,
-                  wallMatCode,
-                  ridgeTopOffset,
-                  minHeightM,
-                  levels,
-                );
-              } else if (sa === 1 && sc === 1) {
-                // Opposite closed vertical gable triangle wall
-                const dx = cWall[0] - aWall[0];
-                const dz = cWall[1] - aWall[1];
-                const len = Math.hypot(dx, dz) || 1;
-                pushTri(
-                  buf,
-                  aWall[0],
-                  yRefM,
-                  eaveOffset,
-                  aWall[1],
-                  edgeU0[i],
-                  cWall[0],
-                  yRefM,
-                  eaveOffset,
-                  cWall[1],
-                  edgeU1[i],
-                  half1X,
-                  yRefM,
-                  ridgeTopOffset,
-                  half1Z,
-                  0.5 * (edgeU0[i] + edgeU1[i]),
-                  dz / len,
-                  0,
-                  -dx / len,
-                  facadeCol,
-                  0,
-                  hash,
-                  wallMatCode,
-                  ridgeTopOffset,
-                  minHeightM,
-                  levels,
-                );
-              } else if (sa === 0 && sc === 1) {
-                // Long eave overhanging roof plane (aEave -> cEave -> r1Ext -> r0Ext)
-                pushOrientedRoofTri(
-                  buf,
-                  aEave[0],
-                  yRefM,
-                  eaveOuterOffset,
-                  aEave[1],
-                  cEave[0],
-                  yRefM,
-                  eaveOuterOffset,
-                  cEave[1],
-                  r1ExtX,
-                  yRefM,
-                  ridgeTopOffset,
-                  r1ExtZ,
-                  roofCol,
-                  hash,
-                  wallMatCode,
-                  eaveOffset,
-                  minHeightM,
-                  levels,
-                );
-                pushOrientedRoofTri(
-                  buf,
-                  aEave[0],
-                  yRefM,
-                  eaveOuterOffset,
-                  aEave[1],
-                  r1ExtX,
-                  yRefM,
-                  ridgeTopOffset,
-                  r1ExtZ,
-                  r0ExtX,
-                  yRefM,
-                  ridgeTopOffset,
-                  r0ExtZ,
-                  roofCol,
-                  hash,
-                  wallMatCode,
-                  eaveOffset,
-                  minHeightM,
-                  levels,
-                );
-              } else {
-                // Opposite long eave overhanging roof plane (aEave -> cEave -> r0Ext -> r1Ext)
-                pushOrientedRoofTri(
-                  buf,
-                  aEave[0],
-                  yRefM,
-                  eaveOuterOffset,
-                  aEave[1],
-                  cEave[0],
-                  yRefM,
-                  eaveOuterOffset,
-                  cEave[1],
-                  r0ExtX,
-                  yRefM,
-                  ridgeTopOffset,
-                  r0ExtZ,
-                  roofCol,
-                  hash,
-                  wallMatCode,
-                  eaveOffset,
-                  minHeightM,
-                  levels,
-                );
-                pushOrientedRoofTri(
-                  buf,
-                  aEave[0],
-                  yRefM,
-                  eaveOuterOffset,
-                  aEave[1],
-                  r0ExtX,
-                  yRefM,
-                  ridgeTopOffset,
-                  r0ExtZ,
-                  r1ExtX,
-                  yRefM,
-                  ridgeTopOffset,
-                  r1ExtZ,
-                  roofCol,
-                  hash,
-                  wallMatCode,
-                  eaveOffset,
-                  minHeightM,
-                  levels,
-                );
-              }
-            }
-            if (isSynthetic) builtSyntheticStations++;
-            else builtCount++;
-            continue;
-          }
-
-          // Hipped 4-slope alpine chalet roof with 0.75 m eave overhangs all around
           const pull = Math.min(0.32, (obb.lenV / Math.max(obb.lenU, 0.1)) * 0.35);
           const r0x = half0X + (b.centroidXM - half0X) * pull;
           const r0z = half0Z + (b.centroidZM - half0Z) * pull;
@@ -1180,8 +546,8 @@ export function buildMergedBuildingsGeometry(
 
           for (let i = 0; i < n; i++) {
             const j = (i + 1) % n;
-            const a = eavePoly[i];
-            const c = eavePoly[j];
+            const a = poly[i];
+            const c = poly[j];
             const sa = sideIdx[i];
             const sc = sideIdx[j];
             if (sa === 0 && sc === 0) {
@@ -1189,11 +555,11 @@ export function buildMergedBuildingsGeometry(
                 buf,
                 a[0],
                 yRefM,
-                eaveOuterOffset,
+                hWall,
                 a[1],
                 c[0],
                 yRefM,
-                eaveOuterOffset,
+                hWall,
                 c[1],
                 r0x,
                 yRefM,
@@ -1201,21 +567,17 @@ export function buildMergedBuildingsGeometry(
                 r0z,
                 roofCol,
                 hash,
-                wallMatCode,
-                eaveOffset,
-                minHeightM,
-                levels,
               );
             } else if (sa === 1 && sc === 1) {
               pushOrientedRoofTri(
                 buf,
                 a[0],
                 yRefM,
-                eaveOuterOffset,
+                hWall,
                 a[1],
                 c[0],
                 yRefM,
-                eaveOuterOffset,
+                hWall,
                 c[1],
                 r1x,
                 yRefM,
@@ -1223,21 +585,18 @@ export function buildMergedBuildingsGeometry(
                 r1z,
                 roofCol,
                 hash,
-                wallMatCode,
-                eaveOffset,
-                minHeightM,
-                levels,
               );
             } else if (sa === 0 && sc === 1) {
+              // Long eave slope quad (a -> c -> R1 -> R0)
               pushOrientedRoofTri(
                 buf,
                 a[0],
                 yRefM,
-                eaveOuterOffset,
+                hWall,
                 a[1],
                 c[0],
                 yRefM,
-                eaveOuterOffset,
+                hWall,
                 c[1],
                 r1x,
                 yRefM,
@@ -1245,16 +604,12 @@ export function buildMergedBuildingsGeometry(
                 r1z,
                 roofCol,
                 hash,
-                wallMatCode,
-                eaveOffset,
-                minHeightM,
-                levels,
               );
               pushOrientedRoofTri(
                 buf,
                 a[0],
                 yRefM,
-                eaveOuterOffset,
+                hWall,
                 a[1],
                 r1x,
                 yRefM,
@@ -1266,21 +621,18 @@ export function buildMergedBuildingsGeometry(
                 r0z,
                 roofCol,
                 hash,
-                wallMatCode,
-                eaveOffset,
-                minHeightM,
-                levels,
               );
             } else {
+              // Opposite long eave slope quad (a -> c -> R0 -> R1)
               pushOrientedRoofTri(
                 buf,
                 a[0],
                 yRefM,
-                eaveOuterOffset,
+                hWall,
                 a[1],
                 c[0],
                 yRefM,
-                eaveOuterOffset,
+                hWall,
                 c[1],
                 r0x,
                 yRefM,
@@ -1288,16 +640,12 @@ export function buildMergedBuildingsGeometry(
                 r0z,
                 roofCol,
                 hash,
-                wallMatCode,
-                eaveOffset,
-                minHeightM,
-                levels,
               );
               pushOrientedRoofTri(
                 buf,
                 a[0],
                 yRefM,
-                eaveOuterOffset,
+                hWall,
                 a[1],
                 r0x,
                 yRefM,
@@ -1309,32 +657,27 @@ export function buildMergedBuildingsGeometry(
                 r1z,
                 roofCol,
                 hash,
-                wallMatCode,
-                eaveOffset,
-                minHeightM,
-                levels,
               );
             }
           }
-          if (isSynthetic) builtSyntheticStations++;
-          else builtCount++;
+          builtCount++;
           continue;
         }
       }
 
-      // Near-square / triangular convex alpine pyramid roof with 0.75 m eave overhang
+      // Near-square / triangular convex alpine pyramid roof
       for (let i = 0; i < n; i++) {
-        const a = eavePoly[i];
-        const c = eavePoly[(i + 1) % n];
+        const a = poly[i];
+        const c = poly[(i + 1) % n];
         pushOrientedRoofTri(
           buf,
           a[0],
           yRefM,
-          eaveOuterOffset,
+          hWall,
           a[1],
           c[0],
           yRefM,
-          eaveOuterOffset,
+          hWall,
           c[1],
           b.centroidXM,
           yRefM,
@@ -1342,153 +685,37 @@ export function buildMergedBuildingsGeometry(
           b.centroidZM,
           roofCol,
           hash,
-          wallMatCode,
-          eaveOffset,
-          minHeightM,
-          levels,
         );
       }
-      if (isSynthetic) builtSyntheticStations++;
-      else builtCount++;
-      continue;
-    }
-
-    // Non-convex L/U-shaped chalets (`<= 10` vertices, pitched): stepped hipped crown + inner ridge cap
-    if (hasPitchedRoof && !convex && n <= 10) {
-      const insetM = Math.max(0.85, Math.min(2.2, obb.lenV * 0.22));
-      const innerPoly = offsetPolygonCCW(poly, -insetM);
-      const innerArea2 = signedArea2XZ(innerPoly);
-      let innerValid = innerArea2 < -0.5;
-      if (innerValid) {
-        for (let i = 0; i < n; i++) {
-          if (!isPointInPolyXZ(innerPoly[i][0], innerPoly[i][1], poly)) {
-            innerValid = false;
-            break;
-          }
-        }
-      }
-
-      if (innerValid) {
-        const eavePoly = offsetPolygonCCW(poly, EAVE_OVERHANG_M * 0.85);
-        const eaveOuterOffset = eaveOffset - EAVE_DROP_M * 0.8;
-        const crownOffset = eaveOffset + hRidge * 0.88;
-
-        for (let i = 0; i < n; i++) {
-          const j = (i + 1) % n;
-          const a = eavePoly[i];
-          const c = eavePoly[j];
-          const qa = innerPoly[i];
-          const qc = innerPoly[j];
-          pushOrientedRoofTri(
-            buf,
-            a[0],
-            yRefM,
-            eaveOuterOffset,
-            a[1],
-            c[0],
-            yRefM,
-            eaveOuterOffset,
-            c[1],
-            qc[0],
-            yRefM,
-            crownOffset,
-            qc[1],
-            roofCol,
-            hash,
-            wallMatCode,
-            eaveOffset,
-            minHeightM,
-            levels,
-          );
-          pushOrientedRoofTri(
-            buf,
-            a[0],
-            yRefM,
-            eaveOuterOffset,
-            a[1],
-            qc[0],
-            yRefM,
-            crownOffset,
-            qc[1],
-            qa[0],
-            yRefM,
-            crownOffset,
-            qa[1],
-            roofCol,
-            hash,
-            wallMatCode,
-            eaveOffset,
-            minHeightM,
-            levels,
-          );
-        }
-
-        const innerContour = innerPoly.map(([x, z]) => new THREE.Vector2(x, z));
-        const innerFaces = THREE.ShapeUtils.triangulateShape(innerContour, []);
-        for (const [ia, ib, ic] of innerFaces) {
-          const pA = innerPoly[ia];
-          const pB = innerPoly[ib];
-          const pC = innerPoly[ic];
-          pushOrientedRoofTri(
-            buf,
-            pA[0],
-            yRefM,
-            crownOffset,
-            pA[1],
-            pB[0],
-            yRefM,
-            crownOffset,
-            pB[1],
-            pC[0],
-            yRefM,
-            crownOffset,
-            pC[1],
-            roofCol,
-            hash,
-            wallMatCode,
-            eaveOffset,
-            minHeightM,
-            levels,
-          );
-        }
-        if (isSynthetic) builtSyntheticStations++;
-        else builtCount++;
-        continue;
+    } else {
+      // Flat roof triangulated cleanly with THREE.ShapeUtils.triangulateShape
+      const contour = poly.map(([x, z]) => new THREE.Vector2(x, z));
+      const faces = THREE.ShapeUtils.triangulateShape(contour, []);
+      for (const [ia, ib, ic] of faces) {
+        const a = poly[ia];
+        const pB = poly[ib];
+        const pC = poly[ic];
+        pushOrientedRoofTri(
+          buf,
+          a[0],
+          yRefM,
+          hWall,
+          a[1],
+          pB[0],
+          yRefM,
+          hWall,
+          pB[1],
+          pC[0],
+          yRefM,
+          hWall,
+          pC[1],
+          roofCol,
+          hash,
+        );
       }
     }
 
-    // Flat roof triangulated cleanly with THREE.ShapeUtils.triangulateShape
-    const contour = poly.map(([x, z]) => new THREE.Vector2(x, z));
-    const faces = THREE.ShapeUtils.triangulateShape(contour, []);
-    for (const [ia, ib, ic] of faces) {
-      const a = poly[ia];
-      const pB = poly[ib];
-      const pC = poly[ic];
-      pushOrientedRoofTri(
-        buf,
-        a[0],
-        yRefM,
-        eaveOffset,
-        a[1],
-        pB[0],
-        yRefM,
-        eaveOffset,
-        pB[1],
-        pC[0],
-        yRefM,
-        eaveOffset,
-        pC[1],
-        roofCol,
-        hash,
-        wallMatCode,
-        eaveOffset,
-        minHeightM,
-        levels,
-      );
-    }
-
-    if (isSynthetic) builtSyntheticStations++;
-    else builtCount++;
+    builtCount++;
   }
 
   const geometry = new THREE.BufferGeometry();
@@ -1497,20 +724,14 @@ export function buildMergedBuildingsGeometry(
   geometry.setAttribute('color', new THREE.Float32BufferAttribute(buf.colors, 3));
   geometry.setAttribute('aElevAnchor', new THREE.Float32BufferAttribute(buf.elevAnchors, 2));
   geometry.setAttribute('aBuildingData', new THREE.Float32BufferAttribute(buf.buildingData, 3));
-  geometry.setAttribute('aArchMeta', new THREE.Float32BufferAttribute(buf.archMeta, 4));
   geometry.computeBoundingSphere();
 
-  return {
-    geometry,
-    count: builtCount,
-    syntheticStationCount: builtSyntheticStations,
-  };
+  return { geometry, count: builtCount };
 }
 
 const BUILDING_VERTEX_SHADER = /* glsl */ `
   attribute vec2 aElevAnchor;   // x = terrain anchor elevation (m), y = architectural height offset (m)
   attribute vec3 aBuildingData; // x = isRoof (0|1), y = wall perimeter U (m), z = building hash [0,1)
-  attribute vec4 aArchMeta;     // x = wallMatCode (0..4), y = eaveTopOffsetM, z = minHeightM, w = levels
 
   uniform float uExag;
 
@@ -1522,7 +743,6 @@ const BUILDING_VERTEX_SHADER = /* glsl */ `
   varying float vWallUM;
   varying float vIsRoof;
   varying float vHash;
-  varying vec4 vArchMeta;
 
   void main() {
     vColor = color;
@@ -1531,7 +751,6 @@ const BUILDING_VERTEX_SHADER = /* glsl */ `
     vHash = aBuildingData.z;
     vArchHeightM = aElevAnchor.y;
     vElevM = aElevAnchor.x + aElevAnchor.y;
-    vArchMeta = aArchMeta;
 
     // Terrain foundation tracks exact uExag (zero floating on slopes);
     // architectural roof/wall proportions scale softly so chalets never stretch into spikes.
@@ -1554,9 +773,6 @@ const BUILDING_FRAGMENT_SHADER = /* glsl */ `
   uniform int uLightTheme;
   uniform int uSnowlineEnabled;
   uniform float uSnowlineM;
-  uniform float uSnowpackActive; // 0.0 = stylized winter default, 1.0 = driven by real snowDepthCm
-  uniform float uSnowpackCover;  // 0.0 = dry bare summer roof .. 1.0 = deep winter snow cushion
-  uniform float uSnowpackBaseM;  // estimated ground snowpack base elevation (m)
   uniform float uEmissiveStrength;
   uniform vec3 uSunDir;
   uniform vec3 uSunColor;
@@ -1572,27 +788,6 @@ const BUILDING_FRAGMENT_SHADER = /* glsl */ `
   varying float vWallUM;
   varying float vIsRoof;
   varying float vHash;
-  varying vec4 vArchMeta;
-
-  // Exact IEC 61966-2-1 inverse decoding linear THREE.Color uniforms back to sRGB
-  vec3 linearToSrgb(vec3 c) {
-    vec3 clamped = max(c, vec3(0.0));
-    vec3 lo = clamped * 12.92;
-    vec3 hi = 1.055 * pow(clamped, vec3(1.0 / 2.4)) - 0.055;
-    return mix(lo, hi, step(vec3(0.0031308), clamped));
-  }
-
-  // Gentle C1 hue-preserving Naka-Rushton highlight shoulder matching terrainShader.ts
-  vec3 filmCurve(vec3 c) {
-    vec3 pos = max(c, vec3(0.0));
-    float peak = max(pos.r, max(pos.g, pos.b));
-    if (peak <= 0.76) {
-      return pos;
-    }
-    float x = peak - 0.76;
-    float mapped = 0.76 + (0.24 * x) / (0.26 + x);
-    return pos * (mapped / peak);
-  }
 
   float hash21(vec2 p) {
     p = fract(p * vec2(127.1, 311.7));
@@ -1602,139 +797,69 @@ const BUILDING_FRAGMENT_SHADER = /* glsl */ `
 
   void main() {
     vec3 n = normalize(vWorldNormal);
-    vec3 sunDir = normalize(uSunDir);
-    // 100% Matte wrap-diffuse scale-model lighting (ZERO specular glare; REQ-MAQ-03)
-    float wrapDiff = clamp((dot(n, sunDir) + 0.26) / 1.26, 0.0, 1.0);
+    float diff = max(dot(n, normalize(uSunDir)), 0.0);
     float skyFill = 0.5 + 0.5 * n.y;
 
-    vec3 sunColSrgb = linearToSrgb(uSunColor);
-    vec3 ambColSrgb = linearToSrgb(uAmbientColor);
     vec3 baseCol = vColor;
-    float emissiveBoost = 0.0;
-    vec3 emissiveCol = vec3(0.0);
 
+    // Roof snow dusting above rain-snow line or in winter atmospheric moods
     if (vIsRoof > 0.5) {
-      // Real Ground Snowpack coupling on roofs (REQ-BLD-08, REQ-MAQ-03):
-      // 0 cm summer -> clean matte slate/shingle/terracotta; winter -> velvety porcelain snow cushion!
       float roofSnow = 0.0;
-      if (uSnowpackActive > 0.5) {
-        float cover = clamp(uSnowpackCover, 0.0, 1.0);
-        if (cover > 0.001) {
-          float elevMask = smoothstep(uSnowpackBaseM - 120.0, uSnowpackBaseM + 140.0, vElevM);
-          float pitchHold = smoothstep(0.28, 0.84, n.y);
-          roofSnow = clamp(cover * 1.12, 0.0, 1.0) * elevMask * pitchHold;
-        }
+      if (uMood == 1 || uMood == 3) {
+        roofSnow = 0.68;
+      } else if (uMood == 2 || uMood == 4) {
+        roofSnow = 0.45;
       } else {
-        if (uMood == 1 || uMood == 3) {
-          roofSnow = 0.72 * smoothstep(0.25, 0.82, n.y);
-        } else if (uMood == 2 || uMood == 4) {
-          roofSnow = 0.48 * smoothstep(0.25, 0.82, n.y);
-        } else {
-          roofSnow = (uLightTheme == 1 ? 0.20 : 0.26) * smoothstep(0.25, 0.82, n.y);
-        }
-        if (uSnowlineEnabled == 1 && vElevM < uSnowlineM) {
-          roofSnow *= 0.12;
-        }
+        roofSnow = uLightTheme == 1 ? 0.20 : 0.28;
       }
-
+      if (uSnowlineEnabled == 1 && vElevM < uSnowlineM) {
+        roofSnow *= 0.12;
+      }
       vec3 snowRoofCol = uMood == 4
-        ? vec3(0.58, 0.70, 0.86)
-        : (uMood == 2 ? vec3(0.95, 0.88, 0.84) : vec3(0.945, 0.961, 0.976));
-      baseCol = mix(baseCol, snowRoofCol, roofSnow);
-    } else {
-      // Clean Apple Maps 3D / Wood-and-Plaster Architectural Maquette Facade (REQ-MAQ-03)
-      float matCode = vArchMeta.x;
-      float eaveTopM = vArchMeta.y;
-      float minHeightM = vArchMeta.z;
-      float hLocalM = max(0.0, vArchHeightM - minHeightM);
-      float storyH = (matCode > 3.5) ? 3.5 : 3.10;
-      float bayW = (matCode > 3.5) ? 2.5 : (matCode > 2.5 ? 2.4 : 2.75);
-
-      float fwU = max(fwidth(vWallUM), 0.02);
-      float fwH = max(fwidth(vArchHeightM), 0.02);
-      float fwGrid = max(fwU / bayW, fwH / storyH);
-      float detailFade = 1.0 - smoothstep(0.24, 0.85, fwGrid);
-
-      // 1. Delicate minimal stone base plinth (0..2.4 m on ground-anchored volumes)
-      if (minHeightM < 0.2 && hLocalM < 2.5) {
-        float plinthMask = 1.0 - smoothstep(2.1, 2.5, hLocalM);
-        vec3 plinthTone = mix(baseCol * 0.86, vec3(0.68, 0.70, 0.72), 0.45);
-        baseCol = mix(baseCol, plinthTone, plinthMask * (matCode > 3.5 ? 0.35 : 0.65));
-      }
-
-      // 2. Hairline minimal story / balcony floor shadow lines
-      float fy = fract(hLocalM / storyH);
-      float fx = fract(vWallUM / bayW);
-      if (hLocalM > 2.5 && hLocalM < eaveTopM - 0.5 && detailFade > 0.01) {
-        float slabLine = 1.0 - smoothstep(0.0, 0.08, fy);
-        baseCol *= 1.0 - slabLine * 0.085 * detailFade;
-      }
-
-      // 3. Ultra-understated low-contrast daytime window recesses + warm twilight/night miniature glow
-      if (hLocalM > 1.3 && hLocalM < eaveTopM - 0.5) {
-        float floorIdx = floor(hLocalM / storyH);
-        float bayIdx = floor(vWallUM / bayW);
-
-        float xPad = (matCode > 2.5) ? 0.16 : 0.26;
-        float yBot = (matCode > 3.5) ? 0.22 : 0.28;
-        float yTop = (matCode > 3.5) ? 0.80 : 0.72;
-
-        float winBox =
-          smoothstep(yBot, yBot + 0.07, fy) * (1.0 - smoothstep(yTop - 0.07, yTop, fy)) *
-          smoothstep(xPad, xPad + 0.07, fx) * (1.0 - smoothstep(1.0 - xPad - 0.07, 1.0 - xPad, fx));
-
-        // Subtle muted architectural recess in daytime (NO busy dark checkerboard!)
-        float paneMask = winBox * detailFade;
-        if (paneMask > 0.01) {
-          vec3 recessCol = (uMood == 4)
-            ? baseCol * vec3(0.45, 0.52, 0.68)
-            : mix(baseCol * 0.78, vec3(0.56, 0.62, 0.69), 0.35);
-          float recessWeight = (matCode > 3.5) ? 0.58 : 0.42;
-          baseCol = mix(baseCol, recessCol, paneMask * recessWeight);
-        }
-
-        // Cozy warm miniature amber window glow in alpenglow & night_ski
-        if (uEmissiveStrength > 0.01) {
-          float winSeed = hash21(vec2(bayIdx + vHash * 43.0, floorIdx + vHash * 29.0));
-          float litThreshold = (matCode > 3.5) ? 0.25 : (uMood == 4 ? 0.36 : 0.52);
-          float isLit = step(litThreshold, winSeed);
-
-          vec3 amberA = vec3(0.96, 0.64, 0.16);
-          vec3 amberB = vec3(0.99, 0.89, 0.60);
-          vec3 winCol = mix(amberA, amberB, hash21(vec2(bayIdx * 1.7, floorIdx + vHash * 11.0)));
-
-          float closeGlow = winBox * isLit * 1.18;
-          float farGlow = (0.14 + 0.14 * vHash) * smoothstep(0.2, 0.85, hash21(vec2(vHash * 97.0, 1.3)));
-          emissiveBoost = mix(farGlow, closeGlow, detailFade) * uEmissiveStrength;
-          emissiveCol = winCol;
-        }
-      }
-
-      // 4. Crisp subtle under-eaves ambient occlusion shadow (1.0 m)
-      float distBelowEave = max(0.0, eaveTopM - vArchHeightM);
-      float eaveAO = mix(0.72, 1.0, smoothstep(0.0, 1.0, distBelowEave));
-      baseCol *= eaveAO;
+        ? vec3(0.56, 0.68, 0.84)
+        : (uMood == 2 ? vec3(0.95, 0.86, 0.82) : vec3(0.90, 0.94, 0.98));
+      baseCol = mix(baseCol, snowRoofCol, roofSnow * smoothstep(0.15, 0.75, n.y));
     }
 
-    vec3 lighting = ambColSrgb * (0.56 + 0.32 * skyFill) + sunColSrgb * (0.76 * wrapDiff);
-    vec3 col = baseCol * lighting;
+    vec3 col = baseCol * (uAmbientColor * (0.62 + 0.38 * skyFill) + uSunColor * (0.78 * diff));
 
-    if (emissiveBoost > 0.001) {
-      col += emissiveCol * emissiveBoost;
+    // Subtle warm amber chalet windows & cozy facade glow in alpenglow & night_ski (REQ-BLD-03)
+    if (uEmissiveStrength > 0.01 && vIsRoof < 0.5 && vArchHeightM > 1.2) {
+      float floorIdx = floor(vElevM / 3.1);
+      float bayIdx = floor(vWallUM / 2.7);
+      float fy = fract(vElevM / 3.1);
+      float fx = fract(vWallUM / 2.7);
+
+      // Anti-aliased procedural window grid fading smoothly into warm village twinkle at overview distance
+      float fw = max(fwidth(vWallUM) / 2.7, fwidth(vElevM) / 3.1);
+      float detailFade = 1.0 - smoothstep(0.28, 0.95, fw);
+
+      float winBox =
+        smoothstep(0.24, 0.32, fy) * (1.0 - smoothstep(0.68, 0.76, fy)) *
+        smoothstep(0.24, 0.32, fx) * (1.0 - smoothstep(0.68, 0.76, fx));
+
+      float winSeed = hash21(vec2(bayIdx + vHash * 43.0, floorIdx + vHash * 29.0));
+      float litThreshold = uMood == 4 ? 0.34 : 0.52;
+      float isLit = step(litThreshold, winSeed);
+
+      vec3 amberA = vec3(0.96, 0.62, 0.09); // #f59e0b
+      vec3 amberB = vec3(0.99, 0.89, 0.56); // #fde68a
+      vec3 winCol = mix(amberA, amberB, hash21(vec2(bayIdx * 1.7, floorIdx + vHash * 11.0)));
+
+      // Crisp windows up close + subtle warm village glow at long range
+      float closeGlow = winBox * isLit * 1.25;
+      float farGlow = (0.16 + 0.16 * vHash) * smoothstep(0.2, 0.85, hash21(vec2(vHash * 97.0, 1.3)));
+      float glowMask = mix(farGlow, closeGlow, detailFade);
+
+      col += winCol * glowMask * uEmissiveStrength;
     }
 
-    if (uMood > 0) {
-      col = filmCurve(col);
-    }
-
-    // Cohesive sRGB atmospheric perspective matching terrainShader.ts (zero linear blackout!)
+    // Cohesive fog matching terrainShader.ts
     if (uFogDensity > 0.00001) {
       float dist = length(cameraPosition - vWorldPos);
-      float valleyWeight = 1.0 - smoothstep(1100.0, 2900.0, vElevM);
-      float altFogScale = mix(0.76, 1.24, valleyWeight);
-      float fd = dist * uFogDensity * 0.52 * altFogScale;
+      float fd = dist * uFogDensity;
       float fogFactor = 1.0 - exp(-(fd * fd));
-      col = mix(col, linearToSrgb(uFogColor), clamp(fogFactor, 0.0, 0.36));
+      col = mix(col, uFogColor, clamp(fogFactor, 0.0, 0.84));
     }
 
     gl_FragColor = vec4(col, 1.0);
@@ -1786,15 +911,9 @@ export function createBuildingsLayer(
     lightTheme: boolean;
     snowlineEnabled: boolean;
     snowlineM: number;
-    lifts?: VectorLift3D[];
-    snowpack?: { active: boolean; cover: number; baseM: number };
   },
 ): BuildingsLayer {
-  const { geometry, count, syntheticStationCount } = buildMergedBuildingsGeometry(
-    footprints,
-    pack,
-    opts.lifts,
-  );
+  const { geometry, count } = buildMergedBuildingsGeometry(footprints, pack);
   const lightCfg = moodBuildingLighting(opts.mood, opts.lightTheme);
 
   const material = new THREE.ShaderMaterial({
@@ -1807,9 +926,6 @@ export function createBuildingsLayer(
       uLightTheme: { value: opts.lightTheme ? 1 : 0 },
       uSnowlineEnabled: { value: opts.snowlineEnabled ? 1 : 0 },
       uSnowlineM: { value: opts.snowlineM },
-      uSnowpackActive: { value: opts.snowpack?.active ? 1.0 : 0.0 },
-      uSnowpackCover: { value: opts.snowpack?.cover ?? 1.0 },
-      uSnowpackBaseM: { value: opts.snowpack?.baseM ?? 0.0 },
       uEmissiveStrength: { value: lightCfg.emissive },
       uSunDir: { value: lightCfg.sunDir },
       uSunColor: { value: lightCfg.sunColor },
@@ -1846,12 +962,6 @@ export function createBuildingsLayer(
     material.uniforms.uSnowlineM.value = snowlineM;
   };
 
-  const updateSnowpack = (active: boolean, cover: number, baseM: number) => {
-    material.uniforms.uSnowpackActive.value = active ? 1.0 : 0.0;
-    material.uniforms.uSnowpackCover.value = Math.max(0, Math.min(1, cover));
-    material.uniforms.uSnowpackBaseM.value = Number.isFinite(baseM) ? baseM : 0.0;
-  };
-
   const dispose = () => {
     geometry.dispose();
     material.dispose();
@@ -1860,11 +970,9 @@ export function createBuildingsLayer(
   return {
     mesh,
     buildingCount: count,
-    syntheticStationCount,
     updateExag,
     updateMood,
     updateSnowline,
-    updateSnowpack,
     dispose,
   };
 }

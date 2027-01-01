@@ -1,16 +1,14 @@
-// Custom GLSL Matte Swiss Relief / Architectural Maquette Terrain Shader
-// (`REQ-3D-05`, `REQ-MOOD-01..03`, `REQ-LIVE-06`, `REQ-VIS-02`, `REQ-REND-01..02`, `REQ-MAQ-01`).
-// Eduard Imhof / Swisstopo / Apple Maps 3D matte aesthetic on top of our 60 FPS GPU geometry core:
-// - Per-pixel Cubic B-Spline analytical normals (`uHeightmapTex`, NearestFilter 16-bit RG8)
-//   eliminating close-up triangle faceting & Mach bands across all 4,158 live R2 packs
-// - Precomputed `uReliefMapTex` (R = Sky AO, G = Curvature, B = Piste Mask, A = Smooth Slope)
-// - Soft non-crushing Horizon Cast Relief Shadows raymarched in `uHeightmapTex`
-// - 100% Matte Imhof wrap-diffuse lighting: warm ivory sunlight vs airy glacial blue-grey shadows,
-//   ZERO specular glare, ZERO Fresnel rim sheen, ZERO noisy micro-bump / blotchy speckle!
-// - Harmonious Swisstopo matte palettes driven by real `snowDepthCm` (`groundSnowMask`)
-// - Exolune C1 hue-preserving Naka-Rushton `FilmCurve` + exact `linearToSrgb` altitude-aware fog
-// - Non-exclusive analytical `aspect` / `hypsometry` Pass 2 overlays, crisp 100m/500m contours,
-//   cyan LPN isoline, opt-in golden hover hairline, and 200m hypsometry band highlight.
+// Custom GLSL Alpine Cartography & Atmospheric Terrain Shader (`REQ-3D-05`, `REQ-MOOD-01..03`, `REQ-LIVE-06`).
+// Pure 100% GPU procedural GLSL (zero external textures):
+// - Metric-invariant 3-octave FBM micro-snow grain, alpine specular & ridge rim lighting
+// - Exag-invariant true-slope granite/slate cliffs & scree (> 36°-40°)
+// - Stylized evergreen forest belt below timberline
+// - Decoupled Real Ground Snowpack (`uSnowpackActive`, `uSnowpackCover`, `uSnowpackBaseM`) driven by live `snowDepthCm`
+//   (0 cm -> bare alpine meadows/rock; 15 cm -> light patchy snow; 60+ cm -> deep snowpack blanket)
+// - Non-occluding, razor-sharp fwidth()-antialiased cyan (#38bdf8) Rain-Snow Line (LPN) terrain contour isoline
+// - 5 atmosphere moods (`carto_alpine`, `bluebird_snow`, `alpenglow`, `storm_powder`, `night_ski`)
+//   coexisting cleanly with analytical `aspect` and `hypsometry` modes
+// - Anti-aliased fwidth() 100 m & 500 m contour lines, 200 m hypsometry highlight, and cohesive exponential fog.
 
 import * as THREE from 'three';
 import type { AtmosphereMood } from '../types';
@@ -26,48 +24,6 @@ export interface MoodScenePalette {
   ambientIntensity: number;
   hemiSkyHex: number;
   hemiGroundHex: number;
-}
-
-export interface TerrainQualityUniforms {
-  qualityInt: number;
-  bsplineMode: number;
-  shadowSteps: number;
-}
-
-let cachedFallbackHeightTex: THREE.DataTexture | null = null;
-let cachedFallbackReliefTex: THREE.DataTexture | null = null;
-
-function getFallbackHeightTex(): THREE.DataTexture {
-  if (!cachedFallbackHeightTex) {
-    const data = new Uint8Array([0, 0, 0, 255]);
-    const tex = new THREE.DataTexture(data, 1, 1, THREE.RGBAFormat, THREE.UnsignedByteType);
-    tex.minFilter = THREE.NearestFilter;
-    tex.magFilter = THREE.NearestFilter;
-    tex.wrapS = THREE.ClampToEdgeWrapping;
-    tex.wrapT = THREE.ClampToEdgeWrapping;
-    tex.flipY = false;
-    tex.generateMipmaps = false;
-    tex.needsUpdate = true;
-    cachedFallbackHeightTex = tex;
-  }
-  return cachedFallbackHeightTex;
-}
-
-function getFallbackReliefTex(): THREE.DataTexture {
-  if (!cachedFallbackReliefTex) {
-    // R=255 (full skyAO), G=128 (flat curvature), B=0 (no piste), A=0 (flat slope)
-    const data = new Uint8Array([255, 128, 0, 0]);
-    const tex = new THREE.DataTexture(data, 1, 1, THREE.RGBAFormat, THREE.UnsignedByteType);
-    tex.minFilter = THREE.LinearFilter;
-    tex.magFilter = THREE.LinearFilter;
-    tex.wrapS = THREE.ClampToEdgeWrapping;
-    tex.wrapT = THREE.ClampToEdgeWrapping;
-    tex.flipY = false;
-    tex.generateMipmaps = false;
-    tex.needsUpdate = true;
-    cachedFallbackReliefTex = tex;
-  }
-  return cachedFallbackReliefTex;
 }
 
 export function atmosphereMoodToInt(mood: AtmosphereMood): number {
@@ -93,55 +49,55 @@ export function getMoodScenePalette(
   switch (mood) {
     case 'bluebird_snow':
       return {
-        backgroundHex: lightTheme ? 0xd2e6f7 : 0x1d3b5c,
-        fogHex: lightTheme ? 0xe0effc : 0x294d74,
-        fogDensity: 0.00030,
-        sunColorHex: 0xfffaf0,
-        sunIntensity: 1.25,
+        backgroundHex: lightTheme ? 0xcbe4f9 : 0x1c3a5e,
+        fogHex: lightTheme ? 0xdbeeff : 0x264b75,
+        fogDensity: 0.00032,
+        sunColorHex: 0xfff8eb,
+        sunIntensity: 1.35,
         sunPos: [220, 360, 170],
         ambientHex: 0xdbeafe,
-        ambientIntensity: 0.76,
-        hemiSkyHex: 0x9bc7f6,
-        hemiGroundHex: 0x3b4a5e,
+        ambientIntensity: 0.72,
+        hemiSkyHex: 0x93c5fd,
+        hemiGroundHex: 0x334155,
       };
     case 'alpenglow':
       return {
-        backgroundHex: lightTheme ? 0x302948 : 0x1a1c38,
-        fogHex: lightTheme ? 0x433554 : 0x272346,
-        fogDensity: 0.00095,
-        sunColorHex: 0xffa67a,
-        sunIntensity: 1.2,
+        backgroundHex: lightTheme ? 0x2b2546 : 0x171836,
+        fogHex: lightTheme ? 0x3d2e50 : 0x231e42,
+        fogDensity: 0.00105,
+        sunColorHex: 0xff8c5a,
+        sunIntensity: 1.3,
         sunPos: [-320, 96, 200],
-        ambientHex: 0x7274b0,
-        ambientIntensity: 0.62,
-        hemiSkyHex: 0xf8a77b,
-        hemiGroundHex: 0x272e5c,
+        ambientHex: 0x6366a8,
+        ambientIntensity: 0.56,
+        hemiSkyHex: 0xfb923c,
+        hemiGroundHex: 0x1e2554,
       };
     case 'storm_powder':
       return {
-        backgroundHex: lightTheme ? 0x7b8a9c : 0x435163,
-        fogHex: lightTheme ? 0x8a98aa : 0x526174,
+        backgroundHex: lightTheme ? 0x64748b : 0x3b4859,
+        fogHex: lightTheme ? 0x76859b : 0x475569,
         fogDensity: 0.00105,
-        sunColorHex: 0xe2ecfa,
-        sunIntensity: 0.78,
+        sunColorHex: 0xdbeafe,
+        sunIntensity: 0.76,
         sunPos: [80, 340, 100],
-        ambientHex: 0xd5dee8,
-        ambientIntensity: 0.94,
-        hemiSkyHex: 0xe6edf5,
-        hemiGroundHex: 0x404f61,
+        ambientHex: 0xcbd5e1,
+        ambientIntensity: 0.92,
+        hemiSkyHex: 0xe2e8f0,
+        hemiGroundHex: 0x334155,
       };
     case 'night_ski':
       return {
         backgroundHex: 0x050a18,
-        fogHex: 0x091329,
-        fogDensity: 0.00092,
+        fogHex: 0x081126,
+        fogDensity: 0.00095,
         sunColorHex: 0x93c5fd,
-        sunIntensity: 0.80,
+        sunIntensity: 0.82,
         sunPos: [180, 260, -240],
-        ambientHex: 0x3f5e9c,
-        ambientIntensity: 0.48,
+        ambientHex: 0x3b5998,
+        ambientIntensity: 0.44,
         hemiSkyHex: 0x60a5fa,
-        hemiGroundHex: 0x0b1226,
+        hemiGroundHex: 0x090f20,
       };
     case 'carto_alpine':
     default:
@@ -178,24 +134,15 @@ const VERTEX_SHADER = /* glsl */ `
   attribute float aElevM;
 
   varying float vElevM;
-  varying vec2 vUv;
   varying vec3 vWorldNormal;
   varying vec3 vLocalNormal;
   varying vec3 vLocalPosM;
   varying vec3 vWorldPos;
-  varying vec3 vWorldBasisX;
-  varying vec3 vWorldBasisZ;
 
   void main() {
     vElevM = aElevM;
-    vUv = uv;
     vLocalNormal = normalize(normal);
-    mat3 rotM = mat3(modelMatrix);
-    vWorldNormal = normalize(rotM * normal);
-    // Exact rotated local East (+X) and South (+Z) axes in world space for B-Spline normals
-    // and horizon relief shadow raymarching, automatically tracking contentGroup.rotation.y!
-    vWorldBasisX = normalize(rotM * vec3(1.0, 0.0, 0.0));
-    vWorldBasisZ = normalize(rotM * vec3(0.0, 0.0, 1.0));
+    vWorldNormal = normalize(mat3(modelMatrix) * normal);
     // WORLD_SCALE = 0.01 -> multiply XZ by 100.0 for exact metric coords invariant to exag
     vLocalPosM = vec3(position.x * 100.0, aElevM, position.z * 100.0);
     vec4 worldPos = modelMatrix * vec4(position, 1.0);
@@ -214,7 +161,6 @@ const FRAGMENT_SHADER = /* glsl */ `
   uniform float uSnowpackActive; // 0.0 = stylized winter default, 1.0 = driven by real snowDepthCm
   uniform float uSnowpackCover;  // 0.0 = bare ground .. 1.0 = deep snowpack blanket
   uniform float uSnowpackBaseM;  // estimated ground snowpack lower altitude (m)
-  uniform float uRainWetness;    // 0.0..1.0 strictly matte subtle tonal darkening below LPN (REQ-MAQ-01)
   uniform float uHoverElevM;     // >= 0.0 renders opt-in ~1.5 px laser hover contour (REQ-3D-12)
   uniform float uMinElevM;
   uniform float uMaxElevM;
@@ -223,29 +169,14 @@ const FRAGMENT_SHADER = /* glsl */ `
   uniform vec3 uFogColor;
   uniform float uFogDensity;
 
-  // GPU Heightmap & ReliefMap uniforms (REQ-REND-01..02, REQ-PERF-01)
-  uniform sampler2D uHeightmapTex; // NearestFilter 16-bit RG8 heightmap, flipY=false
-  uniform sampler2D uReliefMapTex; // LinearFilter RGBA8 (R=skyAO, G=curvature, B=pisteMask, A=slope)
-  uniform int uHasHeightTex;       // 1 when diorama textures are bound, 0 for fallback
-  uniform vec2 uGridSize;          // (gridX, gridZ)
-  uniform vec2 uCellSizeM;         // (width_x_m / (gridX - 1), depth_z_m / (gridZ - 1))
-  uniform vec2 uDomainSizeM;       // (width_x_m, depth_z_m)
-  uniform float uHeightTexMinM;    // exact minElevM used to encode uHeightmapTex
-  uniform float uHeightTexMaxM;    // exact maxElevM used to encode uHeightmapTex
-  uniform int uQualityLevel;       // 0 = eco, 1 = balanced, 2 = high
-  uniform int uBsplineMode;        // 0 = fast 4-tap central diff, 1..2 = exact 4x4 cubic B-spline
-  uniform int uShadowSteps;        // 0 = off (eco), 6 = balanced, 10 = high
-
   varying float vElevM;
-  varying vec2 vUv;
   varying vec3 vWorldNormal;
   varying vec3 vLocalNormal;
   varying vec3 vLocalPosM;
   varying vec3 vWorldPos;
-  varying vec3 vWorldBasisX;
-  varying vec3 vWorldBasisZ;
 
-  // Exact IEC 61966-2-1 inverse recovering true sRGB hex values from Three.js linear THREE.Color uniforms
+  // Three.js ColorManagement uploads THREE.Color uniforms in linear space while this custom
+  // shader outputs sRGB directly: exact IEC 61966-2-1 inverse recovers true hex sRGB values.
   vec3 linearToSrgb(vec3 c) {
     vec3 clamped = max(c, vec3(0.0));
     vec3 lo = clamped * 12.92;
@@ -253,176 +184,33 @@ const FRAGMENT_SHADER = /* glsl */ `
     return mix(lo, hi, step(vec3(0.0031308), clamped));
   }
 
-  // Gentle C1 hue-preserving Naka-Rushton highlight shoulder (DisplayResponse.hlsli):
-  // keeps matte porcelain snow bright and finely sculpted without ever clipping flat white.
-  vec3 filmCurve(vec3 c) {
-    vec3 pos = max(c, vec3(0.0));
-    float peak = max(pos.r, max(pos.g, pos.b));
-    if (peak <= 0.76) {
-      return pos;
+  float hash21(vec2 p) {
+    p = fract(p * vec2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return fract(p.x * p.y);
+  }
+
+  float noise2D(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    float a = hash21(i);
+    float b = hash21(i + vec2(1.0, 0.0));
+    float c = hash21(i + vec2(0.0, 1.0));
+    float d = hash21(i + vec2(1.0, 1.0));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+  }
+
+  float fbm3(vec2 p) {
+    float v = 0.0;
+    float a = 0.5;
+    mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
+    for (int i = 0; i < 3; i++) {
+      v += a * noise2D(p);
+      p = rot * p * 2.07 + vec2(17.3, 9.2);
+      a *= 0.5;
     }
-    float x = peak - 0.76;
-    float mapped = 0.76 + (0.24 * x) / (0.26 + x);
-    return pos * (mapped / peak);
-  }
-
-  // Single smooth 2D Simplex function used ONLY for gentle macro organic contour feathering
-  // on the ground snowline edge and timberline edge (ZERO high-frequency grain or blotches!).
-  vec3 mod289v3(vec3 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }
-  vec2 mod289v2(vec2 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }
-  vec3 permute3(vec3 x) { return mod289v3(((x * 34.0) + 1.0) * x); }
-
-  float snoise(vec2 v) {
-    const vec4 C = vec4(0.211324865405187, 0.366025403784439, -0.577350269189626, 0.024390243902439);
-    vec2 i = floor(v + dot(v, C.yy));
-    vec2 x0 = v - i + dot(i, C.xx);
-    vec2 i1 = (x0.x > x0.y) ? vec2(1.0, 0.0) : vec2(0.0, 1.0);
-    vec4 x12 = x0.xyxy + C.xxzz;
-    x12.xy -= i1;
-    i = mod289v2(i);
-    vec3 p = permute3(permute3(i.y + vec3(0.0, i1.y, 1.0)) + i.x + vec3(0.0, i1.x, 1.0));
-    vec3 m = max(0.5 - vec3(dot(x0, x0), dot(x12.xy, x12.xy), dot(x12.zw, x12.zw)), 0.0);
-    m = m * m;
-    m = m * m;
-    vec3 x = 2.0 * fract(p * C.www) - 1.0;
-    vec3 h = abs(x) - 0.5;
-    vec3 ox = floor(x + 0.5);
-    vec3 a0 = x - ox;
-    m *= 1.79284291400159 - 0.85373472095314 * (a0 * a0 + h * h);
-    vec3 g;
-    g.x = a0.x * x0.x + h.x * x0.y;
-    g.yz = a0.yz * x12.xz + h.yz * x12.yw;
-    return 130.0 * dot(m, g);
-  }
-
-  float sn01(vec2 p) {
-    return 0.5 + 0.5 * snoise(p);
-  }
-
-  // Exact 16-bit RG8 heightmap texel decode (NearestFilter, flipY=false -> zero wrap spikes!)
-  float sampleHeightTexelM(float ix, float iz) {
-    float cx = clamp(ix, 0.0, uGridSize.x - 1.0);
-    float cz = clamp(iz, 0.0, uGridSize.y - 1.0);
-    vec4 tex = texture2D(uHeightmapTex, (vec2(cx, cz) + 0.5) / uGridSize);
-    float hi = floor(tex.r * 255.0 + 0.5);
-    float lo = floor(tex.g * 255.0 + 0.5);
-    float t = (hi * 256.0 + lo) / 65535.0;
-    return mix(uHeightTexMinM, uHeightTexMaxM, t);
-  }
-
-  // Uniform cubic B-Spline row evaluation returning vec2(rowHeightM, rowDhDgx)
-  vec2 evalBsplineRow(float iz, float ix0, float ix1, float ix2, float ix3, vec4 bx, vec4 dbx) {
-    float h0 = sampleHeightTexelM(ix0, iz);
-    float h1 = sampleHeightTexelM(ix1, iz);
-    float h2 = sampleHeightTexelM(ix2, iz);
-    float h3 = sampleHeightTexelM(ix3, iz);
-    float h = h0 * bx.x + h1 * bx.y + h2 * bx.z + h3 * bx.w;
-    float dh = h0 * dbx.x + h1 * dbx.y + h2 * dbx.z + h3 * dbx.w;
-    return vec2(h, dh);
-  }
-
-  // Per-pixel Cubic B-Spline analytical height & metric gradient (REQ-REND-01):
-  // returns vec3(dhdxM, dhdzM, smoothElevM). Eliminates square faceting & Mach bands at close zoom!
-  vec3 evalBsplineSurface(vec2 gCoord) {
-    vec2 base = floor(gCoord);
-    vec2 f = gCoord - base;
-    vec2 f2 = f * f;
-    vec2 f3 = f2 * f;
-    vec2 omf = 1.0 - f;
-
-    vec4 bx = vec4(
-      (omf.x * omf.x * omf.x) / 6.0,
-      (3.0 * f3.x - 6.0 * f2.x + 4.0) / 6.0,
-      (-3.0 * f3.x + 3.0 * f2.x + 3.0 * f.x + 1.0) / 6.0,
-      f3.x / 6.0
-    );
-    vec4 dbx = vec4(
-      -(omf.x * omf.x) * 0.5,
-      (3.0 * f2.x - 4.0 * f.x) * 0.5,
-      (-3.0 * f2.x + 2.0 * f.x + 1.0) * 0.5,
-      f2.x * 0.5
-    );
-
-    vec4 bz = vec4(
-      (omf.y * omf.y * omf.y) / 6.0,
-      (3.0 * f3.y - 6.0 * f2.y + 4.0) / 6.0,
-      (-3.0 * f3.y + 3.0 * f2.y + 3.0 * f.y + 1.0) / 6.0,
-      f3.y / 6.0
-    );
-    vec4 dbz = vec4(
-      -(omf.y * omf.y) * 0.5,
-      (3.0 * f2.y - 4.0 * f.y) * 0.5,
-      (-3.0 * f2.y + 2.0 * f.y + 1.0) * 0.5,
-      f2.y * 0.5
-    );
-
-    float ix0 = base.x - 1.0;
-    float ix1 = base.x;
-    float ix2 = base.x + 1.0;
-    float ix3 = base.x + 2.0;
-
-    vec2 r0 = evalBsplineRow(base.y - 1.0, ix0, ix1, ix2, ix3, bx, dbx);
-    vec2 r1 = evalBsplineRow(base.y,       ix0, ix1, ix2, ix3, bx, dbx);
-    vec2 r2 = evalBsplineRow(base.y + 1.0, ix0, ix1, ix2, ix3, bx, dbx);
-    vec2 r3 = evalBsplineRow(base.y + 2.0, ix0, ix1, ix2, ix3, bx, dbx);
-
-    float hSmooth = r0.x * bz.x + r1.x * bz.y + r2.x * bz.z + r3.x * bz.w;
-    float dhDgx = r0.y * bz.x + r1.y * bz.y + r2.y * bz.z + r3.y * bz.w;
-    float dhDgz = r0.x * dbz.x + r1.x * dbz.y + r2.x * dbz.z + r3.x * dbz.w;
-
-    return vec3(
-      dhDgx / max(uCellSizeM.x, 0.1),
-      dhDgz / max(uCellSizeM.y, 0.1),
-      hSmooth
-    );
-  }
-
-  // Soft Horizon Cast Relief Shadows raymarched exponentially in uHeightmapTex (REQ-REND-02):
-  // keeps shadows airy, sculptural, and readable (never crushing valleys to black).
-  float computeHorizonShadow(vec2 gCoord, float startElevM, vec3 sunDirWorld, float strength) {
-    if (uHasHeightTex == 0 || uShadowSteps <= 0 || strength <= 0.001) {
-      return 1.0;
-    }
-    vec3 sunLocal = normalize(vec3(
-      dot(sunDirWorld, vWorldBasisX),
-      sunDirWorld.y,
-      dot(sunDirWorld, vWorldBasisZ)
-    ));
-    float horizLen = length(sunLocal.xz);
-    if (horizLen < 0.03 || sunLocal.y <= 0.02) {
-      return 1.0;
-    }
-    vec2 sunXZ = sunLocal.xz / horizLen;
-    float sunSlopeMPerM = sunLocal.y / (horizLen * max(uExag, 0.5));
-    float cellAvgM = 0.5 * (uCellSizeM.x + uCellSizeM.y);
-    float maxDistM = min(max(uDomainSizeM.x, uDomainSizeM.y) * 0.34, 6200.0);
-    float originElevM = startElevM + max(cellAvgM * 0.10, 3.0);
-    float invSteps = 1.0 / float(uShadowSteps);
-    float occ = 0.0;
-
-    for (int s = 1; s <= 10; s++) {
-      if (s > uShadowSteps) break;
-      float frac = float(s) * invSteps;
-      float distM = cellAvgM * 1.2 + pow(frac, 1.85) * maxDistM;
-      vec2 sampleGrid = gCoord + (sunXZ * distM) / max(uCellSizeM, vec2(0.1));
-      if (
-        sampleGrid.x < 0.0 ||
-        sampleGrid.y < 0.0 ||
-        sampleGrid.x > uGridSize.x - 1.0 ||
-        sampleGrid.y > uGridSize.y - 1.0
-      ) {
-        break;
-      }
-      float hSampleM = sampleHeightTexelM(floor(sampleGrid.x + 0.5), floor(sampleGrid.y + 0.5));
-      float rayElevM = originElevM + distM * sunSlopeMPerM;
-      // Generous soft penumbra for clean Swisstopo airbrushed relief shadows
-      float penumbraM = max(28.0, distM * 0.11);
-      float hit = smoothstep(-penumbraM * 0.40, penumbraM, hSampleM - rayElevM);
-      occ = max(occ, hit);
-      if (occ >= 0.99) break;
-    }
-
-    return 1.0 - occ * strength;
+    return v;
   }
 
   float contourLine(float elev, float interval, float widthPx) {
@@ -432,26 +220,25 @@ const FRAGMENT_SHADER = /* glsl */ `
   }
 
   vec3 hypsometricRamp(float e) {
-    vec3 cLow = vec3(0.24, 0.39, 0.32);     // Valley sage (< 1200m)
-    vec3 cMid = vec3(0.42, 0.52, 0.42);     // Subalpine (1700m)
-    vec3 cRock = vec3(0.58, 0.61, 0.66);    // Alpine limestone (2400m)
-    vec3 cSnow = vec3(0.89, 0.93, 0.97);    // High alpine snow (3000m)
-    vec3 cGlac = vec3(0.77, 0.90, 0.98);    // Glacier (> 3500m)
+    vec3 cLow = vec3(0.16, 0.30, 0.25);     // Valley pine (< 1200m)
+    vec3 cMid = vec3(0.32, 0.42, 0.35);     // Subalpine (1700m)
+    vec3 cRock = vec3(0.50, 0.54, 0.60);    // Alpine rock (2400m)
+    vec3 cSnow = vec3(0.86, 0.91, 0.96);    // High alpine snow (3000m)
+    vec3 cGlac = vec3(0.75, 0.91, 1.00);    // Glacier (> 3500m)
     if (e < 1700.0) return mix(cLow, cMid, clamp((e - 1000.0) / 700.0, 0.0, 1.0));
     if (e < 2400.0) return mix(cMid, cRock, (e - 1700.0) / 700.0);
     if (e < 3100.0) return mix(cRock, cSnow, (e - 2400.0) / 700.0);
     return mix(cSnow, cGlac, clamp((e - 3100.0) / 700.0, 0.0, 1.0));
   }
 
-  // Smooth, clean Real Ground Snowpack coverage mask in [0, 1], decoupled from precipitation LPN
-  // (REQ-LIVE-06, REQ-MAQ-01): gentle macro undulation on transition edge + concave gully fill,
-  // zero noisy speckles!
+  // Real Ground Snowpack coverage mask in [0, 1], completely decoupled from precipitation LPN (REQ-LIVE-06).
   float computeGroundSnowMask(
     float elevM,
-    float macroUndul,
+    float macroN,
+    float midN,
+    float fineN,
     float northness,
-    float slopeFactor,
-    float curvature
+    float slopeFactor
   ) {
     if (uSnowpackActive < 0.5) {
       return 1.0;
@@ -460,324 +247,269 @@ const FRAGMENT_SHADER = /* glsl */ `
     if (cover <= 0.001) {
       return 0.0;
     }
-    float snowEdgeM = (macroUndul - 0.5) * 145.0;
-    float aspectBiasM = northness * 75.0 * smoothstep(0.05, 0.35, slopeFactor);
-    float curvBiasM = -curvature * 95.0;
+    float snowNoise = (macroN - 0.5) * 180.0 + (midN - 0.5) * 70.0;
+    // North-facing slopes (-Z) hold snowpack slightly lower than sun-exposed South faces (+Z)
+    float aspectBiasM = northness * 85.0 * smoothstep(0.05, 0.35, slopeFactor);
     float elevSnow = smoothstep(
-      uSnowpackBaseM - 140.0 + snowEdgeM - aspectBiasM - curvBiasM,
-      uSnowpackBaseM + 150.0 + snowEdgeM - aspectBiasM - curvBiasM,
+      uSnowpackBaseM - 130.0 + snowNoise - aspectBiasM,
+      uSnowpackBaseM + 150.0 + snowNoise - aspectBiasM,
       elevM
     );
-    // Smooth architectural thinning for shallow snowpacks (e.g. 15 cm) -> full blanket at >= 50 cm
-    float thinBlend = mix(
-      smoothstep(0.18, 0.84, macroUndul - curvature * 0.22) * (0.42 + 0.58 * cover),
-      1.0,
-      smoothstep(0.45, 0.88, cover)
-    );
-    return clamp(elevSnow * thinBlend, 0.0, 1.0);
+    // Light snow (e.g. 15 cm -> cover ~0.25) renders as realistic patchy drifts;
+    // deep snow (>= 50-60 cm -> cover >= 0.85) forms a continuous snowpack blanket.
+    float patchNoise = clamp(macroN * 0.55 + midN * 0.35 + fineN * 0.10, 0.0, 1.0);
+    float threshold = mix(0.82, 0.08, smoothstep(0.0, 0.85, cover));
+    float patchMask = smoothstep(threshold - 0.14, threshold + 0.14, patchNoise);
+    float depthFill = mix(patchMask * (0.35 + 0.65 * cover), 1.0, smoothstep(0.55, 0.92, cover));
+    return clamp(elevSnow * depthFill, 0.0, 1.0);
   }
 
   void main() {
-    // Continuous grid coordinates aligned with PlaneGeometry rotated -PI/2 around X (row 0 = North)
-    vec2 gCoord = vec2(
-      vUv.x * max(uGridSize.x - 1.0, 1.0),
-      (1.0 - vUv.y) * max(uGridSize.y - 1.0, 1.0)
-    );
-
-    // Per-pixel smooth topographic normals from uHeightmapTex (REQ-REND-01)
-    vec3 nLocalFallback = normalize(vLocalNormal);
-    vec3 nTrueLocal = normalize(vec3(nLocalFallback.x, nLocalFallback.y * max(uExag, 0.01), nLocalFallback.z));
     vec3 nWorld = normalize(vWorldNormal);
-    float hSmoothM = vElevM;
-
-    if (uHasHeightTex == 1) {
-      if (uBsplineMode >= 1) {
-        vec3 surf = evalBsplineSurface(gCoord);
-        float dhdx = surf.x;
-        float dhdz = surf.y;
-        hSmoothM = surf.z;
-        nTrueLocal = normalize(vec3(-dhdx, 1.0, -dhdz));
-        vec3 nExagLocal = normalize(vec3(-dhdx * uExag, 1.0, -dhdz * uExag));
-        nWorld = normalize(
-          vWorldBasisX * nExagLocal.x +
-          vec3(0.0, nExagLocal.y, 0.0) +
-          vWorldBasisZ * nExagLocal.z
-        );
-      } else {
-        // Eco smooth 12-tap Hermite-interpolated 4-corner central-diff gradient (REQ-MAQ-01):
-        // continuous across every 1x1 texel cell boundary -> zero square facets on Mobile Eco!
-        vec2 i0 = floor(gCoord);
-        vec2 f = gCoord - i0;
-        vec2 s = f * f * (3.0 - 2.0 * f);
-
-        float h0m = sampleHeightTexelM(i0.x,       i0.y - 1.0);
-        float h1m = sampleHeightTexelM(i0.x + 1.0, i0.y - 1.0);
-
-        float hm0 = sampleHeightTexelM(i0.x - 1.0, i0.y);
-        float h00 = sampleHeightTexelM(i0.x,       i0.y);
-        float h10 = sampleHeightTexelM(i0.x + 1.0, i0.y);
-        float h20 = sampleHeightTexelM(i0.x + 2.0, i0.y);
-
-        float hm1 = sampleHeightTexelM(i0.x - 1.0, i0.y + 1.0);
-        float h01 = sampleHeightTexelM(i0.x,       i0.y + 1.0);
-        float h11 = sampleHeightTexelM(i0.x + 1.0, i0.y + 1.0);
-        float h21 = sampleHeightTexelM(i0.x + 2.0, i0.y + 1.0);
-
-        float h02 = sampleHeightTexelM(i0.x,       i0.y + 2.0);
-        float h12 = sampleHeightTexelM(i0.x + 1.0, i0.y + 2.0);
-
-        float gx00 = h10 - hm0;
-        float gx10 = h20 - h00;
-        float gx01 = h11 - hm1;
-        float gx11 = h21 - h01;
-
-        float gz00 = h01 - h0m;
-        float gz10 = h11 - h1m;
-        float gz01 = h02 - h00;
-        float gz11 = h12 - h10;
-
-        float dhdx = mix(mix(gx00, gx10, s.x), mix(gx01, gx11, s.x), s.y) / max(2.0 * uCellSizeM.x, 0.1);
-        float dhdz = mix(mix(gz00, gz10, s.x), mix(gz01, gz11, s.x), s.y) / max(2.0 * uCellSizeM.y, 0.1);
-        hSmoothM = mix(mix(h00, h10, f.x), mix(h01, h11, f.x), f.y);
-
-        nTrueLocal = normalize(vec3(-dhdx, 1.0, -dhdz));
-        vec3 nExagLocal = normalize(vec3(-dhdx * uExag, 1.0, -dhdz * uExag));
-        nWorld = normalize(
-          vWorldBasisX * nExagLocal.x +
-          vec3(0.0, nExagLocal.y, 0.0) +
-          vWorldBasisZ * nExagLocal.z
-        );
-      }
-    }
-
-    // Sample precomputed ReliefMap (R=skyAO, G=curvature, B=pisteMask, A=smoothSlope)
-    float skyAO = 1.0;
-    float curvature = 0.0;
-    float pisteMask = 0.0;
-    if (uHasHeightTex == 1) {
-      vec4 relief = texture2D(uReliefMapTex, (gCoord + 0.5) / uGridSize);
-      skyAO = mix(0.56, 1.0, relief.r);
-      curvature = clamp((relief.g - 0.5) * 2.0, -1.0, 1.0);
-      pisteMask = relief.b;
-    }
-
+    vec3 nLocal = normalize(vLocalNormal);
+    // Recover exact exag-invariant true topographic normal:
+    // Exaggerated normal ~ (-exag * dY/dX, 1, -exag * dY/dZ), so multiplying Y by uExag restores (-dY/dX, 1, -dY/dZ).
+    vec3 nTrueLocal = normalize(vec3(nLocal.x, nLocal.y * max(uExag, 0.01), nLocal.z));
     float slopeDeg = degrees(acos(clamp(nTrueLocal.y, 0.0, 1.0)));
     float trueSlopeFactor = clamp(1.0 - nTrueLocal.y, 0.0, 1.0);
+
     float elevSpan = max(uMaxElevM - uMinElevM, 1.0);
     float tElev = clamp((vElevM - uMinElevM) / elevSpan, 0.0, 1.0);
-
-    // Single broad macro undulation ONLY for soft snowline & timberline boundaries (zero grain!)
-    float macroUndul = sn01(vLocalPosM.xz * (1.0 / 950.0));
+    vec3 viewDir = normalize(cameraPosition - vWorldPos);
 
     vec3 col;
     float c100Alpha = uLightTheme == 1 ? 0.22 : 0.14;
     float c500Alpha = uLightTheme == 1 ? 0.45 : 0.34;
     vec3 contourCol = uLightTheme == 1 ? vec3(0.34, 0.40, 0.46) : vec3(0.68, 0.78, 0.88);
 
-    // Pass 1: 100% Matte Velvet Swisstopo / Eduard Imhof Surface & Lighting (REQ-MAQ-01)
+    // Pass 1: Full base surface & lighting strictly driven by uMood (REQ-VIS-02)
+    // Analytical overlays (uTerrainMode == 1 aspect, 2 hypsometry) composite cleanly in Pass 2
+    // without wiping out climate lighting, day/twilight/night atmosphere, or real ground snowpack!
     if (uMood == 0) {
-      // Carto Alpine: Pure Swiss Topo Relief (Dark Alpine or Topo Paper Light)
+      // Default Carto Alpine (Crisp Swiss Topo Relief)
       vec3 sunDir = normalize(vec3(0.55, 0.72, 0.42));
       vec3 fillDir = normalize(vec3(-0.45, 0.55, -0.55));
-      float wrapDiff = clamp((dot(nWorld, sunDir) + 0.22) / 1.22, 0.0, 1.0);
+      float diff = max(dot(nWorld, sunDir), 0.0);
       float fill = max(dot(nWorld, fillDir), 0.0);
-      float sunVis = (wrapDiff > 0.08) ? computeHorizonShadow(gCoord, hSmoothM, sunDir, 0.26) : 1.0;
-      float shade = (0.42 + 0.14 * fill) * mix(0.78, 1.0, skyAO) + 0.52 * wrapDiff * sunVis;
+      float shade = 0.42 + 0.52 * diff + 0.14 * fill;
 
       vec3 baseColor;
       if (uLightTheme == 1) {
-        vec3 valley = vec3(0.83, 0.86, 0.83);
+        vec3 valley = vec3(0.82, 0.85, 0.82);
         vec3 ridge = vec3(0.95, 0.96, 0.97);
-        vec3 cliff = vec3(0.60, 0.62, 0.66);
+        vec3 cliff = vec3(0.58, 0.60, 0.63);
         baseColor = mix(valley, ridge, smoothstep(0.0, 0.85, tElev));
-        baseColor = mix(baseColor, cliff, smoothstep(0.28, 0.60, trueSlopeFactor) * 0.55);
-        baseColor *= 1.0 + curvature * 0.04;
+        baseColor = mix(baseColor, cliff, smoothstep(0.26, 0.58, trueSlopeFactor) * 0.55);
         if (uSnowpackActive > 0.5) {
-          float gsm = computeGroundSnowMask(vElevM, macroUndul, -nTrueLocal.z, trueSlopeFactor, curvature);
-          vec3 bareCarto = mix(vec3(0.67, 0.74, 0.64), vec3(0.71, 0.72, 0.73), smoothstep(0.25, 0.85, tElev));
-          vec3 snowCarto = vec3(0.96, 0.97, 0.99);
-          baseColor = mix(mix(baseColor, bareCarto, 0.48), mix(baseColor, snowCarto, 0.52), gsm);
+          float macroN = fbm3(vLocalPosM.xz * 0.0022);
+          float midN = fbm3(vLocalPosM.xz * 0.012);
+          float gsm = computeGroundSnowMask(vElevM, macroN, midN, 0.5, -nTrueLocal.z, trueSlopeFactor);
+          vec3 bareCarto = mix(vec3(0.68, 0.75, 0.62), vec3(0.66, 0.64, 0.59), smoothstep(0.25, 0.85, tElev));
+          vec3 snowCarto = vec3(0.97, 0.98, 1.00);
+          baseColor = mix(mix(baseColor, bareCarto, 0.52), mix(baseColor, snowCarto, 0.55), gsm);
         }
       } else {
-        vec3 valley = vec3(0.16, 0.21, 0.27);
-        vec3 midSlope = vec3(0.28, 0.35, 0.43);
-        vec3 highSnow = vec3(0.58, 0.66, 0.75);
-        vec3 rockCliff = vec3(0.22, 0.25, 0.30);
+        vec3 valley = vec3(0.15, 0.20, 0.26);
+        vec3 midSlope = vec3(0.27, 0.34, 0.42);
+        vec3 highSnow = vec3(0.56, 0.64, 0.73);
+        vec3 rockCliff = vec3(0.20, 0.23, 0.28);
         baseColor = mix(valley, midSlope, smoothstep(0.0, 0.55, tElev));
         baseColor = mix(baseColor, highSnow, smoothstep(0.45, 0.98, tElev));
         baseColor = mix(baseColor, rockCliff, smoothstep(0.28, 0.60, trueSlopeFactor) * 0.55);
-        baseColor *= 1.0 + curvature * 0.055;
         if (uSnowpackActive > 0.5) {
-          float gsm = computeGroundSnowMask(vElevM, macroUndul, -nTrueLocal.z, trueSlopeFactor, curvature);
-          vec3 bareCarto = mix(vec3(0.22, 0.30, 0.23), vec3(0.35, 0.36, 0.37), smoothstep(0.25, 0.85, tElev));
-          vec3 snowCarto = vec3(0.75, 0.82, 0.90);
-          baseColor = mix(mix(baseColor, bareCarto, 0.52), mix(baseColor, snowCarto, 0.48), gsm);
+          float macroN = fbm3(vLocalPosM.xz * 0.0022);
+          float midN = fbm3(vLocalPosM.xz * 0.012);
+          float gsm = computeGroundSnowMask(vElevM, macroN, midN, 0.5, -nTrueLocal.z, trueSlopeFactor);
+          vec3 bareCarto = mix(vec3(0.19, 0.27, 0.19), vec3(0.32, 0.31, 0.28), smoothstep(0.25, 0.85, tElev));
+          vec3 snowCarto = vec3(0.74, 0.82, 0.90);
+          baseColor = mix(mix(baseColor, bareCarto, 0.58), mix(baseColor, snowCarto, 0.48), gsm);
         }
       }
 
       col = baseColor * shade;
     } else {
-      // Smooth Architectural Maquette Biome Masks (strictly geometry, curvature & macro undulation — ZERO speckles!)
-      float ridgeRockBoost = clamp(curvature, 0.0, 1.0) * 4.0;
-      float rockMask = smoothstep(36.5, 44.5, slopeDeg + ridgeRockBoost);
-      float screeBias = clamp(-curvature, 0.0, 1.0) * 3.5;
-      float screeMask = smoothstep(32.0, 38.5, slopeDeg + screeBias) * (1.0 - rockMask);
+      // Procedural Alpine Snow, Bare Meadows, Granite Cliffs & Evergreen Forest Belt for the 4 Atmospheric Moods
+      vec2 posXZ = vLocalPosM.xz;
+      float fwM = length(fwidth(posXZ));
+      float midFade = 1.0 - smoothstep(45.0, 220.0, fwM);
+      float fineFade = 1.0 - smoothstep(12.0, 75.0, fwM);
 
-      // Adaptive timberline cleanly carved around ski pistes (pisteMask) to anchor flocked forest cushions
+      float macroN = fbm3(posXZ * 0.0022);
+      float midN = mix(0.5, fbm3(posXZ * 0.012), midFade);
+      float fineN = mix(0.5, noise2D(posXZ * 0.055), fineFade);
+      float grainN = mix(0.5, noise2D(posXZ * 0.16), fineFade);
+
+      // Subtle metric-scale procedural normal perturbation (wind-blown snow sastrugi & craggy rock)
+      float eps = 14.0;
+      float nC = fbm3(posXZ * 0.018);
+      float nX = fbm3((posXZ + vec2(eps, 0.0)) * 0.018);
+      float nZ = fbm3((posXZ + vec2(0.0, eps)) * 0.018);
+      vec2 microGrad = vec2(nX - nC, nZ - nC) * midFade;
+
+      // Exag-invariant cliff & scree masks (> 36°-40° granite/slate walls)
+      float rockMask = smoothstep(35.5, 43.5, slopeDeg + (midN - 0.5) * 4.8);
+      float screeMask = smoothstep(30.0, 38.0, slopeDeg + (midN - 0.5) * 4.0) * (1.0 - rockMask);
+
+      // Adaptive timberline: 2050 m alpine baseline, adapting smoothly for low (Japan) or high (Rockies) ranges
       float baseTimberline = 2050.0;
       if (uMaxElevM < 2050.0) {
         baseTimberline = uMinElevM + elevSpan * 0.58;
       } else if (uMinElevM > 2050.0) {
         baseTimberline = uMinElevM + elevSpan * 0.42;
       }
-      float timberlineM = baseTimberline + (macroUndul - 0.5) * 190.0 - clamp(curvature, 0.0, 1.0) * 60.0;
+      float timberlineM = baseTimberline + (macroN - 0.5) * 230.0;
       float belowTimber = 1.0 - smoothstep(timberlineM - 150.0, timberlineM + 110.0, vElevM);
-      float forestSlopeOk = 1.0 - smoothstep(28.0, 35.0, slopeDeg);
-      float pisteClearing = 1.0 - smoothstep(0.16, 0.52, pisteMask);
-      float woodlandBaseMask = belowTimber * forestSlopeOk * (1.0 - rockMask) * pisteClearing;
+      float forestSlopeOk = 1.0 - smoothstep(27.0, 35.5, slopeDeg);
+      float canopyPattern = smoothstep(0.28, 0.72, midN + (fineN - 0.5) * 0.42);
+      float forestMask = belowTimber * forestSlopeOk * canopyPattern * (1.0 - rockMask);
 
-      // Real Ground Snowpack coverage mask (strictly independent of precipitation LPN!)
+      // Real Ground Snowpack coverage mask (strictly independent from precipitation LPN!)
       float groundSnowMask = computeGroundSnowMask(
         vElevM,
-        macroUndul,
+        macroN,
+        midN,
+        fineN,
         -nTrueLocal.z,
-        trueSlopeFactor,
-        curvature
+        trueSlopeFactor
       );
 
-      // 1. Velvety Matte Porcelain Snow (#f1f5f9) with clean groomed ski-run finish
-      vec3 snowPorcelain = vec3(0.945, 0.961, 0.976);
-      vec3 snowGlacial = vec3(0.902, 0.941, 0.976);
-      vec3 snowAlbedo = mix(snowPorcelain, snowGlacial, smoothstep(0.66, 1.0, tElev) * 0.36);
-      float groomedSmooth = smoothstep(0.20, 0.68, pisteMask) * groundSnowMask * (1.0 - rockMask);
-      snowAlbedo = mix(snowAlbedo, vec3(0.975, 0.986, 0.996), groomedSmooth * 0.30);
+      // 1. Crisp micro-grain snow albedo vs bare alpine meadow / high tundra ground
+      vec3 snowBright = vec3(0.93, 0.96, 0.99);
+      vec3 snowGlacier = vec3(0.86, 0.93, 0.99);
+      vec3 snowAlbedo = mix(snowBright, snowGlacier, smoothstep(0.68, 1.0, tElev) * 0.45);
+      snowAlbedo *= 0.96 + 0.055 * (midN - 0.5) + 0.045 * (grainN - 0.5);
 
-      // 2. Harmonious Muted Swisstopo Summer Ground (sage valley -> pale olive/sand -> light limestone)
-      vec3 valleySage = vec3(0.435, 0.541, 0.431);     // #6f8a6e
-      vec3 subalpineOlive = vec3(0.663, 0.655, 0.557); // #a9a78e
-      vec3 highLimestone = vec3(0.722, 0.745, 0.776);  // #b8bec6
-      float midMeadowT = smoothstep(timberlineM - 420.0, timberlineM + 140.0, vElevM);
-      float highMineralT = smoothstep(timberlineM + 120.0, timberlineM + 720.0, vElevM);
-      vec3 bareGroundAlbedo = mix(valleySage, subalpineOlive, midMeadowT);
-      bareGroundAlbedo = mix(bareGroundAlbedo, highLimestone, highMineralT);
-      // Subtle matte summer glacier/neve accent strictly on high North faces (> 3150 m)
-      float summerGlacier = smoothstep(3140.0, 3520.0, vElevM) * smoothstep(-0.05, 0.55, -nTrueLocal.z) * (1.0 - rockMask);
-      bareGroundAlbedo = mix(bareGroundAlbedo, vec3(0.84, 0.90, 0.95), summerGlacier * 0.55);
+      vec3 meadowLush = vec3(0.22, 0.34, 0.18);
+      vec3 meadowDry = vec3(0.36, 0.39, 0.24);
+      vec3 alpineTundra = vec3(0.42, 0.40, 0.34);
+      vec3 meadowCol = mix(meadowLush, meadowDry, clamp(midN * 0.7 + macroN * 0.3, 0.0, 1.0));
+      float aboveTimber = smoothstep(timberlineM - 80.0, timberlineM + 260.0, vElevM);
+      vec3 bareGroundAlbedo = mix(meadowCol, alpineTundra, aboveTimber);
+      bareGroundAlbedo *= 0.92 + 0.14 * (fineN - 0.5);
 
-      // Subtle slightly deeper matte pine-sage woodland base anchoring flocked 3D canopy cushions
-      vec3 woodlandSage = vec3(0.325, 0.435, 0.345); // #536f58
-      vec3 woodlandSnow = mix(vec3(0.44, 0.53, 0.50), snowPorcelain, 0.56);
-      vec3 groundNoForest = mix(bareGroundAlbedo, snowAlbedo, groundSnowMask);
-      vec3 woodlandGround = mix(woodlandSage, woodlandSnow, groundSnowMask);
+      vec3 groundAlbedo = mix(bareGroundAlbedo, snowAlbedo, groundSnowMask);
 
-      // 3. Smooth Matte Swiss Topo Slate-Grey / Pale Limestone Cliffs (ZERO blotchy stripes!)
-      // Shaped purely by B-Spline geometry, topographic curvature & Sky AO.
-      vec3 rockShadowTone = vec3(0.47, 0.52, 0.58); // soft slate-grey
-      vec3 rockSunTone = vec3(0.61, 0.65, 0.70);    // pale limestone #9ca6b3
-      vec3 rockAlbedo = mix(rockShadowTone, rockSunTone, smoothstep(-0.45, 0.45, curvature));
-      // Subtle matte snow dusting resting only on gentler rock ledges when snowpack is deep
-      float rockSnowHold = (1.0 - smoothstep(40.0, 54.0, slopeDeg)) * groundSnowMask;
-      rockAlbedo = mix(rockAlbedo, snowPorcelain, rockSnowHold * 0.28);
+      // 2. Stylized evergreen conifer forest belt (snow-dusted ONLY where real ground snowpack exists)
+      vec3 pineDark = vec3(0.09, 0.19, 0.14);
+      vec3 pineLight = vec3(0.16, 0.30, 0.22);
+      vec3 pineBase = mix(pineDark, pineLight, clamp(fineN * 0.8 + macroN * 0.3, 0.0, 1.0));
+      float snowOnPines = (0.36 + 0.18 * smoothstep(0.2, 0.8, macroN)) * groundSnowMask;
+      vec3 forestAlbedo = mix(pineBase, snowAlbedo * 0.94, snowOnPines);
 
-      // Compose clean matte maquette albedo
-      vec3 screeAlbedo = mix(groundNoForest, rockAlbedo, 0.55);
-      vec3 albedo = mix(groundNoForest, woodlandGround, woodlandBaseMask * 0.65);
-      albedo = mix(albedo, screeAlbedo, screeMask * 0.68);
+      // 3. Exposed alpine granite / slate cliff rock with geological strata
+      float strata = 0.5 + 0.5 * sin(vElevM * 0.075 + macroN * 5.2 + midN * 2.0);
+      vec3 slateDark = vec3(0.25, 0.28, 0.33);
+      vec3 graniteLight = vec3(0.45, 0.48, 0.53);
+      vec3 rockAlbedo = mix(slateDark, graniteLight, clamp(strata * 0.55 + fineN * 0.45, 0.0, 1.0));
+      // Wind-caught snow ledges on steep faces (scaled by real ground snowpack)
+      float ledgeSnow = smoothstep(0.64, 0.90, fineN) * (1.0 - smoothstep(42.0, 58.0, slopeDeg));
+      rockAlbedo = mix(rockAlbedo, snowAlbedo * 0.88, ledgeSnow * 0.32 * groundSnowMask);
+
+      // Compose base alpine surface albedo
+      vec3 albedo = mix(groundAlbedo, forestAlbedo, forestMask * 0.82);
+      albedo = mix(albedo, mix(groundAlbedo, rockAlbedo, 0.52), screeMask * 0.65);
       albedo = mix(albedo, rockAlbedo, rockMask);
 
-      // Strictly matte subtle tonal dampening below LPN during rainfall (ZERO specular!)
-      float rainWetBand = (uSnowlineEnabled == 1 && uRainWetness > 0.01)
-        ? (1.0 - smoothstep(uSnowlineM - 75.0, uSnowlineM + 35.0, vElevM)) * clamp(uRainWetness, 0.0, 1.0)
-        : 0.0;
-      if (rainWetBand > 0.005) {
-        albedo *= 1.0 - rainWetBand * 0.11 * (1.0 - groundSnowMask * 0.65);
-      }
+      float snowWeight = clamp(groundSnowMask * (1.0 - rockMask) * (1.0 - forestMask * 0.72), 0.0, 1.0);
 
-      // Subtle architectural curvature crispness (ridges lift +3.5%, couloirs tuck -3.5%)
-      albedo *= 1.0 + curvature * 0.035;
+      // Perturb world normal slightly for tactile snow drifts & rock crags
+      float bumpStrength = mix(0.22, 0.65, rockMask);
+      vec3 nLit = normalize(nWorld + vec3(microGrad.x * bumpStrength, 0.0, microGrad.y * bumpStrength));
 
-      // Imhof 100% Matte Wrap-Diffuse Illumination (NO specular, NO Fresnel rim!)
+      float rim = pow(max(1.0 - max(dot(nLit, viewDir), 0.0), 0.0001), 3.0) * smoothstep(0.15, 0.92, tElev);
+
       if (uMood == 1) {
-        // BLUEBIRD SNOW / WINTER AVG: Eduard Imhof warm ivory sun vs airy glacial blue-grey shadow
-        vec3 sunDir = normalize(vec3(0.54, 0.74, 0.40));
-        vec3 fillDir = normalize(vec3(-0.48, 0.58, -0.50));
-        float ndl = dot(nWorld, sunDir);
-        float wrapDiff = clamp((ndl + 0.28) / 1.28, 0.0, 1.0);
-        float fill = max(dot(nWorld, fillDir), 0.0);
-        float sunVis = (ndl > -0.05) ? computeHorizonShadow(gCoord, hSmoothM, sunDir, 0.52) : 0.0;
+        // BLUEBIRD SNOW: crisp high alpine sun, azure sky shadows, sparkling snow specular
+        vec3 sunDir = normalize(vec3(0.52, 0.76, 0.39));
+        vec3 fillDir = normalize(vec3(-0.48, 0.55, -0.52));
+        float diff = max(dot(nLit, sunDir), 0.0);
+        float fill = max(dot(nLit, fillDir), 0.0);
+        vec3 sunCol = vec3(1.04, 1.00, 0.95);
+        vec3 skyShadow = vec3(0.46, 0.64, 0.88);
+        vec3 lighting = skyShadow * (0.48 + 0.18 * fill) + sunCol * (0.72 * diff);
 
-        vec3 warmIvorySun = vec3(1.06, 1.03, 0.96);
-        vec3 glacialShadow = vec3(0.56, 0.69, 0.85) * mix(0.68, 1.0, skyAO);
-        vec3 lighting = glacialShadow * (0.45 + 0.14 * fill) + warmIvorySun * (0.80 * wrapDiff * sunVis);
+        vec3 halfVec = normalize(sunDir + viewDir);
+        float spec = pow(max(dot(nLit, halfVec), 0.0001), 46.0);
+        float sparkle = 0.72 + 0.55 * grainN;
+        vec3 specCol = vec3(1.0, 0.99, 0.96) * spec * 0.28 * snowWeight * sparkle;
+        vec3 rimCol = vec3(0.76, 0.91, 1.0) * rim * 0.16 * snowWeight;
 
-        col = albedo * lighting;
-        c100Alpha = 0.075;
-        c500Alpha = 0.19;
-        contourCol = vec3(0.38, 0.49, 0.62);
+        col = albedo * lighting + specCol + rimCol;
+        c100Alpha = 0.055;
+        c500Alpha = 0.14;
+        contourCol = vec3(0.32, 0.44, 0.58);
       } else if (uMood == 2) {
-        // ALPENGLOW: soft matte peach-coral raking light vs gentle lavender-cobalt shadows
-        vec3 sunDir = normalize(vec3(-0.82, 0.26, 0.51));
+        // ALPENGLOW: warm golden-coral raking sunset light on ridges, cool cobalt valley shadows
+        vec3 sunDir = normalize(vec3(-0.82, 0.24, 0.52));
         vec3 skyDir = normalize(vec3(0.35, 0.75, -0.45));
-        float ndl = dot(nWorld, sunDir);
-        float wrapDiff = clamp((ndl + 0.24) / 1.24, 0.0, 1.0);
-        float skyFill = max(dot(nWorld, skyDir), 0.0);
-        float sunVis = (ndl > -0.05) ? computeHorizonShadow(gCoord, hSmoothM, sunDir, 0.62) : 0.0;
-        float ridgeLift = 0.68 + 0.48 * smoothstep(0.20, 0.95, tElev);
+        float diff = max(dot(nLit, sunDir), 0.0);
+        float skyFill = max(dot(nLit, skyDir), 0.0);
+        float ridgeGlow = 0.55 + 0.65 * smoothstep(0.22, 0.95, tElev);
 
-        vec3 roseGoldSun = mix(vec3(1.00, 0.62, 0.52), vec3(1.04, 0.82, 0.64), smoothstep(0.15, 0.85, wrapDiff));
-        vec3 lavenderShadow = vec3(0.36, 0.40, 0.62) * mix(0.70, 1.0, skyAO);
-        vec3 lighting = lavenderShadow * (0.56 + 0.18 * skyFill) + roseGoldSun * (0.90 * wrapDiff * ridgeLift * sunVis);
+        vec3 coralSun = mix(vec3(1.00, 0.46, 0.34), vec3(1.00, 0.78, 0.44), smoothstep(0.15, 0.85, diff));
+        vec3 cobaltShadow = vec3(0.20, 0.26, 0.50);
+        vec3 lighting = cobaltShadow * (0.56 + 0.22 * skyFill) + coralSun * (0.98 * diff * ridgeGlow);
 
-        col = albedo * lighting;
-        c100Alpha = 0.065;
-        c500Alpha = 0.16;
-        contourCol = vec3(0.84, 0.68, 0.66);
+        vec3 halfVec = normalize(sunDir + viewDir);
+        float spec = pow(max(dot(nLit, halfVec), 0.0001), 36.0);
+        vec3 specCol = vec3(1.0, 0.72, 0.46) * spec * 0.24 * snowWeight;
+        vec3 rimCol = vec3(1.0, 0.58, 0.38) * rim * 0.30 * (0.35 + 0.65 * diff);
+
+        col = albedo * lighting + specCol + rimCol;
+        c100Alpha = 0.05;
+        c500Alpha = 0.13;
+        contourCol = vec3(0.86, 0.66, 0.62);
       } else if (uMood == 3) {
-        // STORM POWDER: calm luminous matte silver-slate overcast with crisp Sky AO modeling
-        vec3 sunDir = normalize(vec3(0.25, 0.90, 0.30));
-        vec3 sideDir = normalize(vec3(-0.62, 0.48, 0.55));
-        float wrapDiff = clamp((dot(nWorld, sunDir) + 0.35) / 1.35, 0.0, 1.0);
-        float side = max(dot(nWorld, sideDir), 0.0);
+        // STORM POWDER: moody overcast diffused light, enhanced slope contrast for high readability
+        vec3 sunDir = normalize(vec3(0.22, 0.92, 0.28));
+        vec3 sideDir = normalize(vec3(-0.65, 0.45, 0.55));
+        float diff = max(dot(nLit, sunDir), 0.0);
+        float side = max(dot(nLit, sideDir), 0.0);
 
-        float shade = (0.68 + 0.24 * wrapDiff + 0.12 * side + 0.06 * (tElev - 0.5)) * mix(0.76, 1.04, skyAO);
-        vec3 overcastTint = mix(vec3(0.76, 0.82, 0.89), vec3(0.92, 0.95, 0.99), wrapDiff);
+        // Diffuse overcast illumination with subtle ridge/valley contrast boost
+        float localContrast = 0.66 + 0.26 * diff + 0.14 * side + 0.08 * (tElev - 0.5);
+        vec3 overcastTint = mix(vec3(0.68, 0.76, 0.84), vec3(0.86, 0.91, 0.96), smoothstep(0.1, 0.9, diff));
+        vec3 rimCol = vec3(0.82, 0.89, 0.96) * rim * 0.15;
 
-        col = albedo * overcastTint * shade;
-        c100Alpha = 0.085;
-        c500Alpha = 0.20;
-        contourCol = vec3(0.36, 0.45, 0.56);
+        col = albedo * overcastTint * localContrast + rimCol;
+        c100Alpha = 0.07;
+        c500Alpha = 0.18;
+        contourCol = vec3(0.30, 0.38, 0.48);
       } else {
-        // NIGHT SKI: sleek deep matte alpine indigo maquette (glowing runs & village lights take center stage)
+        // NIGHT SKI: unmistakably deep midnight alpine indigo with cool silver moonlit ridges
+        // (stays clearly nocturnal even right next to a daytime bluebird mountain under a neutral backdrop!)
         vec3 moonDir = normalize(vec3(0.45, 0.65, -0.60));
         vec3 skyDir = normalize(vec3(-0.30, 0.80, 0.40));
-        float ndl = dot(nWorld, moonDir);
-        float wrapDiff = clamp((ndl + 0.26) / 1.26, 0.0, 1.0);
-        float skyFill = max(dot(nWorld, skyDir), 0.0);
-        float moonVis = (ndl > -0.05) ? computeHorizonShadow(gCoord, hSmoothM, moonDir, 0.36) : 0.0;
+        float diff = max(dot(nLit, moonDir), 0.0);
+        float skyFill = max(dot(nLit, skyDir), 0.0);
 
-        vec3 indigoAmbient = vec3(0.055, 0.095, 0.215) * mix(0.74, 1.0, skyAO);
-        vec3 moonSilver = vec3(0.28, 0.43, 0.68);
-        vec3 lighting = indigoAmbient * (0.68 + 0.32 * skyFill) + moonSilver * (0.66 * wrapDiff * moonVis);
+        vec3 indigoAmbient = vec3(0.035, 0.065, 0.165);
+        vec3 moonSilver = vec3(0.22, 0.36, 0.62);
+        vec3 lighting = indigoAmbient * (0.64 + 0.36 * skyFill) + moonSilver * (0.68 * diff);
 
-        col = albedo * lighting;
+        vec3 halfVec = normalize(moonDir + viewDir);
+        float spec = pow(max(dot(nLit, halfVec), 0.0001), 44.0);
+        vec3 specCol = vec3(0.55, 0.78, 1.0) * spec * 0.26 * snowWeight;
+        vec3 rimCol = vec3(0.28, 0.58, 0.96) * rim * 0.32 * snowWeight;
+
+        col = albedo * lighting + specCol + rimCol;
         c100Alpha = 0.14;
-        c500Alpha = 0.32;
-        contourCol = vec3(0.40, 0.74, 0.98);
+        c500Alpha = 0.34;
+        contourCol = vec3(0.40, 0.76, 1.0);
       }
-
-      col = filmCurve(col);
     }
 
-    // Pass 2: Non-exclusive analytical terrain overlays composited over Pass 1 matte relief (REQ-VIS-02)
+    // Pass 2: Non-exclusive analytical terrain overlays composited over Pass 1 lighting & snowpack (REQ-VIS-02)
     if (uTerrainMode == 1 || uTerrainMode == 2) {
       float baseLum = clamp(dot(col, vec3(0.299, 0.587, 0.114)), 0.08, 1.35);
       float lightingMod = uMood == 4
         ? clamp(0.24 + baseLum * 1.15, 0.18, 0.92)
         : (uMood == 0
           ? (uLightTheme == 1 ? clamp(0.45 + baseLum * 0.72, 0.35, 1.12) : clamp(0.38 + baseLum * 1.28, 0.28, 1.18))
-          : clamp(0.34 + baseLum * 0.90, 0.24, 1.20));
+          : clamp(0.32 + baseLum * 0.92, 0.22, 1.22));
 
       if (uTerrainMode == 1) {
+        // Aspect overlay: North (-Z in Three.js) = glacier cyan (#33adeb), South (+Z) = warm amber (#d67830)
         vec2 horiz = nTrueLocal.xz;
         float hLen = length(horiz);
         float northness = hLen > 0.04 ? (-horiz.y / hLen) : 0.0;
@@ -786,16 +518,17 @@ const FRAGMENT_SHADER = /* glsl */ `
         vec3 southCol = vec3(0.839, 0.471, 0.188);
         vec3 aspectTint = northness >= 0.0 ? northCol : southCol;
         float dirWeight = abs(northness) * slopeWeight;
-        float overlayStrength = uMood == 0 ? 0.78 : 0.60;
+        float overlayStrength = uMood == 0 ? 0.78 : 0.62;
         col = mix(col, aspectTint * lightingMod, dirWeight * overlayStrength);
       } else if (uTerrainMode == 2) {
+        // Hypsometry elevation bands overlay modulated by active climate atmosphere luminance
         vec3 hypsoLit = hypsometricRamp(vElevM) * lightingMod;
         float overlayStrength = uMood == 0 ? 0.78 : 0.56;
         col = mix(col, hypsoLit, overlayStrength);
       }
     }
 
-    // Pass 3: Anti-aliased Swiss topographic contours: fine 100 m + bold 500 m
+    // Pass 3: Anti-aliased topographic contours: fine 100 m + bold 500 m
     float c100 = contourLine(vElevM, 100.0, 1.05);
     float c500 = contourLine(vElevM, 500.0, 1.75);
     col = mix(col, contourCol, c100 * c100Alpha);
@@ -803,23 +536,26 @@ const FRAGMENT_SHADER = /* glsl */ `
 
     // Non-occluding Rain-Snow Line (LPN) terrain contour isoline (REQ-LIVE-06)
     if (uSnowlineEnabled == 1) {
+      // Very subtle surface-only tonal shift below LPN (preserves 100% visibility of pistes,
+      // buildings, and valley topography — NO washed-out haze and strictly independent of ground snowpack!)
       if (vElevM < uSnowlineM) {
         vec3 lpnBelowTint = uLightTheme == 1
-          ? vec3(0.94, 0.92, 0.90)
-          : vec3(0.91, 0.90, 0.88);
-        col = mix(col, col * lpnBelowTint, 0.18);
+          ? vec3(0.93, 0.91, 0.88)
+          : vec3(0.90, 0.89, 0.87);
+        col = mix(col, col * lpnBelowTint, 0.20);
       }
+      // Razor-sharp 2-3 px fwidth-antialiased glowing cyan (#38bdf8) contour isoline hugging uSnowlineM
       float fwElev = max(fwidth(vElevM), 0.15);
       float distPx = abs(vElevM - uSnowlineM) / fwElev;
       float isoEdge = 1.0 - smoothstep(1.1, 2.8, distPx);
       float isoCore = 1.0 - smoothstep(0.45, 1.55, distPx);
       vec3 cyanIso = vec3(0.220, 0.741, 0.973); // #38bdf8
-      vec3 cyanCore = vec3(0.72, 0.94, 1.00);
+      vec3 cyanCore = vec3(0.72, 0.94, 1.00);   // luminous cyan-white core
       col = mix(col, cyanIso, isoEdge * 0.92);
       col = mix(col, cyanCore, isoCore * 0.58);
     }
 
-    // Opt-in cross-mountain synchronized Hover Iso-Elevation Contour (~1.5 px laser hairline, REQ-3D-12)
+    // Opt-in cross-mountain synchronized Hover Iso-Elevation Contour (~1.5 px refined laser hairline, REQ-3D-12)
     if (uHoverElevM >= 0.0) {
       float fwHover = max(fwidth(vElevM), 0.15);
       float distHoverPx = abs(vElevM - uHoverElevM) / fwHover;
@@ -841,14 +577,13 @@ const FRAGMENT_SHADER = /* glsl */ `
       col = mix(col, vec3(0.22, 0.76, 1.0), 0.45);
     }
 
-    // Cohesive altitude-aware sRGB atmospheric perspective (zero linear blackout!)
+    // Cohesive sRGB atmospheric fog capped so multi-diorama /compare-3d overviews
+    // and Aspect/Hypsometry overlays stay bright and legible at 700-1100+ unit distance
     if (uFogDensity > 0.00001) {
       float dist = length(cameraPosition - vWorldPos);
-      float valleyWeight = 1.0 - smoothstep(1100.0, 2900.0, vElevM);
-      float altFogScale = mix(0.76, 1.24, valleyWeight);
-      float fd = dist * uFogDensity * 0.52 * altFogScale;
+      float fd = dist * uFogDensity * 0.52;
       float fogFactor = 1.0 - exp(-(fd * fd));
-      float maxFog = (uTerrainMode == 1 || uTerrainMode == 2) ? 0.24 : 0.36;
+      float maxFog = (uTerrainMode == 1 || uTerrainMode == 2) ? 0.24 : 0.38;
       col = mix(col, linearToSrgb(uFogColor), clamp(fogFactor, 0.0, maxFog));
     }
 
@@ -868,27 +603,9 @@ export function createAlpineTerrainMaterial(params: {
   snowpackActive?: boolean;
   snowpackCover?: number;
   snowpackBaseM?: number;
-  heightmapTex?: THREE.DataTexture;
-  reliefMapTex?: THREE.DataTexture;
-  gridX?: number;
-  gridZ?: number;
-  widthXM?: number;
-  depthZM?: number;
-  heightTexMinM?: number;
-  heightTexMaxM?: number;
-  quality?: TerrainQualityUniforms;
 }): THREE.ShaderMaterial {
   const mood = params.mood ?? 'carto_alpine';
   const palette = getMoodScenePalette(mood, params.lightTheme);
-  const hasHeightTex = Boolean(params.heightmapTex && params.reliefMapTex);
-  const gridX = Math.max(2, params.gridX ?? 257);
-  const gridZ = Math.max(2, params.gridZ ?? 257);
-  const widthXM = Math.max(1, params.widthXM ?? 10000);
-  const depthZM = Math.max(1, params.depthZM ?? 10000);
-  const qualityInt = params.quality?.qualityInt ?? 1;
-  const bsplineMode = params.quality?.bsplineMode ?? 1;
-  const shadowSteps = params.quality?.shadowSteps ?? 6;
-
   return new THREE.ShaderMaterial({
     vertexShader: VERTEX_SHADER,
     fragmentShader: FRAGMENT_SHADER,
@@ -902,7 +619,6 @@ export function createAlpineTerrainMaterial(params: {
       uSnowpackActive: { value: params.snowpackActive ? 1.0 : 0.0 },
       uSnowpackCover: { value: params.snowpackCover ?? 1.0 },
       uSnowpackBaseM: { value: params.snowpackBaseM ?? 0.0 },
-      uRainWetness: { value: 0.0 },
       uHoverElevM: { value: -1.0 },
       uMinElevM: { value: params.minElevM },
       uMaxElevM: { value: params.maxElevM },
@@ -910,17 +626,6 @@ export function createAlpineTerrainMaterial(params: {
       uBandMax: { value: -99999.0 },
       uFogColor: { value: new THREE.Color(palette.fogHex) },
       uFogDensity: { value: palette.fogDensity },
-      uHeightmapTex: { value: params.heightmapTex ?? getFallbackHeightTex() },
-      uReliefMapTex: { value: params.reliefMapTex ?? getFallbackReliefTex() },
-      uHasHeightTex: { value: hasHeightTex ? 1 : 0 },
-      uGridSize: { value: new THREE.Vector2(gridX, gridZ) },
-      uCellSizeM: { value: new THREE.Vector2(widthXM / (gridX - 1), depthZM / (gridZ - 1)) },
-      uDomainSizeM: { value: new THREE.Vector2(widthXM, depthZM) },
-      uHeightTexMinM: { value: params.heightTexMinM ?? params.minElevM },
-      uHeightTexMaxM: { value: params.heightTexMaxM ?? params.maxElevM },
-      uQualityLevel: { value: qualityInt },
-      uBsplineMode: { value: bsplineMode },
-      uShadowSteps: { value: shadowSteps },
     },
     side: THREE.FrontSide,
   });
@@ -936,15 +641,6 @@ export function syncTerrainMaterialMood(
   mat.uniforms.uLightTheme.value = lightTheme ? 1 : 0;
   (mat.uniforms.uFogColor.value as THREE.Color).setHex(palette.fogHex);
   mat.uniforms.uFogDensity.value = palette.fogDensity;
-}
-
-export function syncTerrainQuality(
-  mat: THREE.ShaderMaterial,
-  profile: TerrainQualityUniforms,
-): void {
-  if (mat.uniforms.uQualityLevel) mat.uniforms.uQualityLevel.value = profile.qualityInt;
-  if (mat.uniforms.uBsplineMode) mat.uniforms.uBsplineMode.value = profile.bsplineMode;
-  if (mat.uniforms.uShadowSteps) mat.uniforms.uShadowSteps.value = profile.shadowSteps;
 }
 
 // ============================================================================
@@ -1044,7 +740,7 @@ const SKIRT_FRAGMENT_SHADER = /* glsl */ `
       float dist = length(cameraPosition - vWorldPos);
       float fd = dist * uFogDensity * 0.52;
       float fogFactor = 1.0 - exp(-(fd * fd));
-      col = mix(col, linearToSrgb(uFogColor), clamp(fogFactor, 0.0, 0.36));
+      col = mix(col, linearToSrgb(uFogColor), clamp(fogFactor, 0.0, 0.38));
     }
 
     gl_FragColor = vec4(col, 1.0);

@@ -22,11 +22,9 @@ import type {
   HealthInfo,
   SourceStatusRow,
 } from './types';
-import type { QualityTierPref } from './three/perfGovernor';
 import type { UnitSystem } from './units';
 
 export type { ClimateDisplayMode } from './types';
-export type { QualityTierPref } from './three/perfGovernor';
 
 export type ScreenRoute = 'bible' | 'compare-3d' | 'explore' | 'versus' | 'methodology';
 export type CommandPaletteMode = 'search' | 'add';
@@ -62,7 +60,6 @@ export interface AppState {
   showLifts: boolean;
   showDagChain: boolean;
   showHoverContour: boolean;
-  qualityTier: QualityTierPref;
   // Bible & Scoring Controls
   preset: ScoringPreset;
   weights: Partial<Record<CriterionId, number>>;
@@ -93,7 +90,6 @@ export const MAX_COMPARE_SLOTS = 12;
 
 const STORAGE_COMPARE_KEY = 'snowline.comparison.v1';
 const STORAGE_LANG_KEY = 'snowline.lang.v1';
-const STORAGE_QUALITY_KEY = 'snowline.quality.v1';
 
 export const PRESET_DUELS: {
   id: string;
@@ -184,7 +180,6 @@ class Store {
       showLifts: true,
       showDagChain: false,
       showHoverContour: false,
-      qualityTier: this.readInitialQualityTier(),
       preset: 'balanced_explorer',
       weights: { ...PRESET_WEIGHTS.balanced_explorer },
       normalization: 'percentile_rank',
@@ -247,26 +242,6 @@ class Store {
   private persistLang(lang: Lang): void {
     try {
       localStorage.setItem(STORAGE_LANG_KEY, lang);
-    } catch {
-      /* ignore storage errors */
-    }
-  }
-
-  private readInitialQualityTier(): QualityTierPref {
-    try {
-      const saved = localStorage.getItem(STORAGE_QUALITY_KEY);
-      if (saved === 'auto' || saved === 'eco' || saved === 'balanced' || saved === 'high') {
-        return saved;
-      }
-    } catch {
-      /* ignore storage errors */
-    }
-    return 'auto';
-  }
-
-  private persistQualityTier(tier: QualityTierPref): void {
-    try {
-      localStorage.setItem(STORAGE_QUALITY_KEY, tier);
     } catch {
       /* ignore storage errors */
     }
@@ -420,15 +395,6 @@ class Store {
     } else {
       this.state.showHoverContour = false;
     }
-    const qualityRaw = qs.get('quality');
-    if (
-      qualityRaw === 'auto' ||
-      qualityRaw === 'eco' ||
-      qualityRaw === 'balanced' ||
-      qualityRaw === 'high'
-    ) {
-      this.state.qualityTier = qualityRaw;
-    }
 
     this.pendingShareCamera = parseCameraParam(qs.get('cam'));
     this.pendingSharePin = parsePinParam(qs.get('pin'));
@@ -540,14 +506,6 @@ class Store {
     }
     if (patch.lang === 'fr' || patch.lang === 'en') {
       this.persistLang(patch.lang);
-    }
-    if (
-      patch.qualityTier === 'auto' ||
-      patch.qualityTier === 'eco' ||
-      patch.qualityTier === 'balanced' ||
-      patch.qualityTier === 'high'
-    ) {
-      this.persistQualityTier(patch.qualityTier);
     }
     this.applyThemeDom();
     if (opts?.syncUrl !== false) {
