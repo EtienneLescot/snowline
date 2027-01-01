@@ -6,6 +6,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SnowClimatology } from '../types';
 import {
+  LIVE_FORECAST_MODELS,
   LIVE_WEATHER_TTL_MS,
   OPEN_METEO_ARCHIVE_URL,
   OPEN_METEO_FORECAST_URL,
@@ -15,6 +16,7 @@ import {
   computeIsLocalTwilight,
   computePrecipIntensity,
   computeRainSnowLineM,
+  computeRobustSnowDepthM,
   fetchBatchDomainWeather,
   fetchBatchWinterAverageClimate,
   fetchDomainWeather,
@@ -24,6 +26,7 @@ import {
   getThreeWinterArchiveRange,
   inferMoodFromWeather,
   mapWmoCodeToCondition,
+  parseForecastResponse,
   resolveSceneAtmosphereMood,
   shiftDateIso,
   sumPrecedingHourlyWindow,
@@ -150,6 +153,7 @@ describe('REQ-LIVE-02 & REQ-LIVE-05 Open-Meteo Forecast/Archive fetching & cachi
     const fetchMock = vi.fn(async (url: string | URL | Request) => {
       const u = String(url);
       expect(u).toContain(OPEN_METEO_FORECAST_URL);
+      expect(u).toContain(`models=${LIVE_FORECAST_MODELS}`);
       expect(u).toContain('past_days=3');
       expect(u).toContain('hourly=freezing_level_height,snow_depth,snowfall');
       expect(u).toContain('daily=snowfall_sum,rain_sum,sunrise,sunset');
@@ -767,5 +771,101 @@ describe('T-VIS-01 resolveSceneAtmosphereMood deterministic climate -> scene atm
     expect(
       resolveSceneAtmosphereMood('live', ['storm_powder', 'alpenglow', 'night_ski']),
     ).toBe('carto_alpine');
+  });
+});
+
+describe('REQ-LIVE-06 3-model robust snow_depth median consensus (zero temp/geo heuristics)', () => {
+  beforeEach(() => {
+    clearWeatherCache();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    clearWeatherCache();
+  });
+
+  it('computes exact statistical median across global resort profiles and partial nulls', () => {
+    // Vail US Rockies: NOAA HRRR false zero rejected by ECMWF + ICON consensus -> 0.27 m
+    expect(computeRobustSnowDepthM([0.0, 0.28, 0.27])).toBeCloseTo(0.27, 6);
+    // Les Trois Vallées: high-res ICON-D2 exact value preserved over coarse ECMWF -> 1.71 m
+    expect(computeRobustSnowDepthM([1.71, 0.61, 1.71])).toBeCloseTo(1.71, 6);
+    // Zermatt: coarse ECMWF 3.08 m outlier rejected -> 0.97 m
+    expect(computeRobustSnowDepthM([0.97, 3.08, 0.97])).toBeCloseTo(0.97, 6);
+    // Whistler: coarse ECMWF 2.15 m outlier rejected -> 0.41 m
+    expect(computeRobustSnowDepthM([0.41, 2.15, 0.30])).toBeCloseTo(0.41, 6);
+    // Perisher AU summer: true bare ground preserved -> 0.00 m
+    expect(computeRobustSnowDepthM([0.0, 0.0, 0.0])).toBe(0);
+
+    // Partial nulls / even count -> arithmetic mean of finite non-negative middle pair
+    expect(computeRobustSnowDepthM([null, 0.28, 0.26])).toBeCloseTo(0.27, 6);
+    expect(computeRobustSnowDepthM([undefined, 0.52, null])).toBeCloseTo(0.52, 6);
+    // Negative / NaN entries filtered safely; empty -> null
+    expect(computeRobustSnowDepthM([-0.2, 0.2, 0.4])).toBeCloseTo(0.3, 6);
+    expect(computeRobustSnowDepthM([null, undefined, Number.NaN])).toBeNull();
+    expect(computeRobustSnowDepthM([])).toBeNull();
+  });
+
+  it('parses multi-model Open-Meteo Forecast hourly & daily suffixed keys with median snow_depth & FLH fallback', async () => {
+    const vailPayload = {
+      elevation: 3324,
+      current: {
+        time: '2027-01-01T07:35',
+        temperature_2m: -2.3,
+        precipitation: 0,
+        rain: 0,
+        snowfall: 0,
+        weather_code: 3,
+        cloud_cover: 88,
+        wind_speed_10m: 12.9,
+        is_day: 1,
+      },
+      hourly: {
+        time: ['2027-01-01T06:00', '2027-01-01T07:00'],
+        // best_match FLH null -> must cleanly fall back to icon_seamless (3150 m)
+        freezing_level_height_best_match: [null, null],
+        freezing_level_height_icon_seamless: [3120, 3150],
+        freezing_level_height_ecmwf_ifs025: [3000, 3020],
+        // Vail HRRR false 0.00 m vs ECMWF 0.28 m & ICON 0.27 m -> median 0.27 m = 27 cm!
+        snow_depth_best_match: [0.0, 0.0],
+        snow_depth_ecmwf_ifs025: [0.28, 0.28],
+        snow_depth_icon_seamless: [0.27, 0.27],
+        snowfall_best_match: [1.5, 2.0],
+        snowfall_ecmwf_ifs025: [0.4, 0.6],
+        snowfall_icon_seamless: [1.0, 1.2],
+      },
+      daily: {
+        time: ['2027-01-01'],
+        snowfall_sum_best_match: [5.5],
+        rain_sum_best_match: [0.0],
+        sunrise_best_match: ['2027-01-01T07:25'],
+        sunset_best_match: ['2027-01-01T16:51'],
+      },
+    };
+
+    const parsed = parseForecastResponse(vailPayload, 'vail-us', 39.6061, -106.355, 2950);
+    expect(parsed.snowDepthCm).toBe(27);
+    expect(parsed.freezingLevelSource).toBe('model');
+    expect(parsed.freezingLevelM).toBe(3150);
+    expect(parsed.rainSnowLineM).toBe(2900); // 3150 - 250
+    expect(parsed.freshSnow24hCm).toBeCloseTo(3.5, 5);
+    expect(parsed.dailySnowfallSumCm).toBe(5.5);
+    expect(parsed.dailyRainSumMm).toBe(0);
+    expect(parsed.isTwilight).toBe(true); // 07:35 is +10 min from sunrise_best_match 07:25
+
+    // Verify fetchDomainWeather sends `&models=best_match,ecmwf_ifs025,icon_seamless` and uses live:v4 cache key
+    const fetchMock = vi.fn(async (url: string | URL | Request) => {
+      const u = String(url);
+      expect(u).toContain('&models=best_match,ecmwf_ifs025,icon_seamless');
+      return new Response(JSON.stringify(vailPayload), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const live = await fetchDomainWeather('vail-us', 39.6061, -106.355, 2950, null);
+    expect(live.snowDepthCm).toBe(27);
+    expect(live.isTwilight).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });

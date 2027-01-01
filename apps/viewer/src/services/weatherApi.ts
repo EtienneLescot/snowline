@@ -16,6 +16,8 @@ import type {
 export const OPEN_METEO_FORECAST_URL = 'https://api.open-meteo.com/v1/forecast';
 export const OPEN_METEO_ARCHIVE_URL = 'https://archive-api.open-meteo.com/v1/archive';
 export const OPEN_METEO_ATTRIBUTION = 'Weather data by Open-Meteo.com (CC BY 4.0)';
+/** 3-model ensemble requested in a single Open-Meteo Forecast call for median `snow_depth` consensus (`REQ-LIVE-06`). */
+export const LIVE_FORECAST_MODELS = 'best_match,ecmwf_ifs025,icon_seamless';
 
 /** Standard alpine moist/environmental lapse rate (`0.65 °C / 100 m`, `REQ-STD-07`). */
 export const ADIABATIC_LAPSE_RATE = 0.0065;
@@ -54,7 +56,7 @@ export interface LastWinterDatePresets {
   mar15: string;
 }
 
-interface OpenMeteoForecastResponse {
+export interface OpenMeteoForecastResponse {
   elevation?: number;
   current?: {
     time?: string;
@@ -69,16 +71,41 @@ interface OpenMeteoForecastResponse {
   };
   hourly?: {
     time?: string[];
+    // Legacy single-model keys (backward-compatible fallback)
     freezing_level_height?: Array<number | null>;
     snow_depth?: Array<number | null>;
     snowfall?: Array<number | null>;
+    // Multi-model keys (`models=best_match,ecmwf_ifs025,icon_seamless`)
+    freezing_level_height_best_match?: Array<number | null>;
+    freezing_level_height_ecmwf_ifs025?: Array<number | null>;
+    freezing_level_height_icon_seamless?: Array<number | null>;
+    snow_depth_best_match?: Array<number | null>;
+    snow_depth_ecmwf_ifs025?: Array<number | null>;
+    snow_depth_icon_seamless?: Array<number | null>;
+    snowfall_best_match?: Array<number | null>;
+    snowfall_ecmwf_ifs025?: Array<number | null>;
+    snowfall_icon_seamless?: Array<number | null>;
   };
   daily?: {
     time?: string[];
+    // Legacy single-model keys (backward-compatible fallback)
     snowfall_sum?: Array<number | null>;
     rain_sum?: Array<number | null>;
     sunrise?: Array<string | null>;
     sunset?: Array<string | null>;
+    // Multi-model keys (`models=best_match,ecmwf_ifs025,icon_seamless`)
+    snowfall_sum_best_match?: Array<number | null>;
+    snowfall_sum_ecmwf_ifs025?: Array<number | null>;
+    snowfall_sum_icon_seamless?: Array<number | null>;
+    rain_sum_best_match?: Array<number | null>;
+    rain_sum_ecmwf_ifs025?: Array<number | null>;
+    rain_sum_icon_seamless?: Array<number | null>;
+    sunrise_best_match?: Array<string | null>;
+    sunrise_ecmwf_ifs025?: Array<string | null>;
+    sunrise_icon_seamless?: Array<string | null>;
+    sunset_best_match?: Array<string | null>;
+    sunset_ecmwf_ifs025?: Array<string | null>;
+    sunset_icon_seamless?: Array<string | null>;
   };
 }
 
@@ -412,7 +439,34 @@ function makeCacheKey(lat: number, lon: number, effectiveDateIso: string | null)
   if (effectiveDateIso) {
     return `${STORAGE_PREFIX}hist:v2:${coordKey}:${effectiveDateIso}`;
   }
-  return `${STORAGE_PREFIX}live:v3:${coordKey}`;
+  return `${STORAGE_PREFIX}live:v4:${coordKey}`;
+}
+
+/**
+ * Computes the exact statistical median of finite non-negative snow-depth samples in meters
+ * (`REQ-LIVE-06` 3-model robust consensus: `median(best_match, ecmwf_ifs025, icon_seamless)`):
+ * - Odd sample count -> exact middle value
+ * - Even sample count -> arithmetic mean of middle two values
+ * - No valid finite non-negative samples -> `null`
+ */
+export function computeRobustSnowDepthM(
+  samples: Array<number | null | undefined>,
+): number | null {
+  const valid: number[] = [];
+  for (let i = 0; i < samples.length; i++) {
+    const v = samples[i];
+    if (typeof v === 'number' && Number.isFinite(v) && v >= 0) {
+      valid.push(v);
+    }
+  }
+  const n = valid.length;
+  if (n === 0) return null;
+  valid.sort((a, b) => a - b);
+  if ((n & 1) === 1) {
+    return valid[(n - 1) >> 1];
+  }
+  const mid = n >> 1;
+  return (valid[mid - 1] + valid[mid]) * 0.5;
 }
 
 /** Shifts a `YYYY-MM-DD` date string by `deltaDays` using pure UTC arithmetic (DST-safe). */
@@ -588,7 +642,7 @@ async function fetchJsonWithTimeout<T>(
   }
 }
 
-function parseForecastResponse(
+export function parseForecastResponse(
   data: OpenMeteoForecastResponse,
   slug: string,
   lat: number,
@@ -608,8 +662,9 @@ function parseForecastResponse(
   const observedAtIso = cur.time ?? new Date().toISOString().slice(0, 16);
 
   // Match hourly index to current hour (with `past_days=3&forecast_days=1`, fallback to last slot <= current time)
+  const h = data.hourly;
   let hourIdx = 0;
-  const times = data.hourly?.time ?? [];
+  const times = h?.time ?? [];
   if (times.length > 0) {
     if (cur.time) {
       const targetHourPrefix = cur.time.slice(0, 13);
@@ -629,12 +684,30 @@ function parseForecastResponse(
     }
   }
 
-  const rawFlh = pickRobustHourlyValue(data.hourly?.freezing_level_height, hourIdx, 3, 3);
-  const rawSnowDepthM = pickRobustHourlyValue(data.hourly?.snow_depth, hourIdx, 24, 12);
+  const rawFlh =
+    pickRobustHourlyValue(h?.freezing_level_height_best_match ?? h?.freezing_level_height, hourIdx, 3, 3) ??
+    pickRobustHourlyValue(h?.freezing_level_height_icon_seamless, hourIdx, 3, 3) ??
+    pickRobustHourlyValue(h?.freezing_level_height_ecmwf_ifs025, hourIdx, 3, 3);
+
+  const hasMultiModelSnowDepth =
+    Array.isArray(h?.snow_depth_best_match) ||
+    Array.isArray(h?.snow_depth_ecmwf_ifs025) ||
+    Array.isArray(h?.snow_depth_icon_seamless);
+  const rawSnowDepthM = hasMultiModelSnowDepth
+    ? computeRobustSnowDepthM([
+        pickRobustHourlyValue(h?.snow_depth_best_match, hourIdx, 24, 12),
+        pickRobustHourlyValue(h?.snow_depth_ecmwf_ifs025, hourIdx, 24, 12),
+        pickRobustHourlyValue(h?.snow_depth_icon_seamless, hourIdx, 24, 12),
+      ])
+    : pickRobustHourlyValue(h?.snow_depth, hourIdx, 24, 12);
+
   const snowDepthCm =
     rawSnowDepthM !== null ? Math.max(0, Math.round(rawSnowDepthM * 100)) : null;
-  const freshSnow24hCm = sumPrecedingHourlyWindow(data.hourly?.snowfall, hourIdx, 24);
-  const freshSnow72hCm = sumPrecedingHourlyWindow(data.hourly?.snowfall, hourIdx, 72);
+
+  const hourlySnowfall =
+    h?.snowfall_best_match ?? h?.snowfall ?? h?.snowfall_icon_seamless ?? h?.snowfall_ecmwf_ifs025;
+  const freshSnow24hCm = sumPrecedingHourlyWindow(hourlySnowfall, hourIdx, 24);
+  const freshSnow72hCm = sumPrecedingHourlyWindow(hourlySnowfall, hourIdx, 72);
 
   const { rainSnowLineM, freezingLevelM, source } = computeRainSnowLineM(
     rawFlh,
@@ -643,22 +716,34 @@ function parseForecastResponse(
   );
   const condition = mapWmoCodeToCondition(wmoCode, snowfallCmH, rainMmH);
   const precipIntensity = computePrecipIntensity(wmoCode, snowfallCmH, rainMmH, precipMmH);
-  const isTwilight = computeIsLocalTwilight(
-    observedAtIso,
-    data.daily?.sunrise,
-    data.daily?.sunset,
-  );
+
+  const d = data.daily;
+  const sunriseSeries =
+    d?.sunrise_best_match ?? d?.sunrise ?? d?.sunrise_icon_seamless ?? d?.sunrise_ecmwf_ifs025;
+  const sunsetSeries =
+    d?.sunset_best_match ?? d?.sunset ?? d?.sunset_icon_seamless ?? d?.sunset_ecmwf_ifs025;
+  const isTwilight = computeIsLocalTwilight(observedAtIso, sunriseSeries, sunsetSeries);
 
   // Extract optional daily totals for the observed local date when provided
   let dailySnowfallSumCm: number | null = null;
   let dailyRainSumMm: number | null = null;
-  const dailyTimes = data.daily?.time ?? [];
+  const dailyTimes = d?.time ?? [];
   if (dailyTimes.length > 0) {
     const obsDate = observedAtIso.slice(0, 10);
     let dIdx = dailyTimes.indexOf(obsDate);
     if (dIdx < 0) dIdx = dailyTimes.length - 1;
-    const rawDailySnow = data.daily?.snowfall_sum?.[dIdx];
-    const rawDailyRain = data.daily?.rain_sum?.[dIdx];
+    const dailySnowArr =
+      d?.snowfall_sum_best_match ??
+      d?.snowfall_sum ??
+      d?.snowfall_sum_icon_seamless ??
+      d?.snowfall_sum_ecmwf_ifs025;
+    const dailyRainArr =
+      d?.rain_sum_best_match ??
+      d?.rain_sum ??
+      d?.rain_sum_icon_seamless ??
+      d?.rain_sum_ecmwf_ifs025;
+    const rawDailySnow = dailySnowArr?.[dIdx];
+    const rawDailyRain = dailyRainArr?.[dIdx];
     if (typeof rawDailySnow === 'number' && Number.isFinite(rawDailySnow)) {
       dailySnowfallSumCm = Math.round(Math.max(0, rawDailySnow) * 10) / 10;
     }
@@ -890,6 +975,7 @@ export async function fetchDomainWeather(
         } else {
           const url =
             `${OPEN_METEO_FORECAST_URL}?latitude=${lat.toFixed(4)}&longitude=${lon.toFixed(4)}` +
+            `&models=${LIVE_FORECAST_MODELS}` +
             `&current=temperature_2m,precipitation,rain,snowfall,weather_code,cloud_cover,wind_speed_10m,is_day` +
             `&hourly=freezing_level_height,snow_depth,snowfall` +
             `&daily=snowfall_sum,rain_sum,sunrise,sunset` +

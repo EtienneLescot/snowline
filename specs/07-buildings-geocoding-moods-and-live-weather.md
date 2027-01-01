@@ -353,12 +353,13 @@ Requêtes effectuées par domaine sur `(origin_lat, origin_lon)` (ou repli `(cen
    ```text
    GET https://api.open-meteo.com/v1/forecast
      ?latitude={lat}&longitude={lon}
+     &models=best_match,ecmwf_ifs025,icon_seamless
      &current=temperature_2m,precipitation,rain,snowfall,weather_code,cloud_cover,wind_speed_10m,is_day
      &hourly=freezing_level_height,snow_depth,snowfall
      &daily=snowfall_sum,rain_sum,sunrise,sunset
      &past_days=3&forecast_days=1&timezone=auto
    ```
-   - Extrait les variables instantanées de `current`, l'altitude de la maille modèle (`elevation`), les horaires locaux de lever et coucher du soleil (`daily.sunrise`, `daily.sunset`, pour détecter le crépuscule local `isTwilight` à `±45 min`), la valeur horaire correspondant à l'heure locale courante (avec repli sur la dernière valeur non nulle de la journée pour `snow_depth`, `m` → `cm`) ainsi que les cumuls de neige fraîche **`freshSnow24hCm`** et **`freshSnow72hCm`** obtenus en sommant `hourly.snowfall` sur les fenêtres glissantes de 24 h et 72 h précédant l'heure courante.
+   - Extrait les variables instantanées de `current`, l'altitude de la maille modèle (`elevation`), les horaires locaux de lever et coucher du soleil (`daily.sunrise_best_match`, `daily.sunset_best_match`, pour détecter le crépuscule local `isTwilight` à `±45 min`), la valeur horaire correspondant à l'heure locale courante (avec **médiane robuste sur 3 modèles** `median(best_match, ecmwf_ifs025, icon_seamless)` pour `snow_depth`, `m` → `cm`, cf. `REQ-LIVE-06`) ainsi que les cumuls de neige fraîche **`freshSnow24hCm`** et **`freshSnow72hCm`** obtenus en sommant `hourly.snowfall_best_match` sur les fenêtres glissantes de 24 h et 72 h précédant l'heure courante.
 
 2. **Mode Date Historique — Open-Meteo Archive API** (`YYYY-MM-DD < aujourd'hui`) :
    ```text
@@ -449,7 +450,8 @@ La **Limite Pluie-Neige (LPN)** caractérise uniquement la phase des *précipita
    - Sous `uSnowlineM`, seule une nuance de surface très subtile est autorisée — aucune brume laiteuse ni désaturation lourde — garantissant une visibilité de `100 %` sur les pistes, bâtiments 3D et vallées.
 3. **Cadre périmétrique altimétrique non occlusif (`localSnowRim: THREE.LineLoop`)** :
    - Chaque maquette affiche un fin **cadre rectangulaire pointillé cyan (`THREE.LineLoop` + `THREE.LineDashedMaterial`)** positionné **uniquement sur le pourtour extérieur du socle** à `y = snowlineM * WORLD_SCALE * exag` (zéro remplissage sur le massif), fournissant un repère horizontal d'altitude comparable entre maquettes voisines.
-4. **Rendu distinct du Manteau Neigeux Réel au Sol (`snowDepthCm`) sur le terrain 3D** :
+4. **Rendu distinct du Manteau Neigeux Réel au Sol (`snowDepthCm`) sur le terrain 3D & Consensus Multi-Modèles SSOT (v1.6.1)** :
+   - **Consensus robuste sur 3 modèles (`computeRobustSnowDepthM`, zéro heuristique température/géographique)** : en mode `Live`, une unique requête Open-Meteo Forecast demande `&models=best_match,ecmwf_ifs025,icon_seamless` et calcule la **médiane statistique exacte** des valeurs horaires finies non négatives `[snow_depth_best_match, snow_depth_ecmwf_ifs025, snow_depth_icon_seamless]` (en cas de nombre pair, moyenne des deux valeurs centrales ; repli sur `hourly.snow_depth` si les clés suffixées sont absentes). Ce consensus universel élimine à la source les faux zéros d'un modèle régional isolé (ex. NOAA HRRR `gfs_hrrr` retournant `0.0 m` sur les Rocheuses américaines alors qu'ECMWF et ICON s'accordent sur `~27–28 cm`) ainsi que les biais grossiers d'un modèle global isolé (ex. ECMWF 25 km surestimant Zermatt ou Whistler), tout en préservant les hautes résolutions européennes (ICON-D2) et les vrais sols nus estivaux (`[0, 0, 0] → 0 cm`). L'archive historique (`Date`) repose sur ERA5-Land déjà exempt de ce défaut.
    - Le shader terrain expose trois uniformes dédiés, totalement découplés de `uSnowlineM` :
      - `uSnowpackActive` (`0.0` par défaut = rendu hivernal stylisé standard ; `1.0` = piloté par la hauteur réelle `snowDepthCm` fournie par `Vue Live`) ;
      - `uSnowpackCover` (`0.0` = sol nu .. `1.0` = manteau profond, `clamp(snowDepthCm / 60, 0, 1)`) ;
