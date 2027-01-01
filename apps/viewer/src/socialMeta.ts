@@ -141,7 +141,11 @@ function resolveNameAndMeta(
   return { slug, name, meta };
 }
 
-function formatClimateContext(url: URL, lang: 'en' | 'fr'): string | null {
+function formatClimateContext(
+  url: URL,
+  lang: 'en' | 'fr',
+  is3DRoute: boolean,
+): string | null {
   const climate = (url.searchParams.get('climate') ?? '').trim().toLowerCase();
   const liveFlag = url.searchParams.get('live') === '1';
   const rawDate = (url.searchParams.get('liveDate') ?? '').trim();
@@ -155,11 +159,12 @@ function formatClimateContext(url: URL, lang: 'en' | 'fr'): string | null {
     }
     return lang === 'fr' ? 'Météo historique & enneigement' : 'Historical weather & snowpack';
   }
-  if (climate === 'live' || liveFlag) {
-    return lang === 'fr' ? 'Météo & enneigement en direct' : 'Live weather & snowpack';
-  }
   if (climate === 'winter_avg') {
     return lang === 'fr' ? 'Moyenne hivernale ERA5' : 'ERA5 winter average';
+  }
+  // In v1.6.2 (`REQ-CLIM-01`), Live weather & snowpack is the default on 3D routes even when `?climate=` is omitted
+  if (climate === 'live' || liveFlag || (is3DRoute && (climate === '' || climate === 'off'))) {
+    return lang === 'fr' ? 'Météo & enneigement en direct' : 'Live weather & snowpack';
   }
   return null;
 }
@@ -242,7 +247,8 @@ export function buildSocialMeta(
   const lang: 'en' | 'fr' =
     url.searchParams.get('lang')?.trim().toLowerCase() === 'fr' ? 'fr' : 'en';
   const path = normalizePathname(url.pathname);
-  const climateCtx = formatClimateContext(url, lang);
+  const is3DRoute = path === '/compare-3d' || path.startsWith('/explore/');
+  const climateCtx = formatClimateContext(url, lang, is3DRoute);
 
   // 1. `/compare-3d`
   if (path === '/compare-3d') {

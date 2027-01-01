@@ -3,6 +3,13 @@
 
 import type { Lang } from './i18n';
 import {
+  INSPIRATION_CATEGORIES,
+  PRESET_DUELS,
+  pickSurpriseComparison,
+  type CuratedComparison,
+  type InspirationCategory,
+} from './presets';
+import {
   PRESET_WEIGHTS,
   type CriterionId,
   type NormMethod,
@@ -25,6 +32,18 @@ import type {
 import type { UnitSystem } from './units';
 
 export type { ClimateDisplayMode } from './types';
+export {
+  INSPIRATION_CATEGORIES,
+  PRESET_DUELS,
+  pickSurpriseComparison,
+  type CuratedComparison,
+  type InspirationCategory,
+};
+
+export interface OpenCompare3DOptions {
+  climateMode?: 'live' | 'date' | 'winter_avg';
+  liveDate?: string | null;
+}
 
 export type ScreenRoute = 'bible' | 'compare-3d' | 'explore' | 'versus' | 'methodology';
 export type CommandPaletteMode = 'search' | 'add';
@@ -82,6 +101,7 @@ export interface AppState {
   toastMessage: string | null;
   commandPaletteOpen: boolean;
   commandPaletteMode: CommandPaletteMode;
+  inspirationsOpen: boolean;
   sharePopoverOpen: boolean;
   regionalPickerDomainSlug: string | null;
 }
@@ -90,50 +110,6 @@ export const MAX_COMPARE_SLOTS = 12;
 
 const STORAGE_COMPARE_KEY = 'snowline.comparison.v1';
 const STORAGE_LANG_KEY = 'snowline.lang.v1';
-
-export const PRESET_DUELS: {
-  id: string;
-  titleFr: string;
-  titleEn: string;
-  subtitleFr: string;
-  subtitleEn: string;
-  slugs: string[];
-  snowlineM?: number;
-}[] = [
-  {
-    id: 'alpine-giants',
-    titleFr: 'Géants Alpins',
-    titleEn: 'Alpine Giants',
-    subtitleFr: 'Les Trois Vallées vs Zermatt – Cervinia',
-    subtitleEn: 'Les Trois Vallées vs Zermatt – Cervinia',
-    slugs: ['les-trois-vallees-fr', 'zermatt-breuil-cervinia-ch'],
-  },
-  {
-    id: 'eu-vs-na',
-    titleFr: 'Europe vs Amérique du Nord',
-    titleEn: 'Europe vs North America',
-    subtitleFr: "Tignes – Val d'Isère vs Vail vs Whistler Blackcomb",
-    subtitleEn: "Tignes – Val d'Isère vs Vail vs Whistler Blackcomb",
-    slugs: ['tignes-val-d-isere-fr', 'vail-us', 'whistler-blackcomb-ca'],
-  },
-  {
-    id: 'scale-shock',
-    titleFr: "Choc d'Échelle 1:1",
-    titleEn: '1:1 Scale Shock',
-    subtitleFr: 'Les Trois Vallées vs La Clusaz vs La Loge des Gardes (×45 !)',
-    subtitleEn: 'Les Trois Vallées vs La Clusaz vs La Loge des Gardes (×45!)',
-    slugs: ['les-trois-vallees-fr', 'la-clusaz-fr', 'la-loge-des-gardes-fr'],
-  },
-  {
-    id: 'powder-vs-altitude',
-    titleFr: 'Poudreuse vs Haute Altitude',
-    titleEn: 'Powder vs High Altitude',
-    subtitleFr: 'Niseko United (570 m) vs Zermatt (2 588 m)',
-    subtitleEn: 'Niseko United (570 m) vs Zermatt (2,588 m)',
-    slugs: ['niseko-united-jp', 'zermatt-breuil-cervinia-ch'],
-    snowlineM: 2000,
-  },
-];
 
 type Listener = () => void;
 
@@ -174,8 +150,8 @@ class Store {
       terrainMode: 'alpine_topo',
       mood: 'carto_alpine',
       showBuildings: false,
-      climateMode: 'off',
-      liveWeatherEnabled: false,
+      climateMode: 'live',
+      liveWeatherEnabled: true,
       liveWeatherDate: null,
       showLifts: true,
       showDagChain: false,
@@ -200,6 +176,7 @@ class Store {
       toastMessage: null,
       commandPaletteOpen: false,
       commandPaletteMode: 'search',
+      inspirationsOpen: false,
       sharePopoverOpen: false,
       regionalPickerDomainSlug: null,
     };
@@ -295,7 +272,11 @@ class Store {
     const theme = qs.get('theme');
     if (theme === 'dark' || theme === 'topo_light') this.state.theme = theme;
     const align = qs.get('align');
-    if (align === 'absolute' || align === 'base') this.state.align = align;
+    if (align === 'absolute' || align === 'base') {
+      this.state.align = align;
+    } else {
+      this.state.align = 'absolute';
+    }
     const exag = parseFloat(qs.get('exag') ?? '');
     if (Number.isFinite(exag)) this.state.exag = Math.max(1.0, Math.min(2.5, exag));
     const orient = qs.get('orient');
@@ -337,25 +318,37 @@ class Store {
       if (low === '1' || low === 'true' || low === 'on') this.state.showBuildings = true;
       else if (low === '0' || low === 'false' || low === 'off') this.state.showBuildings = false;
     }
+    // `REQ-CLIM-01`: `'live'` is the default; legacy `?climate=off` / `?live=0` map cleanly to `'live'`.
+    this.state.climateMode = 'live';
+    this.state.liveWeatherEnabled = true;
+    this.state.liveWeatherDate = null;
+
     const climateRaw = qs.get('climate');
     if (climateRaw !== null) {
       const low = climateRaw.trim().toLowerCase();
-      if (low === 'off' || low === 'live' || low === 'date' || low === 'winter_avg') {
+      if (low === 'date' || low === 'winter_avg') {
         this.state.climateMode = low;
-        this.state.liveWeatherEnabled = low === 'live' || low === 'date';
+        this.state.liveWeatherEnabled = low === 'date';
         if (low !== 'date') this.state.liveWeatherDate = null;
+      } else if (low === 'live' || low === 'off') {
+        this.state.climateMode = 'live';
+        this.state.liveWeatherEnabled = true;
+        this.state.liveWeatherDate = null;
       }
     } else {
       const liveRaw = qs.get('live');
       if (liveRaw !== null) {
         const low = liveRaw.trim().toLowerCase();
-        if (low === '1' || low === 'true' || low === 'on') {
+        if (
+          low === '1' ||
+          low === 'true' ||
+          low === 'on' ||
+          low === '0' ||
+          low === 'false' ||
+          low === 'off'
+        ) {
           this.state.climateMode = 'live';
           this.state.liveWeatherEnabled = true;
-          this.state.liveWeatherDate = null;
-        } else if (low === '0' || low === 'false' || low === 'off') {
-          this.state.climateMode = 'off';
-          this.state.liveWeatherEnabled = false;
           this.state.liveWeatherDate = null;
         }
       }
@@ -365,9 +358,6 @@ class Store {
       this.state.liveWeatherDate = liveDateRaw.trim();
       this.state.climateMode = 'date';
       this.state.liveWeatherEnabled = true;
-    }
-    if (this.state.climateMode !== 'off' && this.state.route === 'compare-3d') {
-      this.state.align = 'absolute';
     }
 
     // Extended 3D share parameters (`REQ-SHR-01`, `REQ-SHR-02`)
@@ -399,6 +389,7 @@ class Store {
     this.pendingShareCamera = parseCameraParam(qs.get('cam'));
     this.pendingSharePin = parsePinParam(qs.get('pin'));
     this.state.sharePopoverOpen = false;
+    this.state.inspirationsOpen = false;
     const preset = qs.get('preset');
     if (
       preset === 'balanced_explorer' ||
@@ -448,7 +439,9 @@ class Store {
       if (s.colorBy !== 'difficulty') qs.set('colorBy', s.colorBy);
       if (s.terrainMode !== 'alpine_topo') qs.set('terrain', s.terrainMode);
       if (s.showBuildings) qs.set('buildings', '1');
-      if (s.climateMode !== 'off') qs.set('climate', s.climateMode);
+      if (s.climateMode === 'date' || s.climateMode === 'winter_avg') {
+        qs.set('climate', s.climateMode);
+      }
       if (s.climateMode === 'date' && s.liveWeatherDate) qs.set('liveDate', s.liveWeatherDate);
       if (!s.showLifts) qs.set('lifts', '0');
       if (s.showDagChain) qs.set('dag', '1');
@@ -485,9 +478,12 @@ class Store {
     const wasPaletteOpen = this.state.commandPaletteOpen;
     Object.assign(this.state, patch);
     if (patch.climateMode !== undefined) {
+      const normalizedMode: ClimateDisplayMode =
+        patch.climateMode === 'off' ? 'live' : patch.climateMode;
+      this.state.climateMode = normalizedMode;
       this.state.liveWeatherEnabled =
-        patch.climateMode === 'live' || patch.climateMode === 'date';
-      if (patch.climateMode !== 'date' && patch.liveWeatherDate === undefined) {
+        normalizedMode === 'live' || normalizedMode === 'date';
+      if (normalizedMode !== 'date' && patch.liveWeatherDate === undefined) {
         this.state.liveWeatherDate = null;
       }
     } else if (patch.liveWeatherEnabled !== undefined) {
@@ -495,7 +491,9 @@ class Store {
         ? this.state.liveWeatherDate
           ? 'date'
           : 'live'
-        : 'off';
+        : this.state.climateMode === 'winter_avg'
+          ? 'winter_avg'
+          : 'live';
     }
     if (
       patch.commandPaletteOpen === true &&
@@ -517,6 +515,7 @@ class Store {
   openCommandPalette(mode?: CommandPaletteMode): void {
     this.state.commandPaletteMode = mode ?? this.defaultCommandPaletteMode();
     this.state.commandPaletteOpen = true;
+    this.state.inspirationsOpen = false;
     this.state.sharePopoverOpen = false;
     this.emit();
   }
@@ -525,6 +524,27 @@ class Store {
     if (!this.state.commandPaletteOpen) return;
     this.state.commandPaletteOpen = false;
     this.emit();
+  }
+
+  openInspirations(): void {
+    this.state.inspirationsOpen = true;
+    this.state.commandPaletteOpen = false;
+    this.state.sharePopoverOpen = false;
+    this.emit();
+  }
+
+  closeInspirations(): void {
+    if (!this.state.inspirationsOpen) return;
+    this.state.inspirationsOpen = false;
+    this.emit();
+  }
+
+  toggleInspirations(): void {
+    if (this.state.inspirationsOpen) {
+      this.closeInspirations();
+    } else {
+      this.openInspirations();
+    }
   }
 
   peekPendingShareCamera(): ShareCameraState | null {
@@ -558,7 +578,10 @@ class Store {
   toggleSharePopover(): void {
     const next = !this.state.sharePopoverOpen;
     this.state.sharePopoverOpen = next;
-    if (next) this.state.commandPaletteOpen = false;
+    if (next) {
+      this.state.commandPaletteOpen = false;
+      this.state.inspirationsOpen = false;
+    }
     this.emit();
   }
 
@@ -580,6 +603,7 @@ class Store {
     }
     this.state.route = route;
     this.state.sharePopoverOpen = false;
+    this.state.inspirationsOpen = false;
     this.pendingShareCamera = null;
     this.pendingSharePin = null;
     this.syncUrl(true);
@@ -644,7 +668,7 @@ class Store {
     this.emit();
   }
 
-  openCompare3D(slugs?: string[], snowlineM?: number): void {
+  openCompare3D(slugs?: string[], opts?: OpenCompare3DOptions | number): void {
     const list = slugs
       ? Array.from(new Set(slugs)).slice(0, MAX_COMPARE_SLOTS)
       : this.state.compareSlugs;
@@ -655,6 +679,7 @@ class Store {
     });
     if (oversized) {
       this.state.regionalPickerDomainSlug = oversized;
+      this.state.inspirationsOpen = false;
       this.emit();
       return;
     }
@@ -662,15 +687,36 @@ class Store {
       this.state.compareSlugs = list;
       this.persistCompare();
     }
-    if (snowlineM !== undefined) {
+    if (typeof opts === 'number') {
       this.state.climateMode = 'winter_avg';
       this.state.liveWeatherEnabled = false;
       this.state.liveWeatherDate = null;
-      this.state.snowlineM = snowlineM;
+      this.state.snowlineM = opts;
       this.state.align = 'absolute';
+    } else if (opts && typeof opts === 'object') {
+      if (opts.climateMode === 'winter_avg') {
+        this.state.climateMode = 'winter_avg';
+        this.state.liveWeatherEnabled = false;
+        this.state.liveWeatherDate = null;
+        this.state.align = 'absolute';
+      } else if (opts.climateMode === 'date') {
+        this.state.climateMode = 'date';
+        this.state.liveWeatherEnabled = true;
+        this.state.liveWeatherDate = opts.liveDate ?? this.state.liveWeatherDate;
+        this.state.align = 'absolute';
+      } else if (opts.climateMode === 'live') {
+        this.state.climateMode = 'live';
+        this.state.liveWeatherEnabled = true;
+        this.state.liveWeatherDate = null;
+      }
+    } else if (this.state.climateMode === 'off') {
+      this.state.climateMode = 'live';
+      this.state.liveWeatherEnabled = true;
+      this.state.liveWeatherDate = null;
     }
     this.state.route = 'compare-3d';
     this.state.sharePopoverOpen = false;
+    this.state.inspirationsOpen = false;
     this.pendingShareCamera = null;
     this.pendingSharePin = null;
     this.syncUrl(true);

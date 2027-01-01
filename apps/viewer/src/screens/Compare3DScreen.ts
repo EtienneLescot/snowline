@@ -26,9 +26,12 @@ import {
   type WeatherDomainTarget,
 } from '../services/weatherApi';
 import {
+  INSPIRATION_CATEGORIES,
   MAX_COMPARE_SLOTS,
   PRESET_DUELS,
+  pickSurpriseComparison,
   store,
+  type InspirationCategory,
   type PisteColorMode,
 } from '../state';
 import {
@@ -114,6 +117,7 @@ export class Compare3DScreen {
   private hudMounted = false;
   private liveBarMounted = false;
   private lastDateBarVisible = false;
+  private emptyCategoryFilter: 'all' | InspirationCategory = 'all';
   private tmpVec = new THREE.Vector3();
   private cameraAnim: {
     startPos: THREE.Vector3;
@@ -786,7 +790,7 @@ export class Compare3DScreen {
       this.ctrlShiftHeld = nextMod;
       this.syncHoverContourFromState();
     }
-    if (store.state.commandPaletteOpen) return;
+    if (store.state.commandPaletteOpen || store.state.inspirationsOpen) return;
     if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     const k = e.key.toLowerCase();
@@ -797,7 +801,7 @@ export class Compare3DScreen {
     } else if (k === 'a') {
       store.update({ align: store.state.align === 'absolute' ? 'base' : 'absolute' });
     } else if (k === 's') {
-      this.setClimateMode(store.state.climateMode === 'off' ? 'winter_avg' : 'off');
+      this.setClimateMode(store.state.climateMode === 'winter_avg' ? 'live' : 'winter_avg');
     } else if (k === 't') {
       this.setCameraPreset('top');
     } else if (k === 'p') {
@@ -1987,7 +1991,6 @@ export class Compare3DScreen {
       </div>
       <div class="hud-group">
         <div class="climate-seg" id="c3d-climate-seg" role="group">
-          <button type="button" data-climate="off" id="c3d-cm-off"></button>
           <button type="button" data-climate="live" id="c3d-cm-live"><span class="live-pulse-dot"></span><span id="c3d-cm-live-lbl"></span></button>
           <button type="button" data-climate="date" id="c3d-cm-date"></button>
           <button type="button" data-climate="winter_avg" id="c3d-cm-wavg"></button>
@@ -2104,18 +2107,14 @@ export class Compare3DScreen {
 
     const climateSeg = hud.querySelector<HTMLElement>('#c3d-climate-seg')!;
     climateSeg.setAttribute('aria-label', t(s.lang, 'climate_group_aria'));
-    const cmOff = hud.querySelector<HTMLButtonElement>('#c3d-cm-off')!;
     const cmLive = hud.querySelector<HTMLButtonElement>('#c3d-cm-live')!;
     const cmDate = hud.querySelector<HTMLButtonElement>('#c3d-cm-date')!;
     const cmWavg = hud.querySelector<HTMLButtonElement>('#c3d-cm-wavg')!;
 
-    cmOff.textContent = t(s.lang, 'climate_off');
-    cmOff.classList.toggle('active', s.climateMode === 'off');
-
     hud.querySelector<HTMLElement>('#c3d-cm-live-lbl')!.textContent = `⚡ ${t(s.lang, 'climate_live')}`;
     cmLive.classList.toggle('active', s.climateMode === 'live');
     cmLive.classList.toggle('is-live', s.climateMode === 'live');
-    cmLive.title = t(s.lang, 'live_attribution');
+    cmLive.title = `${t(s.lang, 'live_attribution')} · ${fr ? 'Touche S' : 'Key S'}`;
 
     cmDate.textContent = `📅 ${t(s.lang, 'climate_date')}`;
     cmDate.classList.toggle('active', s.climateMode === 'date');
@@ -2241,7 +2240,7 @@ export class Compare3DScreen {
     });
 
     bar.querySelector('#c3d-live-close')?.addEventListener('click', () => {
-      this.setClimateMode('off');
+      this.setClimateMode('live');
     });
 
     this.liveBarMounted = true;
@@ -2331,8 +2330,8 @@ export class Compare3DScreen {
           }</span>`
         : `<span class="muted">${
             fr
-              ? `Touches 1–${maxKey} Focus · 0 Vue globale · A Alt/Base · S Moy. Hiver`
-              : `Keys 1–${maxKey} Focus · 0 Overview · A Elev/Base · S Winter Avg`
+              ? `Touches 1–${maxKey} Focus · 0 Vue globale · A Alt/Base · S Live/Moy.`
+              : `Keys 1–${maxKey} Focus · 0 Overview · A Elev/Base · S Live/Avg`
           }</span>`;
 
     el.innerHTML = `
@@ -2434,11 +2433,25 @@ export class Compare3DScreen {
           <h4>${fr ? 'Table 1:1 prête' : '1:1 Table Ready'}</h4>
           <p class="muted">${
             fr
-              ? `Choisissez un duel pré-configuré ou épinglez jusqu’à ${MAX_COMPARE_SLOTS} domaines depuis la Bible (Ctrl+K).`
-              : `Pick a preset duel or pin up to ${MAX_COMPARE_SLOTS} domains from the Bible (Ctrl+K).`
+              ? `Choisissez une inspiration ou épinglez jusqu’à ${MAX_COMPARE_SLOTS} domaines depuis la Bible (Ctrl+K).`
+              : `Pick a curated inspiration or pin up to ${MAX_COMPARE_SLOTS} domains from the Bible (Ctrl+K).`
           }</p>
+          <div class="c3d-insp-row" style="margin-top:10px">
+            <button type="button" class="btn-secondary btn-sm btn-insp-main" id="c3d-open-insp">✨ ${t(s.lang, 'insp_btn')} (${PRESET_DUELS.length})</button>
+            <button type="button" class="btn-secondary btn-sm" id="c3d-surprise-insp" title="${t(s.lang, 'insp_surprise_tip')}" aria-label="${t(s.lang, 'insp_surprise')}">🎲</button>
+          </div>
         </div>
       `;
+      panel.querySelector('#c3d-open-insp')?.addEventListener('click', () => {
+        store.openInspirations();
+      });
+      panel.querySelector('#c3d-surprise-insp')?.addEventListener('click', () => {
+        const pick = pickSurpriseComparison(store.state.compareSlugs);
+        store.openCompare3D(pick.slugs, {
+          climateMode: pick.climateMode ?? 'live',
+          liveDate: pick.liveDate,
+        });
+      });
       return;
     }
 
@@ -2759,8 +2772,23 @@ export class Compare3DScreen {
               }</button>`
             : ''
         }
+        <div class="c3d-insp-row" style="margin-top:8px">
+          <button type="button" class="btn-secondary btn-sm btn-insp-main" id="c3d-open-insp">✨ ${t(s.lang, 'insp_btn')} (${PRESET_DUELS.length})</button>
+          <button type="button" class="btn-secondary btn-sm" id="c3d-surprise-insp" title="${t(s.lang, 'insp_surprise_tip')}" aria-label="${t(s.lang, 'insp_surprise')}">🎲</button>
+        </div>
       </div>
     `;
+
+    panel.querySelector('#c3d-open-insp')?.addEventListener('click', () => {
+      store.openInspirations();
+    });
+    panel.querySelector('#c3d-surprise-insp')?.addEventListener('click', () => {
+      const pick = pickSurpriseComparison(store.state.compareSlugs);
+      store.openCompare3D(pick.slugs, {
+        climateMode: pick.climateMode ?? 'live',
+        liveDate: pick.liveDate,
+      });
+    });
 
     panel.querySelector('#c3d-wx-retry')?.addEventListener('click', () => {
       void this.loadLiveWeatherBatch(true);
@@ -2890,48 +2918,125 @@ export class Compare3DScreen {
     `;
   }
 
+  private renderInspirationFilterHtml(prefix: string): {
+    tabsHtml: string;
+    cardsHtml: string;
+  } {
+    const s = store.state;
+    const fr = s.lang === 'fr';
+    const filtered =
+      this.emptyCategoryFilter === 'all'
+        ? PRESET_DUELS
+        : PRESET_DUELS.filter((d) => d.category === this.emptyCategoryFilter);
+    const countByCat = new Map<InspirationCategory, number>();
+    for (const d of PRESET_DUELS) {
+      countByCat.set(d.category, (countByCat.get(d.category) ?? 0) + 1);
+    }
+
+    const tabsHtml = `
+      <div class="insp-cat-bar insp-cat-bar-center" role="tablist">
+        <button
+          type="button"
+          class="insp-cat-tab ${this.emptyCategoryFilter === 'all' ? 'active' : ''}"
+          role="tab"
+          aria-selected="${this.emptyCategoryFilter === 'all'}"
+          data-${prefix}-cat="all"
+        >${t(s.lang, 'insp_all')} <span class="insp-cat-n">${PRESET_DUELS.length}</span></button>
+        ${INSPIRATION_CATEGORIES.map((cat) => {
+          const active = this.emptyCategoryFilter === cat.id;
+          const n = countByCat.get(cat.id) ?? 0;
+          return `
+            <button
+              type="button"
+              class="insp-cat-tab ${active ? 'active' : ''}"
+              role="tab"
+              aria-selected="${active}"
+              data-${prefix}-cat="${cat.id}"
+            >${cat.icon} ${fr ? cat.labelFr : cat.labelEn} <span class="insp-cat-n">${n}</span></button>
+          `;
+        }).join('')}
+      </div>
+    `;
+
+    const cardsHtml = `
+      <div class="preset-duel-grid" style="max-height:min(44vh,360px);overflow-y:auto;padding-right:4px">
+        ${filtered
+          .map(
+            (d) => `
+          <button type="button" class="duel-card" data-duel="${d.id}">
+            <div class="insp-card-meta">
+              <span class="insp-badge insp-badge-${d.category}">${fr ? d.badgeFr : d.badgeEn}</span>
+              <span class="insp-count tabular">${d.slugs.length} ${t(s.lang, 'insp_resorts_count')}</span>
+            </div>
+            <strong>${fr ? d.titleFr : d.titleEn}</strong>
+            <span>${fr ? d.subtitleFr : d.subtitleEn}</span>
+          </button>
+        `,
+          )
+          .join('')}
+      </div>
+    `;
+
+    return { tabsHtml, cardsHtml };
+  }
+
   private renderEmptyPresets(host: HTMLElement): void {
     const s = store.state;
     const fr = s.lang === 'fr';
     const readyCount = s.catalog.filter((e) => e.has_3d_pack).length;
+    const { tabsHtml, cardsHtml } = this.renderInspirationFilterHtml('c3d-empty');
     host.innerHTML = `
-      <div class="empty-duels-box">
+      <div class="empty-duels-box empty-duels-wide" style="max-height:calc(100% - 20px);overflow-y:auto;width:min(820px,calc(100% - 20px))">
         <h2>🏔 ${fr ? 'Table Comparative 3D à l’Échelle 1:1' : '1:1 Metric 3D Diorama Table'}</h2>
         <p>${
           fr
             ? `Comparez jusqu’à ${MAX_COMPARE_SLOTS} domaines skiables sur le même plateau métrique 1:1, sans déformation d’échelle (grille multi-rangées au-delà de 4).`
             : `Compare up to ${MAX_COMPARE_SLOTS} ski domains on a shared true-scale 1:1 metric table (automatic multi-row grid above 4).`
         }</p>
-        <div style="display:flex;flex-wrap:wrap;justify-content:center;gap:8px;margin-top:12px">
-          <button class="btn-primary btn-sm" id="c3d-empty-add">🔍 ${fr ? 'Ajouter des domaines (Ctrl+K)' : 'Add domains (Ctrl+K)'}</button>
+        <div class="empty-duels-cta" style="margin-top:12px">
+          <button type="button" class="btn-primary btn-sm" id="c3d-empty-add">🔍 ${fr ? 'Ajouter des domaines (Ctrl+K)' : 'Add domains (Ctrl+K)'}</button>
+          <button type="button" class="btn-secondary btn-sm" id="c3d-empty-surprise" title="${t(s.lang, 'insp_surprise_tip')}">🎲 ${t(s.lang, 'insp_surprise')}</button>
           ${
             !s.health.on_demand_3d && readyCount > 0
-              ? `<button class="btn-secondary btn-sm" id="c3d-empty-browse">🏔 ${t(s.lang, 'browse_3d_ready')} (${fmtNumber(readyCount, s.lang)})</button>`
+              ? `<button type="button" class="btn-secondary btn-sm" id="c3d-empty-browse">🏔 ${t(s.lang, 'browse_3d_ready')} (${fmtNumber(readyCount, s.lang)})</button>`
               : ''
           }
         </div>
-        <div class="preset-duel-grid">
-          ${PRESET_DUELS.map(
-            (d) => `
-            <button class="duel-card" data-duel="${d.id}">
-              <strong>${fr ? d.titleFr : d.titleEn}</strong>
-              <span>${fr ? d.subtitleFr : d.subtitleEn}</span>
-            </button>
-          `,
-          ).join('')}
-        </div>
+        ${tabsHtml}
+        ${cardsHtml}
       </div>
     `;
     host.querySelector('#c3d-empty-add')?.addEventListener('click', () => {
       store.openCommandPalette('add');
     });
+    host.querySelector('#c3d-empty-surprise')?.addEventListener('click', () => {
+      const pick = pickSurpriseComparison(store.state.compareSlugs);
+      store.openCompare3D(pick.slugs, {
+        climateMode: pick.climateMode ?? 'live',
+        liveDate: pick.liveDate,
+      });
+    });
     host.querySelector('#c3d-empty-browse')?.addEventListener('click', () => {
       store.update({ onlyWith3D: true, route: 'bible' }, { pushHistory: true });
+    });
+    host.querySelectorAll<HTMLButtonElement>('[data-c3d-empty-cat]').forEach((b) => {
+      b.onclick = () => {
+        const next = b.dataset.c3dEmptyCat as 'all' | InspirationCategory;
+        if (next !== this.emptyCategoryFilter) {
+          this.emptyCategoryFilter = next;
+          this.renderEmptyPresets(host);
+        }
+      };
     });
     host.querySelectorAll<HTMLButtonElement>('[data-duel]').forEach((b) => {
       b.onclick = () => {
         const duel = PRESET_DUELS.find((d) => d.id === b.dataset.duel);
-        if (duel) store.openCompare3D(duel.slugs, duel.snowlineM);
+        if (duel) {
+          store.openCompare3D(duel.slugs, {
+            climateMode: duel.climateMode ?? 'live',
+            liveDate: duel.liveDate,
+          });
+        }
       };
     });
   }
@@ -2942,9 +3047,10 @@ export class Compare3DScreen {
     const readyCount = s.catalog.filter((e) => e.has_3d_pack).length;
     const totalCount = s.catalog.length;
     const names = slugs.map((slug) => s.catalogBySlug.get(slug)?.name ?? slug).join(', ');
+    const { tabsHtml, cardsHtml } = this.renderInspirationFilterHtml('c3d-miss');
 
     host.innerHTML = `
-      <div class="empty-duels-box">
+      <div class="empty-duels-box empty-duels-wide" style="max-height:calc(100% - 20px);overflow-y:auto;width:min(820px,calc(100% - 20px))">
         <h2>🏔 ${
           !s.health.on_demand_3d
             ? fr
@@ -2958,32 +3064,25 @@ export class Compare3DScreen {
           ${
             !s.health.on_demand_3d
               ? fr
-                ? `<strong>${names}</strong> ne fait pas encore partie des ${fmtNumber(readyCount, s.lang)} packs 3D pré-générés sur le web. Les ${fmtNumber(totalCount, s.lang)} domaines restent 100 % comparables en Face-à-Face 2D, ou lancez un duel 3D prêt ci-dessous :`
-                : `<strong>${names}</strong> is not among the ${fmtNumber(readyCount, s.lang)} pre-exported 3D packs on the web demo yet. All ${fmtNumber(totalCount, s.lang)} domains remain fully comparable in 2D Head-to-Head, or jump into a 3D-ready preset below:`
+                ? `<strong>${names}</strong> ne fait pas encore partie des ${fmtNumber(readyCount, s.lang)} packs 3D pré-générés sur le web. Les ${fmtNumber(totalCount, s.lang)} domaines restent 100 % comparables en Face-à-Face 2D, ou lancez une inspiration 3D prête ci-dessous :`
+                : `<strong>${names}</strong> is not among the ${fmtNumber(readyCount, s.lang)} pre-exported 3D packs on the web demo yet. All ${fmtNumber(totalCount, s.lang)} domains remain fully comparable in 2D Head-to-Head, or jump into a 3D-ready inspiration below:`
               : fr
-                ? `Impossible de charger le relief 3D pour <strong>${names}</strong>. Vérifiez la connexion au serveur local ou essayez un duel pré-configuré.`
-                : `Failed to load 3D terrain data for <strong>${names}</strong>. Check your local server or try a preset duel below.`
+                ? `Impossible de charger le relief 3D pour <strong>${names}</strong>. Vérifiez la connexion au serveur local ou essayez une inspiration pré-configurée.`
+                : `Failed to load 3D terrain data for <strong>${names}</strong>. Check your local server or try a curated inspiration below.`
           }
         </p>
-        <div style="display:flex;flex-wrap:wrap;justify-content:center;gap:8px">
-          <button class="btn-primary btn-sm" id="c3d-miss-browse">🏔 ${t(s.lang, 'browse_3d_ready')} (${fmtNumber(readyCount, s.lang)})</button>
+        <div class="empty-duels-cta">
+          <button type="button" class="btn-primary btn-sm" id="c3d-miss-browse">🏔 ${t(s.lang, 'browse_3d_ready')} (${fmtNumber(readyCount, s.lang)})</button>
           ${
             slugs.length >= 2
-              ? `<button class="btn-secondary btn-sm" id="c3d-miss-versus">📊 ${t(s.lang, 'open_versus_2d')}</button>`
+              ? `<button type="button" class="btn-secondary btn-sm" id="c3d-miss-versus">📊 ${t(s.lang, 'open_versus_2d')}</button>`
               : ''
           }
-          <button class="btn-secondary btn-sm" id="c3d-miss-add">🔍 ${fr ? 'Choisir d’autres domaines' : 'Pick other domains'}</button>
+          <button type="button" class="btn-secondary btn-sm" id="c3d-miss-add">🔍 ${fr ? 'Choisir d’autres domaines' : 'Pick other domains'}</button>
+          <button type="button" class="btn-secondary btn-sm" id="c3d-miss-surprise" title="${t(s.lang, 'insp_surprise_tip')}">🎲 ${t(s.lang, 'insp_surprise')}</button>
         </div>
-        <div class="preset-duel-grid">
-          ${PRESET_DUELS.map(
-            (d) => `
-            <button class="duel-card" data-duel="${d.id}">
-              <strong>${fr ? d.titleFr : d.titleEn}</strong>
-              <span>${fr ? d.subtitleFr : d.subtitleEn}</span>
-            </button>
-          `,
-          ).join('')}
-        </div>
+        ${tabsHtml}
+        ${cardsHtml}
       </div>
     `;
 
@@ -2996,10 +3095,31 @@ export class Compare3DScreen {
     host.querySelector('#c3d-miss-add')?.addEventListener('click', () => {
       store.openCommandPalette('add');
     });
+    host.querySelector('#c3d-miss-surprise')?.addEventListener('click', () => {
+      const pick = pickSurpriseComparison(store.state.compareSlugs);
+      store.openCompare3D(pick.slugs, {
+        climateMode: pick.climateMode ?? 'live',
+        liveDate: pick.liveDate,
+      });
+    });
+    host.querySelectorAll<HTMLButtonElement>('[data-c3d-miss-cat]').forEach((b) => {
+      b.onclick = () => {
+        const next = b.dataset.c3dMissCat as 'all' | InspirationCategory;
+        if (next !== this.emptyCategoryFilter) {
+          this.emptyCategoryFilter = next;
+          this.renderAllMissingState(host, slugs);
+        }
+      };
+    });
     host.querySelectorAll<HTMLButtonElement>('[data-duel]').forEach((b) => {
       b.onclick = () => {
         const duel = PRESET_DUELS.find((d) => d.id === b.dataset.duel);
-        if (duel) store.openCompare3D(duel.slugs, duel.snowlineM);
+        if (duel) {
+          store.openCompare3D(duel.slugs, {
+            climateMode: duel.climateMode ?? 'live',
+            liveDate: duel.liveDate,
+          });
+        }
       };
     });
   }

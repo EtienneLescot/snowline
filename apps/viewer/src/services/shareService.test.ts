@@ -1,6 +1,6 @@
 // Vitest suite for `services/shareService.ts` (`REQ-SHR-01..04`, `T-SHR-01`, `T-SHR-02`).
 
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AppState } from '../state';
 import type { CatalogEntry } from '../types';
 import {
@@ -83,8 +83,8 @@ function makeState(overrides: Partial<AppState> = {}): AppState {
     terrainMode: 'alpine_topo',
     mood: 'carto_alpine',
     showBuildings: false,
-    climateMode: 'off',
-    liveWeatherEnabled: false,
+    climateMode: 'live',
+    liveWeatherEnabled: true,
     liveWeatherDate: null,
     showLifts: true,
     showDagChain: false,
@@ -109,6 +109,7 @@ function makeState(overrides: Partial<AppState> = {}): AppState {
     toastMessage: null,
     commandPaletteOpen: false,
     commandPaletteMode: 'search',
+    inspirationsOpen: false,
     sharePopoverOpen: false,
     regionalPickerDomainSlug: null,
     ...overrides,
@@ -197,9 +198,10 @@ describe('T-SHR-02 buildShareUrl, buildShareSummary & buildSocialIntentUrls', ()
   const ORIGIN = 'https://snowline.etiennelescot.workers.dev';
 
   it('produces minimal URL by default and conditionally includes lifts=0, dag=1, contour=1, cam, and pin', () => {
-    // 1. Minimal default Compare 3D URL omits all default parameters
+    // 1. Minimal default Compare 3D URL (`climateMode: 'live'`) omits all default parameters (`T-INSP-02`)
     const minimal = buildShareUrl(makeState(), ORIGIN, { includeCamera: false });
     expect(minimal).toBe(`${ORIGIN}/compare-3d?domains=les-trois-vallees-fr%2Cvail-us`);
+    expect(minimal).not.toContain('climate=');
     expect(minimal).not.toContain('lifts=');
     expect(minimal).not.toContain('dag=');
     expect(minimal).not.toContain('contour=');
@@ -256,7 +258,7 @@ describe('T-SHR-02 buildShareUrl, buildShareSummary & buildSocialIntentUrls', ()
     expect(uNoCam.searchParams.get('dag')).toBe('1');
     expect(uNoCam.searchParams.get('contour')).toBe('1');
 
-    // 4. Explore Solo includes `pin=`, allows non-exclusive overlay + climate, omits `mood=` and unrelated `domains=` (`T-VIS-02`)
+    // 4. Explore Solo includes `pin=`, omits default `climate=live`, allows non-exclusive overlay + climate, omits `mood=` and unrelated `domains=` (`T-VIS-02`, `T-INSP-02`)
     const exploreUrl = buildShareUrl(
       makeState({
         route: 'explore',
@@ -277,7 +279,7 @@ describe('T-SHR-02 buildShareUrl, buildShareSummary & buildSocialIntentUrls', ()
     expect(uExp.searchParams.has('domains')).toBe(false);
     expect(uExp.searchParams.has('mood')).toBe(false);
     expect(uExp.searchParams.get('terrain')).toBe('aspect');
-    expect(uExp.searchParams.get('climate')).toBe('live');
+    expect(uExp.searchParams.has('climate')).toBe(false); // `REQ-CLIM-01`: `'live'` is default and omitted
     expect(uExp.searchParams.get('cam')).toBe('10.2,88.6,195.4,0,22.1,-4.5');
     expect(parsePinParam(uExp.searchParams.get('pin'))).toEqual({
       lat: 46.02071,
@@ -299,6 +301,14 @@ describe('T-SHR-02 buildShareUrl, buildShareSummary & buildSocialIntentUrls', ()
     expect(uHypso.searchParams.get('terrain')).toBe('hypsometry');
     expect(uHypso.searchParams.get('climate')).toBe('winter_avg');
     expect(uHypso.searchParams.has('mood')).toBe(false);
+
+    // 6. Legacy `climateMode: 'off'` never emits `climate=off` in share URLs (`T-INSP-02`)
+    const legacyOff = buildShareUrl(
+      makeState({ climateMode: 'off', liveWeatherEnabled: false }),
+      ORIGIN,
+      { includeCamera: false },
+    );
+    expect(new URL(legacyOff).searchParams.has('climate')).toBe(false);
   });
 
   it('builds contextual summaries across routes and encodes social intent URLs', () => {
@@ -334,5 +344,126 @@ describe('T-SHR-02 buildShareUrl, buildShareSummary & buildSocialIntentUrls', ()
     expect(intents.x).toContain(encodeURIComponent(compare2.title));
     expect(intents.linkedin).toContain('https://www.linkedin.com/sharing/share-offsite/?url=');
     expect(intents.reddit).toContain('https://www.reddit.com/submit?url=');
+  });
+});
+
+describe('T-INSP-02 store Live default, URL hydration & inspirations modal state', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.resetModules();
+  });
+
+  function stubBrowserAt(pathname: string, search = '') {
+    let curPath = pathname;
+    let curSearch = search;
+    const historyUrls: string[] = [];
+    const docEl = { dataset: {} as Record<string, string>, lang: 'en' };
+    const storage = new Map<string, string>();
+
+    const updateFromUrl = (url: string) => {
+      const parsed = new URL(url, 'https://snowline.test');
+      curPath = parsed.pathname;
+      curSearch = parsed.search;
+      historyUrls.push(`${parsed.pathname}${parsed.search}`);
+    };
+
+    vi.stubGlobal('document', { documentElement: docEl });
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => storage.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        storage.set(k, v);
+      },
+      removeItem: (k: string) => {
+        storage.delete(k);
+      },
+    });
+    vi.stubGlobal('window', {
+      location: {
+        get pathname() {
+          return curPath;
+        },
+        get search() {
+          return curSearch;
+        },
+      },
+      history: {
+        pushState: (_s: unknown, _t: string, url: string) => updateFromUrl(url),
+        replaceState: (_s: unknown, _t: string, url: string) => updateFromUrl(url),
+      },
+      addEventListener: () => {},
+      setTimeout,
+      clearTimeout,
+    });
+
+    return {
+      setLocation(nextPath: string, nextSearch = '') {
+        curPath = nextPath;
+        curSearch = nextSearch;
+      },
+      get lastUrl() {
+        return historyUrls[historyUrls.length - 1] ?? `${curPath}${curSearch}`;
+      },
+    };
+  }
+
+  it('defaults to Live, maps legacy ?climate=off & ?live=0 to Live, preserves ?align=base, and omits default climate= in URLs', async () => {
+    const env = stubBrowserAt('/compare-3d', '?domains=les-trois-vallees-fr,vail-us');
+    const { store } = await import('../state');
+
+    // 1. Default state is Live (`REQ-CLIM-01`)
+    expect(store.state.climateMode).toBe('live');
+    expect(store.state.liveWeatherEnabled).toBe(true);
+    expect(store.state.align).toBe('absolute');
+    expect(store.state.inspirationsOpen).toBe(false);
+
+    // 2. Legacy `?climate=off` & explicit `?align=base` -> Live mode while preserving explicit base alignment
+    env.setLocation('/compare-3d', '?domains=les-trois-vallees-fr,vail-us&climate=off&align=base');
+    store.hydrateFromLocation();
+    expect(store.state.climateMode).toBe('live');
+    expect(store.state.liveWeatherEnabled).toBe(true);
+    expect(store.state.align).toBe('base');
+
+    // 3. Legacy `?live=0` -> Live mode, absent `?align=` restores `'absolute'`
+    env.setLocation('/compare-3d', '?domains=les-trois-vallees-fr,vail-us&live=0');
+    store.hydrateFromLocation();
+    expect(store.state.climateMode).toBe('live');
+    expect(store.state.align).toBe('absolute');
+
+    // 4. `syncUrl()` omits `climate=` for `'live'`, emits for `'winter_avg'` and `'date'`
+    store.syncUrl(true);
+    expect(env.lastUrl).not.toContain('climate=');
+
+    store.update({ climateMode: 'winter_avg' });
+    expect(env.lastUrl).toContain('climate=winter_avg');
+
+    store.update({ climateMode: 'date', liveWeatherDate: '2026-02-15' });
+    expect(env.lastUrl).toContain('climate=date');
+    expect(env.lastUrl).toContain('liveDate=2026-02-15');
+
+    store.update({ climateMode: 'live' });
+    expect(env.lastUrl).not.toContain('climate=');
+    expect(env.lastUrl).not.toContain('liveDate=');
+
+    // 5. Inspirations modal toggle + auto-close on `openCompare3D` / `navigate` / `openCommandPalette`
+    store.openInspirations();
+    expect(store.state.inspirationsOpen).toBe(true);
+    store.openCompare3D(['les-trois-vallees-fr', 'zermatt-breuil-cervinia-ch'], {
+      climateMode: 'winter_avg',
+    });
+    expect(store.state.inspirationsOpen).toBe(false);
+    expect(store.state.route).toBe('compare-3d');
+    expect(store.state.climateMode).toBe('winter_avg');
+
+    store.toggleInspirations();
+    expect(store.state.inspirationsOpen).toBe(true);
+    store.openCommandPalette('search');
+    expect(store.state.inspirationsOpen).toBe(false);
+    expect(store.state.commandPaletteOpen).toBe(true);
+
+    store.openInspirations();
+    expect(store.state.commandPaletteOpen).toBe(false);
+    expect(store.state.inspirationsOpen).toBe(true);
+    store.navigate('bible');
+    expect(store.state.inspirationsOpen).toBe(false);
   });
 });

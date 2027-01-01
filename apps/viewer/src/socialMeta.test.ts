@@ -101,6 +101,22 @@ describe('socialMeta (`REQ-SHR-05`, `T-SHR-03`)', () => {
     expect(m1.ogDescription).toContain('1,868 ha');
     expect(m1.ogDescription).toContain('754 km');
     expect(m1.ogDescription).toContain('1,110–3,223 m');
+    // Live weather & snowpack is now default on 3D routes when `climate` param is omitted (`REQ-CLIM-01`)
+    expect(m1.ogDescription).toContain('Live weather & snowpack');
+
+    // Empty /compare-3d without `climate` param and legacy `?climate=off` also render clean live OG cards
+    const emptyCompare = buildSocialMeta(
+      new URL('https://snowline.etiennelescot.workers.dev/compare-3d'),
+      resolveDomain,
+    );
+    expect(emptyCompare.ogTitle).toContain('1:1 3D Ski Resort Comparator');
+    expect(emptyCompare.ogDescription).toContain('Live weather & snowpack');
+
+    const legacyOff = buildSocialMeta(
+      new URL('https://snowline.etiennelescot.workers.dev/compare-3d?domains=vail-us&climate=off&lang=fr'),
+      resolveDomain,
+    );
+    expect(legacyOff.ogDescription).toContain('Météo & enneigement en direct');
 
     const m2 = buildSocialMeta(
       new URL(

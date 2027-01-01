@@ -188,7 +188,9 @@ export function buildShareUrl(
     if (state.colorBy !== 'difficulty') qs.set('colorBy', state.colorBy);
     if (state.terrainMode !== 'alpine_topo') qs.set('terrain', state.terrainMode);
     if (state.showBuildings) qs.set('buildings', '1');
-    if (state.climateMode !== 'off') qs.set('climate', state.climateMode);
+    if (state.climateMode === 'date' || state.climateMode === 'winter_avg') {
+      qs.set('climate', state.climateMode);
+    }
     if (state.climateMode === 'date' && state.liveWeatherDate) {
       qs.set('liveDate', state.liveWeatherDate);
     }

@@ -2,6 +2,12 @@
 
 import { countryFlag, t } from '../i18n';
 import {
+  INSPIRATION_CATEGORIES,
+  PRESET_DUELS,
+  pickSurpriseComparison,
+  type InspirationCategory,
+} from '../presets';
+import {
   computeAboveSnowline,
   PRESET_WEIGHTS,
   PRIMARY_SLIDER_CRITERIA,
@@ -9,7 +15,7 @@ import {
   type CriterionId,
   type ScoringPreset,
 } from '../scoring';
-import { MAX_COMPARE_SLOTS, PRESET_DUELS, store } from '../state';
+import { MAX_COMPARE_SLOTS, store } from '../state';
 import type { CatalogEntry } from '../types';
 import {
   FEET_PER_METER,
@@ -34,6 +40,7 @@ export class VersusScreen {
   private root: HTMLElement;
   private unsub: (() => void) | null = null;
   private isDraggingSlider = false;
+  private emptyCategory: 'all' | InspirationCategory = 'all';
 
   constructor(root: HTMLElement) {
     this.root = root;
@@ -198,26 +205,64 @@ export class VersusScreen {
       .filter((e): e is CatalogEntry => Boolean(e));
 
     if (entries.length < 2) {
+      const filteredDuels =
+        this.emptyCategory === 'all'
+          ? PRESET_DUELS
+          : PRESET_DUELS.filter((d) => d.category === this.emptyCategory);
+      const countByCat = new Map<InspirationCategory, number>();
+      for (const d of PRESET_DUELS) {
+        countByCat.set(d.category, (countByCat.get(d.category) ?? 0) + 1);
+      }
+
       this.root.innerHTML = `
         <div class="page-scroll">
-          <div class="empty-duels-box" style="margin:48px auto">
+          <div class="empty-duels-box empty-duels-wide" style="margin:28px auto">
             <h2>📊 ${fr ? 'Face-à-Face Analytique Multi-Standards' : 'Multi-Standard Analytical Head-to-Head'}</h2>
             <p>${
               fr
                 ? `Sélectionnez entre 2 et ${MAX_COMPARE_SLOTS} domaines skiables pour comparer Snowline-Surf, Snowline-Lin, hypsométrie, pentes, VTMH et climatologie neige ERA5.`
                 : `Select 2 to ${MAX_COMPARE_SLOTS} ski domains to compare Snowline-Surf, Snowline-Lin, hypsometry, slopes, lift power, and ERA5 snow climatology.`
             }</p>
-            <div style="margin-bottom:18px">
-              <button class="btn-primary" id="vs-add-cmd">🔍 ${fr ? 'Ajouter des domaines (Ctrl+K)' : 'Add Domains (Ctrl+K)'}</button>
+            <div class="empty-duels-cta">
+              <button type="button" class="btn-primary" id="vs-add-cmd">🔍 ${fr ? 'Ajouter des domaines (Ctrl+K)' : 'Add Domains (Ctrl+K)'}</button>
+              <button type="button" class="btn-secondary" id="vs-empty-surprise" title="${t(s.lang, 'insp_surprise_tip')}">🎲 ${t(s.lang, 'insp_surprise')}</button>
+            </div>
+            <div class="insp-cat-bar insp-cat-bar-center" role="tablist">
+              <button
+                type="button"
+                class="insp-cat-tab ${this.emptyCategory === 'all' ? 'active' : ''}"
+                role="tab"
+                aria-selected="${this.emptyCategory === 'all'}"
+                data-vs-cat="all"
+              >${t(s.lang, 'insp_all')} <span class="insp-cat-n">${PRESET_DUELS.length}</span></button>
+              ${INSPIRATION_CATEGORIES.map((cat) => {
+                const active = this.emptyCategory === cat.id;
+                const n = countByCat.get(cat.id) ?? 0;
+                return `
+                  <button
+                    type="button"
+                    class="insp-cat-tab ${active ? 'active' : ''}"
+                    role="tab"
+                    aria-selected="${active}"
+                    data-vs-cat="${cat.id}"
+                  >${cat.icon} ${fr ? cat.labelFr : cat.labelEn} <span class="insp-cat-n">${n}</span></button>
+                `;
+              }).join('')}
             </div>
             <div class="preset-duel-grid">
-              ${PRESET_DUELS.map(
-                (d) => `
-                <button class="duel-card" data-duel="${d.id}">
+              ${filteredDuels
+                .map(
+                  (d) => `
+                <button type="button" class="duel-card" data-duel="${d.id}">
+                  <div class="insp-card-meta">
+                    <span class="insp-badge insp-badge-${d.category}">${fr ? d.badgeFr : d.badgeEn}</span>
+                    <span class="insp-count tabular">${d.slugs.length} ${t(s.lang, 'insp_resorts_count')}</span>
+                  </div>
                   <strong>${fr ? d.titleFr : d.titleEn}</strong>
                   <span>${fr ? d.subtitleFr : d.subtitleEn}</span>
                 </button>`,
-              ).join('')}
+                )
+                .join('')}
             </div>
           </div>
         </div>
@@ -225,12 +270,24 @@ export class VersusScreen {
       this.root.querySelector('#vs-add-cmd')?.addEventListener('click', () => {
         store.openCommandPalette('add');
       });
+      this.root.querySelector('#vs-empty-surprise')?.addEventListener('click', () => {
+        const pick = pickSurpriseComparison(store.state.compareSlugs);
+        store.setCompareSlugs(pick.slugs);
+      });
+      this.root.querySelectorAll<HTMLButtonElement>('[data-vs-cat]').forEach((b) => {
+        b.onclick = () => {
+          const next = b.dataset.vsCat as 'all' | InspirationCategory;
+          if (next !== this.emptyCategory) {
+            this.emptyCategory = next;
+            this.render();
+          }
+        };
+      });
       this.root.querySelectorAll<HTMLButtonElement>('[data-duel]').forEach((b) => {
         b.onclick = () => {
           const d = PRESET_DUELS.find((x) => x.id === b.dataset.duel);
           if (d) {
             store.setCompareSlugs(d.slugs);
-            if (d.snowlineM) store.update({ snowlineEnabled: true, snowlineM: d.snowlineM });
           }
         };
       });
@@ -255,12 +312,20 @@ export class VersusScreen {
             ${this.renderHeaderCards(entries, scores, light)}
           </div>
           <div class="vs-header-cta">
+            <button type="button" class="btn-secondary" id="vs-open-insp">✨ ${t(s.lang, 'insp_btn')}</button>
+            <button
+              type="button"
+              class="btn-secondary"
+              id="vs-surprise-insp"
+              title="${t(s.lang, 'insp_surprise_tip')}"
+              aria-label="${t(s.lang, 'insp_surprise')}"
+            >🎲 ${t(s.lang, 'insp_surprise')}</button>
             ${
               entries.length < MAX_COMPARE_SLOTS
-                ? `<button class="btn-secondary" id="vs-add-more">${t(s.lang, 'dock_add')}</button>`
+                ? `<button type="button" class="btn-secondary" id="vs-add-more">${t(s.lang, 'dock_add')}</button>`
                 : ''
             }
-            <button class="btn-primary" id="vs-open-3d">🏔 ${
+            <button type="button" class="btn-primary" id="vs-open-3d">🏔 ${
               fr ? 'Ouvrir sur la Table 3D 1:1' : 'Open on 1:1 3D Table'
             }</button>
           </div>
@@ -439,14 +504,18 @@ export class VersusScreen {
     this.root.querySelectorAll<HTMLButtonElement>('[data-explore]').forEach((b) => {
       b.onclick = () => store.navigate('explore', b.dataset.explore!);
     });
+    this.root.querySelector('#vs-open-insp')?.addEventListener('click', () => {
+      store.openInspirations();
+    });
+    this.root.querySelector('#vs-surprise-insp')?.addEventListener('click', () => {
+      const pick = pickSurpriseComparison(store.state.compareSlugs);
+      store.setCompareSlugs(pick.slugs);
+    });
     this.root.querySelector('#vs-add-more')?.addEventListener('click', () => {
       store.openCommandPalette('add');
     });
     this.root.querySelector('#vs-open-3d')?.addEventListener('click', () => {
-      store.openCompare3D(
-        entries.map((e) => e.slug),
-        s.snowlineEnabled ? s.snowlineM : undefined,
-      );
+      store.openCompare3D(entries.map((e) => e.slug));
     });
     this.root.querySelectorAll<HTMLButtonElement>('[data-preset]').forEach((b) => {
       b.onclick = () => {

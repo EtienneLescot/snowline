@@ -256,6 +256,18 @@ const FR = {
     'Surcouche tranches d’altitude — cumulable avec Live, Date et Moy. Hiver',
   legend_aspect: 'Expo : Nord (cyan) / Sud (ambre)',
   legend_hypso: 'Hypsométrie (altitude)',
+  // v1.6.2 Curated Inspirations (`REQ-INSP-01`, `REQ-INSP-02`)
+  insp_btn: 'Inspirations',
+  insp_title: 'Inspirations de comparatifs',
+  insp_subtitle:
+    '18 sélections sur 6 continents — ouvrez directement en 3D 1:1 Live ou en Face-à-Face.',
+  insp_all: 'Tout',
+  insp_surprise: 'Surprise',
+  insp_open_3d: '3D 1:1',
+  insp_open_versus: 'Face-à-Face',
+  insp_quick_label: 'Idées 3D',
+  insp_resorts_count: 'maquettes',
+  insp_surprise_tip: 'Lancer un comparatif aléatoire',
 } as const;
 
 export type I18nKey = keyof typeof FR;
@@ -514,6 +526,18 @@ const EN: Record<I18nKey, string> = {
     'Elevation bands overlay — combinable with Live, Date & Winter Avg',
   legend_aspect: 'Aspect: North (cyan) / South (amber)',
   legend_hypso: 'Hypsometry (elevation)',
+  // v1.6.2 Curated Inspirations (`REQ-INSP-01`, `REQ-INSP-02`)
+  insp_btn: 'Inspirations',
+  insp_title: 'Comparison Inspirations',
+  insp_subtitle:
+    '18 curated matchups across 6 continents — launch directly in 1:1 Live 3D or Head-to-Head.',
+  insp_all: 'All',
+  insp_surprise: 'Surprise',
+  insp_open_3d: '3D 1:1',
+  insp_open_versus: 'Versus',
+  insp_quick_label: '3D Ideas',
+  insp_resorts_count: 'resorts',
+  insp_surprise_tip: 'Launch a random comparison',
 };
 
 export function t(lang: Lang, key: I18nKey): string {

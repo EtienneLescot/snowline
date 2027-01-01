@@ -634,6 +634,15 @@
     gap: 8px;
   }
 
+  .bible-insp-strip {
+    padding: 6px 10px;
+    gap: 6px;
+  }
+
+  .insp-strip-label {
+    display: none;
+  }
+
   .toolbar-left {
     width: 100%;
     flex-wrap: wrap;
@@ -1028,13 +1037,85 @@
   }
 
   .cmd-modal,
-  .rp-modal {
+  .rp-modal,
+  .insp-modal {
     width: 100%;
     max-width: 100%;
     max-height: calc(100dvh - 20px);
     display: flex;
     flex-direction: column;
     border-radius: 12px;
+  }
+
+  .insp-modal-head {
+    padding: 11px 12px 10px;
+    gap: 8px;
+  }
+
+  .insp-head-copy h3 {
+    font-size: 14.5px;
+  }
+
+  .insp-modal-sub {
+    font-size: 11px;
+  }
+
+  .insp-cat-bar {
+    padding: 8px 10px;
+    gap: 5px;
+  }
+
+  .insp-cat-bar-center {
+    justify-content: flex-start;
+    flex-wrap: nowrap;
+    padding: 4px 0 6px;
+  }
+
+  .insp-cards-scroll {
+    padding: 10px 10px 12px;
+  }
+
+  .insp-cards-grid {
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+
+  .insp-vs-btn {
+    width: 44px;
+  }
+
+  .bible-insp-strip {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+    padding: 6px 8px;
+    gap: 6px;
+  }
+
+  .bible-insp-strip::-webkit-scrollbar {
+    display: none;
+  }
+
+  .insp-strip-scroll {
+    display: contents;
+  }
+
+  .insp-strip-actions {
+    order: -1;
+    gap: 5px;
+  }
+
+  .insp-strip-all,
+  .insp-strip-surprise {
+    min-height: 32px;
+    padding: 4px 10px;
+  }
+
+  .insp-quick-pill {
+    min-height: 32px;
+    padding: 4px 9px;
   }
 
   .cmd-header {
@@ -1207,12 +1288,13 @@
   .vs-header-cta {
     width: 100%;
     display: flex;
-    gap: 8px;
+    flex-wrap: wrap;
+    gap: 6px;
   }
 
   .vs-header-cta button {
-    flex: 1;
-    min-height: 40px;
+    flex: 1 1 calc(50% - 4px);
+    min-height: 38px;
   }
 
   /* 2-line full-width horizontal comparison bars */

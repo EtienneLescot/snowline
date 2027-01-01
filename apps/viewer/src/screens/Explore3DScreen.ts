@@ -477,7 +477,7 @@ export class Explore3DScreen {
       this.ctrlShiftHeld = nextMod;
       this.syncHoverContourFromState();
     }
-    if (store.state.commandPaletteOpen) return;
+    if (store.state.commandPaletteOpen || store.state.inspirationsOpen) return;
     if (e.key === 'Escape') {
       if (this.geoDropdownOpen) {
         this.geoDropdownOpen = false;
@@ -1538,13 +1538,19 @@ export class Explore3DScreen {
     });
     errEl.querySelector('#exp-err-preset')?.addEventListener('click', () => {
       const preset = PRESET_DUELS[0];
-      store.openCompare3D(preset.slugs, preset.snowlineM);
+      store.openCompare3D(preset.slugs, {
+        climateMode: preset.climateMode ?? 'live',
+        liveDate: preset.liveDate,
+      });
     });
     errEl.querySelector('#exp-back-bible')?.addEventListener('click', () => {
       store.navigate('bible');
     });
     errEl.querySelectorAll<HTMLButtonElement>('[data-jump-3d]').forEach((b) => {
-      b.onclick = () => store.navigate('explore', b.dataset.jump3d!);
+      b.onclick = () => {
+        const target = b.getAttribute('data-jump-3d');
+        if (target) store.navigate('explore', target);
+      };
     });
   }
 
@@ -1896,7 +1902,6 @@ export class Explore3DScreen {
           <input type="range" min="1.0" max="2.5" step="0.1" id="exp-exag" />
         </label>
         <div class="climate-seg" id="exp-climate-seg" role="group">
-          <button type="button" data-climate="off" id="exp-cm-off"></button>
           <button type="button" data-climate="live" id="exp-cm-live"><span class="live-pulse-dot"></span><span id="exp-cm-live-lbl"></span></button>
           <button type="button" data-climate="date" id="exp-cm-date"></button>
           <button type="button" data-climate="winter_avg" id="exp-cm-wavg"></button>
@@ -2004,13 +2009,9 @@ export class Explore3DScreen {
 
     const climateSeg = hud.querySelector<HTMLElement>('#exp-climate-seg')!;
     climateSeg.setAttribute('aria-label', t(s.lang, 'climate_group_aria'));
-    const cmOff = hud.querySelector<HTMLButtonElement>('#exp-cm-off')!;
     const cmLive = hud.querySelector<HTMLButtonElement>('#exp-cm-live')!;
     const cmDate = hud.querySelector<HTMLButtonElement>('#exp-cm-date')!;
     const cmWavg = hud.querySelector<HTMLButtonElement>('#exp-cm-wavg')!;
-
-    cmOff.textContent = t(s.lang, 'climate_off');
-    cmOff.classList.toggle('active', s.climateMode === 'off');
 
     hud.querySelector<HTMLElement>('#exp-cm-live-lbl')!.textContent = `⚡ ${t(s.lang, 'climate_live')}`;
     cmLive.classList.toggle('active', s.climateMode === 'live');
@@ -2118,7 +2119,7 @@ export class Explore3DScreen {
     });
 
     bar.querySelector('#exp-live-close')?.addEventListener('click', () => {
-      this.setClimateMode('off');
+      this.setClimateMode('live');
     });
 
     this.liveBarMounted = true;

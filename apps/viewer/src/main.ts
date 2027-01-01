@@ -5,6 +5,7 @@ import './styles/responsive.css';
 import { detectHealth, loadCatalogAndSources } from './api';
 import { renderCommandPalette } from './components/CommandPalette';
 import { renderComparisonDock } from './components/ComparisonDock';
+import { renderInspirationsModal } from './components/InspirationsModal';
 import { MobileDrawerController } from './components/MobileDrawers';
 import { renderRegionalPassPicker } from './components/RegionalPassPicker';
 import { renderSharePopover } from './components/SharePopover';
@@ -31,6 +32,7 @@ appRoot.innerHTML = `
     </div>
     <div id="slot-dock"></div>
     <div id="slot-share"></div>
+    <div id="slot-inspirations"></div>
     <div id="slot-cmd"></div>
     <div id="slot-rp"></div>
     <div id="slot-toast"></div>
@@ -43,6 +45,7 @@ const screenHost = appRoot.querySelector<HTMLElement>('#slot-screen')!;
 const mobileDrawersHost = appRoot.querySelector<HTMLElement>('#slot-mobile-drawers')!;
 const dockHost = appRoot.querySelector<HTMLElement>('#slot-dock')!;
 const shareHost = appRoot.querySelector<HTMLElement>('#slot-share')!;
+const inspirationsHost = appRoot.querySelector<HTMLElement>('#slot-inspirations')!;
 const cmdHost = appRoot.querySelector<HTMLElement>('#slot-cmd')!;
 const rpHost = appRoot.querySelector<HTMLElement>('#slot-rp')!;
 const toastHost = appRoot.querySelector<HTMLElement>('#slot-toast')!;
@@ -105,6 +108,7 @@ function renderChrome(): void {
     window.setTimeout(() => window.dispatchEvent(new Event('resize')), 16);
   }
   renderCommandPalette(cmdHost);
+  renderInspirationsModal(inspirationsHost);
   renderRegionalPassPicker(rpHost);
   const msg = store.state.toastMessage;
   toastHost.innerHTML = msg ? `<div class="toast-banner">${msg}</div>` : '';
@@ -113,14 +117,20 @@ function renderChrome(): void {
   syncDocumentTitle();
 }
 
-// Global Command Palette shortcut (Ctrl+K / Cmd+K / `/`)
+// Global Command Palette & Inspirations shortcuts (Ctrl+K / Cmd+K / `/` / `Escape`)
 window.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && store.state.inspirationsOpen) {
+    e.preventDefault();
+    store.closeInspirations();
+    return;
+  }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
     e.preventDefault();
     if (store.state.commandPaletteOpen) {
       store.closeCommandPalette();
     } else {
       if (store.state.sharePopoverOpen) store.closeSharePopover();
+      if (store.state.inspirationsOpen) store.closeInspirations();
       store.openCommandPalette();
     }
   } else if (
@@ -131,6 +141,7 @@ window.addEventListener('keydown', (e) => {
   ) {
     e.preventDefault();
     if (store.state.sharePopoverOpen) store.closeSharePopover();
+    if (store.state.inspirationsOpen) store.closeInspirations();
     store.openCommandPalette();
   }
 });

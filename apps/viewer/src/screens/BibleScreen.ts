@@ -2,6 +2,11 @@
 
 import { countryFlag, t } from '../i18n';
 import {
+  INSPIRATION_CATEGORIES,
+  PRESET_DUELS,
+  pickSurpriseComparison,
+} from '../presets';
+import {
   PRESET_WEIGHTS,
   PRIMARY_SLIDER_CRITERIA,
   rankCatalog,
@@ -34,6 +39,12 @@ type SortCol =
 
 const ROW_HEIGHT = 56;
 const QUICK_COUNTRIES = ['FR', 'CH', 'AT', 'IT', 'US', 'CA', 'JP', 'NO', 'DE', 'SE'];
+const FEATURED_INSP_IDS = [
+  'world-live-tour',
+  'french-megas',
+  'scale-shock',
+  'africa-atlas-drakensberg',
+] as const;
 
 function escHtml(str: string): string {
   return str
@@ -53,6 +64,7 @@ export class BibleScreen {
   private currentRows: RankedDomain[] = [];
   private unsub: (() => void) | null = null;
   private lastRenderSig = '';
+  private lastStripLang = '';
 
   constructor(root: HTMLElement) {
     this.root = root;
@@ -71,6 +83,7 @@ export class BibleScreen {
         <aside class="bible-sidebar" id="bible-sidebar"></aside>
         <section class="bible-main">
           <div class="bible-toolbar" id="bible-toolbar"></div>
+          <div class="bible-insp-strip" id="bible-insp-strip"></div>
           <div class="bible-table-head" id="bible-table-head"></div>
           <div class="bible-table-scroll" id="bible-scroll">
             <div class="bible-virtual-spacer" id="bible-spacer">
@@ -184,6 +197,10 @@ export class BibleScreen {
     }
 
     this.renderToolbar(ranked.length, s.catalog.length);
+    if (forceSidebar || this.lastStripLang !== s.lang) {
+      this.lastStripLang = s.lang;
+      this.renderInspirationsStrip();
+    }
     this.renderTableHead();
 
     const spacer = this.root.querySelector<HTMLElement>('#bible-spacer');
@@ -518,6 +535,89 @@ export class BibleScreen {
     }
 
     if (hadFocus) bar.querySelector<HTMLInputElement>('#bible-q')?.focus();
+  }
+
+  private renderInspirationsStrip(): void {
+    const s = store.state;
+    const fr = s.lang === 'fr';
+    const host = this.root.querySelector<HTMLElement>('#bible-insp-strip');
+    if (!host) return;
+
+    const iconByCat = new Map(INSPIRATION_CATEGORIES.map((c) => [c.id, c.icon]));
+    const featured = FEATURED_INSP_IDS.map((id) =>
+      PRESET_DUELS.find((d) => d.id === id),
+    ).filter((d): d is NonNullable<typeof d> => Boolean(d));
+
+    host.innerHTML = `
+      <span class="insp-strip-label">✨ ${escHtml(t(s.lang, 'insp_quick_label'))}</span>
+      <div class="insp-strip-scroll" id="bible-insp-scroll">
+        ${featured
+          .map((d) => {
+            const title = fr ? d.titleFr : d.titleEn;
+            const sub = fr ? d.subtitleFr : d.subtitleEn;
+            const ico = iconByCat.get(d.category) ?? '🏔';
+            return `
+              <button
+                type="button"
+                class="insp-quick-pill"
+                data-quick-insp="${escHtml(d.id)}"
+                title="${escHtml(sub)}"
+              >${ico} ${escHtml(title)}</button>
+            `;
+          })
+          .join('')}
+      </div>
+      <div class="insp-strip-actions">
+        <button type="button" class="insp-strip-all" id="bible-open-insp">
+          ✨ ${escHtml(t(s.lang, 'insp_btn'))} <span class="insp-strip-count">${PRESET_DUELS.length}</span>
+        </button>
+        <button
+          type="button"
+          class="insp-strip-surprise"
+          id="bible-surprise-insp"
+          title="${escHtml(t(s.lang, 'insp_surprise_tip'))}"
+        >🎲 ${escHtml(t(s.lang, 'insp_surprise'))}</button>
+      </div>
+    `;
+
+    const scrollRow = host.querySelector<HTMLElement>('#bible-insp-scroll');
+    scrollRow?.addEventListener(
+      'wheel',
+      (e) => {
+        if (Math.abs(e.deltaY) > Math.abs(e.deltaX) && scrollRow.scrollWidth > scrollRow.clientWidth) {
+          e.preventDefault();
+          scrollRow.scrollLeft += e.deltaY;
+        }
+      },
+      { passive: false },
+    );
+
+    host.querySelectorAll<HTMLButtonElement>('[data-quick-insp]').forEach((btn) => {
+      btn.onclick = () => {
+        const d = PRESET_DUELS.find((x) => x.id === btn.dataset.quickInsp);
+        if (!d) return;
+        const opts =
+          d.climateMode || d.liveDate
+            ? { climateMode: d.climateMode, liveDate: d.liveDate }
+            : undefined;
+        store.openCompare3D(d.slugs, opts);
+      };
+    });
+
+    host.querySelector<HTMLButtonElement>('#bible-open-insp')?.addEventListener('click', () => {
+      store.openInspirations();
+    });
+
+    host
+      .querySelector<HTMLButtonElement>('#bible-surprise-insp')
+      ?.addEventListener('click', () => {
+        const pick = pickSurpriseComparison(store.state.compareSlugs);
+        const opts =
+          pick.climateMode || pick.liveDate
+            ? { climateMode: pick.climateMode, liveDate: pick.liveDate }
+            : undefined;
+        store.openCompare3D(pick.slugs, opts);
+      });
   }
 
   private renderTableHead(): void {
