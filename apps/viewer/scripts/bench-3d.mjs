@@ -66,6 +66,7 @@ function parseArgs(argv) {
     viewportHeight: 800,
     timeoutMs: 45_000,
     headed: false,
+    includeFpv: false,
     channel: null,
     executable: null,
     scenes: null,
@@ -114,6 +115,8 @@ function parseArgs(argv) {
       i++;
     } else if (arg === '--headed') {
       opts.headed = true;
+    } else if (arg === '--include-fpv') {
+      opts.includeFpv = true;
     } else if (arg === '--channel' && next) {
       opts.channel = next;
       i++;
@@ -128,7 +131,8 @@ function parseArgs(argv) {
   --warmup <N>           Warmup frames before sampling (default: 30)
   --idle-ms <ms>         Idle dwell window to verify render-on-demand (default: 1500)
   --viewport <WxH>       Viewport dimensions (default: 1280x800)
-  --scenes <ids>         Comma-separated scene IDs (default: all 3 Phase-1 scenes)
+  --scenes <ids>         Comma-separated scene IDs (default: S1, S2, S3)
+  --include-fpv          Also run optional S4_fpv_weather scene
   --timeout <ms>         Scene load timeout (default: 45000)
   --channel <name>       Browser channel (e.g. chrome, msedge)
   --executable <path>    Explicit Chromium executable path
@@ -598,7 +602,7 @@ async function main() {
   const opts = parseArgs(process.argv.slice(2));
   const selectedScenes = opts.scenes
     ? SCENES.filter((s) => opts.scenes.includes(s.id))
-    : SCENES;
+    : SCENES.filter((s) => opts.includeFpv || !s.enterFpvSelector);
 
   if (selectedScenes.length === 0) {
     throw new Error(`No matching scenes for --scenes=${opts.scenes?.join(',')}`);

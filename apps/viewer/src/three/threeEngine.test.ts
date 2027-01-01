@@ -1035,6 +1035,17 @@ describe('pinBeacon (REQ-GEO-02) & BuiltDiorama integration (REQ-LIVE-06)', () =
     expect(bldMat.fragmentShader).toContain('filmCurve');
     expect(bldMat.fragmentShader).toContain('linearToSrgb');
     expect(bldMat.fragmentShader).toContain('uSnowpackCover');
+    expect(bldMat.fragmentShader).toContain('eaveAO');
+
+    // v2.1 Architectural Maquette (`REQ-MAQ-01`, `REQ-MAQ-03`): strictly 100% matte (zero plastic specular/rim/bump noise)
+    expect(bldMat.fragmentShader).not.toContain('glassSpec');
+    expect(diorama.terrainMat.fragmentShader).not.toContain('specCol');
+    expect(diorama.terrainMat.fragmentShader).not.toContain('wetSpec');
+    expect(diorama.terrainMat.fragmentShader).not.toContain('rimCol');
+    expect(diorama.terrainMat.fragmentShader).not.toContain('microGrad');
+    expect(diorama.terrainMat.fragmentShader).toContain('evalBsplineSurface');
+    expect(diorama.terrainMat.fragmentShader).toContain('computeHorizonShadow');
+    expect(diorama.terrainMat.fragmentShader).toContain('filmCurve');
 
     // Updating snowpack to 90 cm winter immediately snow-covers chalet roofs
     diorama.setSnowpack(90, 1800);

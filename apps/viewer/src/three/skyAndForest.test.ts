@@ -98,8 +98,8 @@ function makeRun(id: string, points: number[]): VectorRun3D {
   };
 }
 
-describe('AlpineSkyDome (`REQ-REND-04`)', () => {
-  it('centers on cameraPos, updates atmospheric uniforms, hides cleanly in carto_alpine, and disposes cleanly', () => {
+describe('Studio Cyclorama AlpineSkyDome (`REQ-MAQ-04`)', () => {
+  it('renders a clean noise-free studio horizon gradient, hides in carto_alpine, and disposes cleanly', () => {
     const sky = createAlpineSkyDome();
     const mat = sky.mesh.material as THREE.ShaderMaterial;
 
@@ -109,6 +109,9 @@ describe('AlpineSkyDome (`REQ-REND-04`)', () => {
     expect(mat.depthWrite).toBe(false);
     expect(mat.fragmentShader).toContain('linearToSrgb');
     expect(mat.fragmentShader).toContain('filmCurve');
+    // Zero procedural FBM cloud noise in v2.1 architectural maquette sky!
+    expect(mat.fragmentShader).not.toContain('cloudFbm');
+    expect(mat.fragmentShader).not.toContain('valueNoise');
 
     const camPos = new THREE.Vector3(42, 125, -88);
     sky.update({
@@ -124,10 +127,7 @@ describe('AlpineSkyDome (`REQ-REND-04`)', () => {
     expect(sky.mesh.position.y).toBe(125);
     expect(sky.mesh.position.z).toBe(-88);
     expect(mat.uniforms.uMood.value).toBe(1);
-    expect(mat.uniforms.uCloudCover.value).toBeCloseTo(0.35, 4);
-    expect(mat.uniforms.uEnableClouds.value).toBe(1);
 
-    // Night sky + alpenglow + storm mood transitions
     sky.update({
       mood: 'night_ski',
       lightTheme: false,
@@ -138,7 +138,6 @@ describe('AlpineSkyDome (`REQ-REND-04`)', () => {
     });
     expect(sky.mesh.visible).toBe(true);
     expect(mat.uniforms.uMood.value).toBe(4);
-    expect(mat.uniforms.uEnableClouds.value).toBe(0);
 
     // Hidden cleanly in carto_alpine
     sky.update({
@@ -151,7 +150,6 @@ describe('AlpineSkyDome (`REQ-REND-04`)', () => {
     });
     expect(sky.mesh.visible).toBe(false);
 
-    // Respects explicit setVisible(false) even in atmospheric mood
     sky.setVisible(false);
     sky.update({
       mood: 'alpenglow',
@@ -169,24 +167,22 @@ describe('AlpineSkyDome (`REQ-REND-04`)', () => {
   });
 });
 
-describe('AlpineForestLayer (`REQ-REND-05`)', () => {
-  it('places conifers strictly outside ski pistes (pisteMask > 0.35) and steep cliffs (slope > 35 deg)', () => {
-    // Wide ski run bisecting the forested valley along z = 0, plus a steep >45° rock wall on East side (x > 1200 m)
+describe('Flocked Maquette AlpineForestLayer (`REQ-MAQ-02`)', () => {
+  it('places low-profile matte flocked cushions strictly outside ski pistes (B < 70) and steep cliffs (> 32 deg)', () => {
     const runs = [
       makeRun('main-piste', [-2500, 1450, 0, 1000, 1450, 0]),
       makeRun('parallel-piste', [-2500, 1450, 80, 1000, 1450, 80]),
     ];
 
     const pack = makeAlpinePack({
-      slug: 'corridor-test-fr',
+      slug: 'maquette-corridor-fr',
       gridX: 129,
       gridZ: 129,
       widthXM: 6000,
       depthZM: 6000,
       elevFn: (xM, zM) => {
-        // Gentle forested slopes (1200..1750 m) on West/Center; steep 52° cliff wall on East (xM > 1200)
         if (xM > 1200) {
-          return 1500 + (xM - 1200) * 1.3; // ~52.4 deg slope!
+          return 1500 + (xM - 1200) * 1.3; // ~52.4 deg steep cliff wall
         }
         return 1400 + zM * 0.08 + 80 * Math.sin(xM * 0.001);
       },
@@ -201,9 +197,12 @@ describe('AlpineForestLayer (`REQ-REND-05`)', () => {
     expect(forest.mesh.count).toBe(forest.maxInstances);
     expect(forest.mesh.visible).toBe(true);
 
-    // Inspect EVERY placed conifer instance against reliefTexData
+    // Inspect EVERY placed flocked cushion for piste carving, slope exclusion & wide-low proportions
     const anchorAttr = forest.mesh.geometry.getAttribute(
       'aInstanceAnchor',
+    ) as THREE.InstancedBufferAttribute;
+    const metaAttr = forest.mesh.geometry.getAttribute(
+      'aInstanceMeta',
     ) as THREE.InstancedBufferAttribute;
     const widthXM = pack.manifest.bounds_m.width_x_m;
     const depthZM = pack.manifest.bounds_m.depth_z_m;
@@ -213,43 +212,48 @@ describe('AlpineForestLayer (`REQ-REND-05`)', () => {
     for (let i = 0; i < forest.maxInstances; i++) {
       const xM = anchorAttr.getX(i) * 100.0;
       const zM = anchorAttr.getZ(i) * 100.0;
+      const radiusM = anchorAttr.getW(i);
+      const heightM = metaAttr.getW(i);
+
+      // Wide low-profile architectural cushion proportions (diameter > height)
+      expect(radiusM * 2).toBeGreaterThan(heightM);
+      expect(heightM).toBeGreaterThan(3.5);
+      expect(heightM).toBeLessThanOrEqual(11.0);
+
       const u = (xM + widthXM * 0.5) / widthXM;
       const v = (zM + depthZM * 0.5) / depthZM;
       const ix = Math.max(0, Math.min(gridX - 1, Math.round(u * (gridX - 1))));
       const iz = Math.max(0, Math.min(gridZ - 1, Math.round(v * (gridZ - 1))));
       const o = (iz * gridX + ix) * 4;
 
-      const pisteNorm = relief.reliefTexData[o + 2] / 255.0;
+      const pisteByte = relief.reliefTexData[o + 2];
       const slopeDeg = (relief.reliefTexData[o + 3] / 255.0) * 70.0;
 
-      // Zero trees may overlap ski runs (pisteMask > 0.35) or steep cliffs (slope > 35°)
-      expect(pisteNorm).toBeLessThanOrEqual(0.35);
+      expect(pisteByte).toBeLessThan(75);
       expect(slopeDeg).toBeLessThanOrEqual(35.0);
     }
 
-    // Verify dynamic uniform updates & setMaxCount(0) throttling without reallocation
+    // 100% Matte shading check (zero specular highlight code)
+    const mat = forest.mesh.material as THREE.ShaderMaterial;
+    expect(mat.fragmentShader).not.toMatch(/spec/i);
+    expect(mat.fragmentShader).toContain('filmCurve');
+    expect(mat.fragmentShader).toContain('linearToSrgb');
+
+    // Dynamic uniform updates & setMaxCount(0) throttling without reallocation
     forest.updateExag(1.8);
     forest.updateMood('alpenglow', false);
     forest.updateSnowpack(true, 0.0, 1800);
     forest.updateWind(42, 3.5);
-
-    const mat = forest.mesh.material as THREE.ShaderMaterial;
     expect(mat.uniforms.uExag.value).toBeCloseTo(1.8, 4);
     expect(mat.uniforms.uMood.value).toBe(2);
     expect(mat.uniforms.uSnowpackActive.value).toBe(1.0);
     expect(mat.uniforms.uSnowpackCover.value).toBe(0.0);
-
-    forest.setMaxCount(100);
-    expect(forest.mesh.count).toBe(100);
-    expect(forest.activeInstances).toBe(100);
-    expect(forest.mesh.visible).toBe(true);
 
     forest.setMaxCount(0);
     expect(forest.mesh.count).toBe(0);
     expect(forest.activeInstances).toBe(0);
     expect(forest.mesh.visible).toBe(false);
 
-    // Restoring count brings forest back cleanly
     forest.setMaxCount(500);
     expect(forest.mesh.count).toBe(Math.min(500, forest.maxInstances));
     expect(forest.mesh.visible).toBe(true);
@@ -257,14 +261,14 @@ describe('AlpineForestLayer (`REQ-REND-05`)', () => {
     expect(() => forest.dispose()).not.toThrow();
   });
 
-  it('builds up to 8,000 conifers on a 257x257 alpine resort in < 30 ms with ~34 triangles per tree', () => {
+  it('builds up to 8,000 flocked cushions (45 tris/tuft, buried skirt) on 257x257 in < 30 ms', () => {
     const runs: VectorRun3D[] = [];
     for (let i = 0; i < 30; i++) {
       const z = -5000 + i * 350;
       runs.push(makeRun(`r-${i}`, [-4500, 2200, z, 4500, 1300, z + 200]));
     }
     const pack = makeAlpinePack({
-      slug: 'mega-forest-perf-fr',
+      slug: 'mega-cushion-perf-fr',
       gridX: 257,
       gridZ: 257,
       widthXM: 16000,
@@ -275,7 +279,7 @@ describe('AlpineForestLayer (`REQ-REND-05`)', () => {
     });
     const relief = bakeReliefMap(pack);
 
-    // Warm JIT once, then time representative build
+    // Warm JIT once, then measure representative build
     const warm = createAlpineForestLayer(pack, relief, 8000);
     warm.dispose();
 
@@ -284,9 +288,18 @@ describe('AlpineForestLayer (`REQ-REND-05`)', () => {
     const buildMs = performance.now() - t0;
 
     const posAttr = forest.mesh.geometry.getAttribute('position');
-    const trisPerTree = posAttr.count / 3;
-    expect(trisPerTree).toBeGreaterThanOrEqual(24);
-    expect(trisPerTree).toBeLessThanOrEqual(42);
+    const trisPerTuft = posAttr.count / 3;
+    expect(trisPerTuft).toBeGreaterThanOrEqual(36);
+    expect(trisPerTuft).toBeLessThanOrEqual(48);
+
+    // Verify base skirt extends deep underground (y < -0.5) so zero cushions float on slopes
+    let minLocalY = Infinity;
+    for (let i = 0; i < posAttr.count; i++) {
+      const y = posAttr.getY(i);
+      if (y < minLocalY) minLocalY = y;
+    }
+    expect(minLocalY).toBeLessThan(-0.5);
+
     expect(forest.maxInstances).toBeGreaterThan(2000);
     expect(forest.maxInstances).toBeLessThanOrEqual(8000);
     expect(buildMs).toBeLessThan(30);

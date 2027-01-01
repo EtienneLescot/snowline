@@ -1,7 +1,7 @@
-// Analytic Rayleigh/Mie Alpine Sky Dome & Procedural Cloud Veil (`REQ-REND-04`).
-// Single inverted sphere (1 draw call) centered on `cameraPos` so horizon stays infinite in
-// both Orbit and Phase 4 FPV, with exact horizon-to-fog sRGB parity (`getMoodScenePalette`)
-// and Exolune Naka-Rushton `FilmCurve` highlight preservation.
+// Studio Cyclorama / Clean Horizon Gradient Sky Dome (`REQ-MAQ-04`, SDD v2.1).
+// Single inverted sphere (1 draw call) centered on `cameraPos` with silky, noise-free
+// architectural-maquette horizon gradients per climate mood, exact `linearToSrgb` horizon
+// fog parity (`getMoodScenePalette`), gentle Exolune `FilmCurve`, and clean `carto_alpine` hide.
 
 import * as THREE from 'three';
 import type { AtmosphereMood } from '../types';
@@ -36,8 +36,8 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
   uniform vec3 uSunDir;        // normalized world sun/moon direction
   uniform vec3 uFogColor;      // THREE.Color (linear) from getMoodScenePalette.fogHex
   uniform vec3 uBgColor;       // THREE.Color (linear) from getMoodScenePalette.backgroundHex
-  uniform float uCloudCover;   // [0..1]
-  uniform int uEnableClouds;   // 0 or 1
+  uniform float uCloudCover;   // [0..1] subtle atmospheric softening (zero noisy clouds!)
+  uniform int uEnableClouds;   // kept for API parity
   uniform float uTime;         // elapsed seconds
 
   varying vec3 vDir;
@@ -62,39 +62,10 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
     return pos * (mapped / peak);
   }
 
-  float hash21(vec2 p) {
-    p = fract(p * vec2(123.34, 456.21));
-    p += dot(p, p + 45.32);
-    return fract(p.x * p.y);
-  }
-
   float hash31(vec3 p) {
     p = fract(p * vec3(0.1031, 0.1030, 0.0973));
     p += dot(p, p.yxz + 33.33);
     return fract((p.x + p.y) * p.z);
-  }
-
-  float valueNoise(vec2 p) {
-    vec2 i = floor(p);
-    vec2 f = fract(p);
-    vec2 u = f * f * (3.0 - 2.0 * f);
-    float a = hash21(i);
-    float b = hash21(i + vec2(1.0, 0.0));
-    float c = hash21(i + vec2(0.0, 1.0));
-    float d = hash21(i + vec2(1.0, 1.0));
-    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
-  }
-
-  float cloudFbm(vec2 p) {
-    mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
-    float v = 0.0;
-    float amp = 0.52;
-    for (int i = 0; i < 4; i++) {
-      v += amp * valueNoise(p);
-      p = rot * p * 2.04 + vec2(11.7, 5.3);
-      amp *= 0.50;
-    }
-    return v;
   }
 
   void main() {
@@ -106,127 +77,87 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
 
     vec3 fogSrgb = linearToSrgb(uFogColor);
     vec3 bgSrgb = linearToSrgb(uBgColor);
+    float soften = clamp(uCloudCover, 0.0, 1.0) * 0.25 * float(uEnableClouds);
 
     vec3 skyCol = fogSrgb;
-    float effCloudCover = clamp(uCloudCover, 0.0, 1.0);
 
     if (uMood == 1) {
-      // BLUEBIRD SNOW: crisp high-altitude Rayleigh gradient + warm Mie solar halo
+      // BLUEBIRD SNOW: silky Swiss architectural studio sky — soft alpine azure -> luminous horizon
       vec3 zenithCol = uLightTheme == 1
-        ? vec3(0.16, 0.44, 0.84)
-        : vec3(0.045, 0.135, 0.305);
+        ? vec3(0.42, 0.65, 0.88)
+        : vec3(0.068, 0.160, 0.300);
       vec3 midCol = uLightTheme == 1
-        ? vec3(0.48, 0.73, 0.95)
-        : vec3(0.115, 0.275, 0.515);
-      float tMid = pow(1.0 - up, 1.65);
-      float tHor = pow(1.0 - up, 4.2);
-      skyCol = mix(zenithCol, midCol, smoothstep(0.0, 0.72, tMid));
+        ? vec3(0.68, 0.82, 0.95)
+        : vec3(0.120, 0.252, 0.440);
+      zenithCol = mix(zenithCol, fogSrgb, soften);
+      midCol = mix(midCol, fogSrgb, soften * 0.7);
+
+      float tMid = pow(1.0 - up, 1.55);
+      float tHor = pow(1.0 - up, 3.8);
+      skyCol = mix(zenithCol, midCol, smoothstep(0.0, 0.76, tMid));
       skyCol = mix(skyCol, fogSrgb, clamp(tHor, 0.0, 1.0));
 
-      // Forward Mie scatter + solar disc (attenuated gently under thicker clouds)
-      float sunClear = mix(1.0, 0.32, effCloudCover);
-      float mieGlow = pow(sunCos, 6.0) * 0.15 + pow(sunCos, 48.0) * 0.34;
-      float sunDisc = smoothstep(0.9982, 0.9996, sunCos) * 1.10;
-      vec3 sunTint = vec3(1.00, 0.96, 0.86);
-      skyCol += sunTint * (mieGlow + sunDisc) * sunClear * smoothstep(-0.04, 0.08, elev);
+      // Delicate warm directional studio glow near sun (no harsh specular disc)
+      float softGlow = pow(sunCos, 5.0) * 0.11 + pow(sunCos, 24.0) * 0.08;
+      vec3 warmIvory = vec3(1.00, 0.97, 0.90);
+      skyCol += warmIvory * softGlow * (1.0 - soften * 1.4) * smoothstep(-0.04, 0.12, elev);
     } else if (uMood == 2) {
-      // ALPENGLOW: deep twilight indigo zenith -> plum mid-sky -> glowing coral-amber sunset band
-      vec3 zenithCol = vec3(0.065, 0.082, 0.235);
-      vec3 midCol = vec3(0.24, 0.16, 0.34);
+      // ALPENGLOW: deep twilight indigo -> muted lavender -> silky pastel coral-peach horizon
+      vec3 zenithCol = vec3(0.082, 0.100, 0.235);
+      vec3 midCol = vec3(0.225, 0.185, 0.330);
       vec2 horizDir = normalize(vec2(dir.x, dir.z) + vec2(1e-5));
       vec2 horizSun = normalize(vec2(sunDir.x, sunDir.z) + vec2(1e-5));
       float sunAzim = 0.5 + 0.5 * dot(horizDir, horizSun);
-      vec3 coralBand = mix(vec3(0.46, 0.24, 0.40), vec3(0.96, 0.46, 0.32), pow(sunAzim, 1.6));
+      vec3 peachBand = mix(vec3(0.42, 0.28, 0.42), vec3(0.86, 0.52, 0.42), pow(sunAzim, 1.5));
 
-      skyCol = mix(zenithCol, midCol, pow(1.0 - up, 1.4));
-      float twilightGlow = exp(-abs(elev - 0.05) * 9.5) * (0.42 + 0.58 * pow(sunAzim, 1.8));
-      skyCol = mix(skyCol, coralBand, clamp(twilightGlow, 0.0, 0.88));
-      skyCol = mix(skyCol, fogSrgb, pow(1.0 - up, 7.5) * 0.72);
+      skyCol = mix(zenithCol, midCol, pow(1.0 - up, 1.35));
+      float horizonGlow = exp(-abs(elev - 0.04) * 8.0) * (0.36 + 0.52 * pow(sunAzim, 1.6));
+      skyCol = mix(skyCol, peachBand, clamp(horizonGlow, 0.0, 0.78));
+      skyCol = mix(skyCol, fogSrgb, pow(1.0 - up, 6.5) * 0.74);
 
-      // Sunset Mie corona & low alpine sun disc
-      float mieGlow = pow(sunCos, 8.0) * 0.30 + pow(sunCos, 64.0) * 0.58;
-      float sunDisc = smoothstep(0.9980, 0.9995, sunCos) * 1.15;
-      skyCol += vec3(1.00, 0.60, 0.34) * (mieGlow + sunDisc) * smoothstep(-0.05, 0.06, elev);
+      float softSun = pow(sunCos, 7.0) * 0.16 + pow(sunCos, 32.0) * 0.14;
+      skyCol += vec3(0.98, 0.66, 0.48) * softSun * smoothstep(-0.04, 0.09, elev);
     } else if (uMood == 3) {
-      // STORM POWDER: moody overcast ceiling with soft diffused alpine glow
-      effCloudCover = max(effCloudCover, 0.74);
+      // STORM POWDER: calm, luminous, completely smooth silver-slate overcast cyclorama
       vec3 zenithCol = uLightTheme == 1
-        ? vec3(0.32, 0.40, 0.50)
-        : vec3(0.16, 0.22, 0.30);
+        ? vec3(0.44, 0.51, 0.59)
+        : vec3(0.20, 0.26, 0.34);
       vec3 midCol = uLightTheme == 1
-        ? vec3(0.44, 0.52, 0.62)
-        : vec3(0.24, 0.30, 0.39);
-      skyCol = mix(zenithCol, midCol, pow(1.0 - up, 1.4));
-      skyCol = mix(skyCol, fogSrgb, pow(1.0 - up, 3.6));
-      skyCol += vec3(0.84, 0.90, 0.96) * pow(sunCos, 4.0) * 0.075 * smoothstep(0.0, 0.2, elev);
+        ? vec3(0.54, 0.61, 0.69)
+        : vec3(0.26, 0.33, 0.41);
+      skyCol = mix(zenithCol, midCol, pow(1.0 - up, 1.35));
+      skyCol = mix(skyCol, fogSrgb, pow(1.0 - up, 3.2));
+      skyCol += vec3(0.86, 0.90, 0.94) * pow(sunCos, 4.0) * 0.04 * smoothstep(0.0, 0.25, elev);
     } else if (uMood == 4) {
-      // NIGHT SKI: deep alpine midnight sky + crisp silver moon + subtle starfield
-      vec3 zenithCol = vec3(0.012, 0.025, 0.072);
-      vec3 midCol = vec3(0.028, 0.055, 0.135);
-      skyCol = mix(zenithCol, midCol, pow(1.0 - up, 1.6));
-      skyCol = mix(skyCol, fogSrgb, pow(1.0 - up, 4.5));
+      // NIGHT SKI: quiet midnight indigo cyclorama with subtle lunar sheen & rare faint stars
+      vec3 zenithCol = vec3(0.015, 0.030, 0.080);
+      vec3 midCol = vec3(0.030, 0.058, 0.138);
+      skyCol = mix(zenithCol, midCol, pow(1.0 - up, 1.55));
+      skyCol = mix(skyCol, fogSrgb, pow(1.0 - up, 4.2));
 
-      // Silver lunar halo & disc
-      float moonHalo = pow(sunCos, 20.0) * 0.16 + pow(sunCos, 120.0) * 0.30;
-      float moonDisc = smoothstep(0.9987, 0.9997, sunCos) * 0.92;
-      skyCol += vec3(0.76, 0.88, 1.00) * (moonHalo + moonDisc) * smoothstep(0.0, 0.08, elev);
+      float moonGlow = pow(sunCos, 16.0) * 0.10 + pow(sunCos, 64.0) * 0.08;
+      skyCol += vec3(0.72, 0.84, 0.98) * moonGlow * smoothstep(0.0, 0.10, elev);
 
-      // Pinpoint starfield in upper sky (occluded by cloud cover)
-      if (elev > 0.04) {
-        vec3 starCell = floor(dir * 260.0);
+      // Rare, ultra-subtle museum-calm starfield (zero visual clutter)
+      if (elev > 0.08) {
+        vec3 starCell = floor(dir * 250.0);
         float rnd = hash31(starCell);
-        if (rnd > 0.9945) {
+        if (rnd > 0.9972) {
           vec3 cellCenter = normalize(starCell + 0.5);
-          float angularDist = length(dir - cellCenter) * 260.0;
-          float starCore = smoothstep(0.42, 0.08, angularDist);
-          float twinkle = 0.72 + 0.28 * sin(uTime * 2.1 + rnd * 120.0);
-          float starVis = smoothstep(0.04, 0.28, elev) * (1.0 - effCloudCover * 0.85);
-          vec3 starCol = mix(vec3(0.76, 0.88, 1.0), vec3(1.0, 0.93, 0.82), fract(rnd * 73.1));
-          skyCol += starCol * starCore * twinkle * starVis * (0.45 + 0.55 * fract(rnd * 19.7));
+          float angularDist = length(dir - cellCenter) * 250.0;
+          float starCore = smoothstep(0.36, 0.08, angularDist);
+          float twinkle = 0.82 + 0.18 * sin(uTime * 1.4 + rnd * 90.0);
+          float starVis = smoothstep(0.08, 0.34, elev) * (1.0 - clamp(uCloudCover, 0.0, 1.0) * 0.7);
+          vec3 starCol = mix(vec3(0.78, 0.88, 0.98), vec3(0.96, 0.93, 0.86), fract(rnd * 61.3));
+          skyCol += starCol * starCore * twinkle * starVis * (0.26 + 0.28 * fract(rnd * 23.7));
         }
       }
     }
 
-    // Optional procedural FBM alpine cloud veil (Balanced/High)
-    if (uEnableClouds == 1 && effCloudCover > 0.03 && elev > 0.015) {
-      vec2 cloudUv = dir.xz / (elev + 0.20);
-      vec2 drift = vec2(uTime * 0.010, uTime * 0.005);
-      float n1 = cloudFbm(cloudUv * 0.85 + drift);
-      float n2 = cloudFbm(cloudUv * 1.90 - drift * 0.65 + vec2(3.4, -7.1));
-      float density = n1 * 0.68 + n2 * 0.32;
-
-      float thresh = mix(0.74, 0.30, effCloudCover);
-      float cloudAlpha = smoothstep(thresh, thresh + 0.26, density);
-      cloudAlpha *= smoothstep(0.015, 0.22, elev);
-
-      // Cloud shading matched to each atmospheric mood
-      vec3 cloudLit = vec3(0.96, 0.98, 1.00);
-      vec3 cloudShadow = vec3(0.62, 0.72, 0.84);
-      if (uMood == 1) {
-        cloudLit = uLightTheme == 1 ? vec3(0.98, 0.99, 1.00) : vec3(0.68, 0.78, 0.90);
-        cloudShadow = uLightTheme == 1 ? vec3(0.68, 0.79, 0.90) : vec3(0.24, 0.38, 0.56);
-      } else if (uMood == 2) {
-        cloudLit = vec3(1.00, 0.66, 0.48);
-        cloudShadow = vec3(0.28, 0.22, 0.38);
-      } else if (uMood == 3) {
-        cloudLit = uLightTheme == 1 ? vec3(0.72, 0.78, 0.85) : vec3(0.45, 0.52, 0.61);
-        cloudShadow = uLightTheme == 1 ? vec3(0.44, 0.51, 0.60) : vec3(0.24, 0.30, 0.38);
-      } else if (uMood == 4) {
-        cloudLit = vec3(0.18, 0.27, 0.44);
-        cloudShadow = vec3(0.05, 0.09, 0.19);
-      }
-
-      float silverLining = pow(sunCos, 6.0) * 0.35 + (1.0 - density) * 0.25;
-      vec3 cloudCol = mix(cloudShadow, cloudLit, clamp(0.45 + silverLining, 0.0, 1.0));
-      float maxOpacity = uMood == 3 ? 0.82 : mix(0.42, 0.78, effCloudCover);
-      skyCol = mix(skyCol, cloudCol, cloudAlpha * maxOpacity);
-    }
-
-    // Apply Exolune FilmCurve on sky radiance, then seamlessly lock lower hemisphere to exact
-    // horizon fog -> background studio depth (zero fog seam in both Orbit & FPV!)
+    // Gentle highlight roll-off, then lock lower studio hemisphere seamlessly to fog -> background
     skyCol = filmCurve(skyCol);
     vec3 lowerCol = mix(fogSrgb, bgSrgb, smoothstep(0.0, -0.55, elev));
-    float horizonBlend = smoothstep(-0.07, 0.06, elev);
+    float horizonBlend = smoothstep(-0.07, 0.07, elev);
     vec3 finalCol = mix(lowerCol, skyCol, horizonBlend);
 
     gl_FragColor = vec4(finalCol, 1.0);

@@ -1,11 +1,14 @@
-// Single-Draw-Call Instanced 3D Alpine Conifer Forest (`REQ-REND-05`).
-// - Stylized 34-triangle alpine conifer mesh with buried root (`-2.0 m`..-4.6 m underground)
-//   so ZERO trees float on steep slopes at any vertical exaggeration.
-// - Fast deterministic quasi-uniform placement (< 8 ms CPU) strictly filtered by adaptive
-//   timberline (matching `terrainShader.ts`), smooth slope (< 32 deg), and ski-piste clearance
-//   (`ReliefMap.B < 75`), carving authentic ski-run corridors through forests.
-// - Dynamic real-snowpack branch dusting, wind sway, Exolune FilmCurve & sRGB fog parity,
-//   and instant `setMaxCount(n)` throttling without reallocating GPU buffers.
+// Single-Draw-Call Flocked Architectural-Maquette Woodland Cushions (`REQ-MAQ-02`, SDD v2.1).
+// Replaces pointy conifer cones with museum-grade Swiss maquette / Apple Maps 3D rounded
+// multi-lobe moss/lichen canopy cushions:
+// - 45-triangle 3-lobe overlapping soft-dome cluster with smoothed ellipsoidal normals and
+//   deep tucked base skirt (`y = -0.72` normalized -> buried into hillside, ZERO floating on
+//   slopes < 32 deg, ZERO stick trunks, ZERO pointy cones).
+// - True 1:1 low-profile woodland mats (18..30 m wide, 5.5..10.5 m tall) grouped in lush
+//   organic groves below adaptive timberline, cleanly carved around ski runs (`ReliefMap.B < 70`).
+// - 100% matte Eduard Imhof warm/cool wrap diffuse shading (ZERO specular), muted sage/moss
+//   palette, soft bottom-to-top canopy AO, and matte porcelain snow dusting on crown tops
+//   coupled strictly to real `uSnowpackCover` / `uSnowpackBaseM`.
 
 import * as THREE from 'three';
 import type { AtmosphereMood, Loaded3DPack } from '../types';
@@ -26,7 +29,7 @@ export interface AlpineForestLayer {
 }
 
 const WORLD_SCALE = 0.01;
-const MAX_PISTE_MASK_BYTE = 74; // strictly < 75 (~0.29) for crisp ski-run forest corridors
+const MAX_PISTE_MASK_BYTE = 69; // strictly < 70 (~0.27) for razor-sharp ski-run forest corridors
 const MAX_FOREST_SLOPE_DEG = 32.0;
 const SLOPE_BYTE_MAX = Math.floor((MAX_FOREST_SLOPE_DEG / 70.0) * 255.0);
 
@@ -59,7 +62,7 @@ function gcd(a: number, b: number): number {
 /**
  * Picks a coprime stride near `total * 0.6180339887` (golden ratio) so visiting cells in
  * `(k * stride + offset) % total` yields uniform spatial coverage for ANY prefix `0..n`
- * when `setMaxCount(n)` dynamically throttles instance count!
+ * when `setMaxCount(n)` dynamically throttles instance count.
  */
 function pickCoprimeStride(total: number): number {
   if (total <= 2) return 1;
@@ -73,144 +76,105 @@ function pickCoprimeStride(total: number): number {
 }
 
 /**
- * Builds a single stylized 34-triangle alpine spruce/conifer geometry normalized to unit
- * height `[y = -0.22 .. +1.00]` with vertex attribute `aTreePart`:
- * - `0`: buried tapered trunk (`y = -0.22..0.34`, 8 tris) — prevents floating on steep slopes
- * - `1`: lower & mid layered asymmetric conifer boughs (20 tris with closed undersides)
- * - `2`: slender upper alpine crown spire (6 tris)
+ * Builds a single 45-triangle organic multi-lobe flocked canopy cushion (`REQ-MAQ-02`):
+ * 3 overlapping rounded 5-sided soft-dome puffs with smooth ellipsoidal vertex normals and
+ * a deeply tucked base skirt (`y = -0.72` normalized) so wide 18..30 m cushions embed cleanly
+ * into slopes up to 32 deg without ever floating. Normalized footprint radius ~ 1.0, height ~ 1.0.
  */
-function buildConiferGeometry(): THREE.BufferGeometry {
+function buildFlockedCushionGeometry(): THREE.BufferGeometry {
   const positions: number[] = [];
   const normals: number[] = [];
-  const parts: number[] = [];
+  const canopyHeightAttr: number[] = [];
 
-  const pushTri = (
-    ax: number,
-    ay: number,
-    az: number,
-    bx: number,
-    by: number,
-    bz: number,
+  const addSoftLobe = (
     cx: number,
-    cy: number,
     cz: number,
-    part: number,
-    upBias = 0.0,
-  ) => {
-    const ux = bx - ax;
-    const uy = by - ay;
-    const uz = bz - az;
-    const vx = cx - ax;
-    const vy = cy - ay;
-    const vz = cz - az;
-    let nx = uy * vz - uz * vy;
-    let ny = uz * vx - ux * vz + upBias;
-    let nz = ux * vy - uy * vx;
-    const len = Math.hypot(nx, ny, nz) || 1.0;
-    nx /= len;
-    ny /= len;
-    nz /= len;
-
-    positions.push(ax, ay, az, bx, by, bz, cx, cy, cz);
-    normals.push(nx, ny, nz, nx, ny, nz, nx, ny, nz);
-    parts.push(part, part, part);
-  };
-
-  // 1. Buried tapered 4-sided trunk (8 triangles, y = -0.22 .. +0.34)
-  const trunkSides = 4;
-  const rBot = 0.068;
-  const rTop = 0.032;
-  const yBot = -0.22;
-  const yTop = 0.34;
-  for (let i = 0; i < trunkSides; i++) {
-    const a0 = (i / trunkSides) * Math.PI * 2.0 + 0.35;
-    const a1 = ((i + 1) / trunkSides) * Math.PI * 2.0 + 0.35;
-    const c0 = Math.cos(a0);
-    const s0 = Math.sin(a0);
-    const c1 = Math.cos(a1);
-    const s1 = Math.sin(a1);
-
-    pushTri(
-      c0 * rBot, yBot, s0 * rBot,
-      c0 * rTop, yTop, s0 * rTop,
-      c1 * rBot, yBot, s1 * rBot,
-      0.0,
-    );
-    pushTri(
-      c1 * rBot, yBot, s1 * rBot,
-      c0 * rTop, yTop, s0 * rTop,
-      c1 * rTop, yTop, s1 * rTop,
-      0.0,
-    );
-  }
-
-  // Helper to emit a 6-sided slightly irregular conifer bough cone + optional underside cap
-  const addBoughCone = (
-    yBase: number,
-    yTip: number,
-    radius: number,
+    rx: number,
+    ry: number,
+    rz: number,
     angleOffset: number,
-    part: number,
-    includeCap: boolean,
   ) => {
-    const sides = 6;
-    const ringX: number[] = [];
-    const ringY: number[] = [];
-    const ringZ: number[] = [];
+    const sides = 5;
+    const ySkirt = -0.72;
+    const yShoulder = ry * 0.58;
+    const yCrown = ry;
+
+    const skirtRing: Array<[number, number, number]> = [];
+    const shoulderRing: Array<[number, number, number]> = [];
+    const skirtNorm: Array<[number, number, number]> = [];
+    const shoulderNorm: Array<[number, number, number]> = [];
+
+    const smoothNorm = (px: number, py: number, pz: number): [number, number, number] => {
+      // Smooth flattened-ellipsoid normal for velvety matte pillow shading
+      const dx = (px - cx) / (rx * rx);
+      const dz = (pz - cz) / (rz * rz);
+      const dyRaw = (py - ySkirt * 0.25) / (ry * ry * 1.15);
+      const dy = Math.max(0.18, dyRaw);
+      const len = Math.hypot(dx, dy, dz) || 1.0;
+      return [dx / len, dy / len, dz / len];
+    };
+
     for (let i = 0; i < sides; i++) {
       const a = (i / sides) * Math.PI * 2.0 + angleOffset;
-      // Subtle organic radial & vertical asymmetry so silhouettes never look mechanical
-      const rJitter = 1.0 + 0.11 * Math.sin(i * 2.4 + angleOffset * 3.0);
-      const yJitter = 0.015 * Math.cos(i * 3.1 + angleOffset * 2.0);
-      ringX.push(Math.cos(a) * radius * rJitter);
-      ringY.push(yBase + yJitter);
-      ringZ.push(Math.sin(a) * radius * rJitter);
+      const organic = 1.0 + 0.08 * Math.sin(i * 2.3 + angleOffset * 2.7);
+      const ca = Math.cos(a) * organic;
+      const sa = Math.sin(a) * organic;
+
+      const sx = cx + ca * rx * 1.02;
+      const sz = cz + sa * rz * 1.02;
+      skirtRing.push([sx, ySkirt, sz]);
+      skirtNorm.push(smoothNorm(sx, 0.02, sz));
+
+      const mx = cx + ca * rx * 0.76;
+      const mz = cz + sa * rz * 0.76;
+      const my = yShoulder + 0.04 * ry * Math.cos(i * 1.9 + angleOffset);
+      shoulderRing.push([mx, my, mz]);
+      shoulderNorm.push(smoothNorm(mx, my, mz));
     }
+
+    const apex: [number, number, number] = [cx, yCrown, cz];
+    const apexNorm: [number, number, number] = [0.0, 1.0, 0.0];
+
+    const pushVert = (p: [number, number, number], n: [number, number, number], aoH: number) => {
+      positions.push(p[0], p[1], p[2]);
+      normals.push(n[0], n[1], n[2]);
+      canopyHeightAttr.push(aoH);
+    };
 
     for (let i = 0; i < sides; i++) {
       const j = (i + 1) % sides;
-      // Outward-facing CCW triangle: (ring[j], apex, ring[i])
-      pushTri(
-        ringX[j], ringY[j], ringZ[j],
-        0.0, yTip, 0.0,
-        ringX[i], ringY[i], ringZ[i],
-        part,
-        0.18,
-      );
-    }
+      // Outward CCW skirt quad (2 tris: 10 tris per lobe)
+      pushVert(skirtRing[j], skirtNorm[j], 0.0);
+      pushVert(shoulderRing[j], shoulderNorm[j], 0.65);
+      pushVert(skirtRing[i], skirtNorm[i], 0.0);
 
-    if (includeCap) {
-      // Closed underside fan (4 triangles for 6-gon) so looking up in FPV never shows gaps
-      for (let i = 1; i < sides - 1; i++) {
-        pushTri(
-          ringX[0], ringY[0], ringZ[0],
-          ringX[i], ringY[i], ringZ[i],
-          ringX[i + 1], ringY[i + 1], ringZ[i + 1],
-          part,
-          -0.25,
-        );
-      }
+      pushVert(skirtRing[i], skirtNorm[i], 0.0);
+      pushVert(shoulderRing[j], shoulderNorm[j], 0.65);
+      pushVert(shoulderRing[i], shoulderNorm[i], 0.65);
+
+      // Smooth rounded crown cap (5 tris per lobe)
+      pushVert(shoulderRing[j], shoulderNorm[j], 0.65);
+      pushVert(apex, apexNorm, 1.0);
+      pushVert(shoulderRing[i], shoulderNorm[i], 0.65);
     }
   };
 
-  // 2. Lower bough tier (10 tris, part = 1)
-  addBoughCone(0.16, 0.60, 0.31, 0.0, 1.0, true);
-  // 3. Mid bough tier (10 tris, part = 1, rotated 30 deg for staggered branches)
-  addBoughCone(0.41, 0.83, 0.24, Math.PI / 6.0, 1.0, true);
-  // 4. Upper alpine spire crown (6 tris, part = 2)
-  addBoughCone(0.65, 1.00, 0.165, Math.PI / 3.0, 2.0, false);
+  // 3 overlapping low-profile rounded cushion puffs (3 x 15 = 45 triangles total)
+  addSoftLobe(0.0, 0.0, 0.66, 1.0, 0.62, 0.15);
+  addSoftLobe(0.42, 0.24, 0.54, 0.80, 0.52, 1.42);
+  addSoftLobe(-0.38, -0.25, 0.52, 0.74, 0.50, 2.85);
 
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
-  geo.setAttribute('aTreePart', new THREE.Float32BufferAttribute(parts, 1));
+  geo.setAttribute('aCanopyH', new THREE.Float32BufferAttribute(canopyHeightAttr, 1));
   return geo;
 }
 
 const FOREST_VERTEX_SHADER = /* glsl */ `
-  attribute float aTreePart;
-  attribute vec4 aInstanceAnchor; // (xWorld, anchorElevM, zWorld, heightM)
-  attribute vec4 aInstanceMeta;   // (yawRad, tint01, snowBias01, swayPhase)
+  attribute float aCanopyH;
+  attribute vec4 aInstanceAnchor; // (xWorld, anchorElevM, zWorld, radiusM)
+  attribute vec4 aInstanceMeta;   // (yawRad, tint01, snowBias01, heightM)
 
   uniform float uExag;
   uniform float uWindStrength;
@@ -218,51 +182,50 @@ const FOREST_VERTEX_SHADER = /* glsl */ `
 
   varying vec3 vWorldNormal;
   varying vec3 vWorldPos;
-  varying float vTreePart;
-  varying float vLocalY;
+  varying float vCanopyH;
   varying float vElevM;
   varying float vTint;
   varying float vSnowBias;
 
   void main() {
-    float heightM = aInstanceAnchor.w;
-    float scaleWorld = heightM * 0.01;
+    float radiusWorld = aInstanceAnchor.w * 0.01;
+    float heightWorld = aInstanceMeta.w * 0.01;
     float yaw = aInstanceMeta.x;
     float cy = cos(yaw);
     float sy = sin(yaw);
 
-    vec3 localPos = position;
     vec3 rotPos = vec3(
-      localPos.x * cy - localPos.z * sy,
-      localPos.y,
-      localPos.x * sy + localPos.z * cy
+      position.x * cy - position.z * sy,
+      position.y,
+      position.x * sy + position.z * cy
     );
-    vec3 rotNorm = normalize(vec3(
+    // Transform normal accounting for non-uniform wide cushion proportions (radius vs height)
+    vec3 rotNorm = vec3(
       normal.x * cy - normal.z * sy,
       normal.y,
       normal.x * sy + normal.z * cy
+    );
+    float yScale = mix(1.0, uExag, 0.22);
+    vec3 scaledNorm = normalize(vec3(
+      rotNorm.x / max(radiusWorld, 1e-4),
+      rotNorm.y / max(heightWorld * yScale, 1e-4),
+      rotNorm.z / max(radiusWorld, 1e-4)
     ));
 
-    // Gentle wind sway on upper foliage only (buried root & lower trunk remain pinned)
-    float swayMask = clamp(localPos.y, 0.0, 1.0);
-    float phase = aInstanceMeta.w;
-    float windAmp = min(uWindStrength, 1.8) * 0.042 * swayMask * swayMask;
-    rotPos.x += sin(uTime * 1.85 + phase) * windAmp;
-    rotPos.z += cos(uTime * 1.42 + phase * 1.27) * windAmp * 0.72;
+    // Calm architectural maquette feel: imperceptible gentle breathing only in strong wind
+    float sway = min(uWindStrength, 1.4) * 0.004 * aCanopyH;
+    rotPos.x += sin(uTime * 0.9 + yaw * 3.1) * sway;
 
-    // Exact ground anchoring with moderated vertical tree stretch under exaggeration
-    float yScale = mix(1.0, uExag, 0.25);
     vec3 contentPos = vec3(
-      aInstanceAnchor.x + rotPos.x * scaleWorld,
-      aInstanceAnchor.y * 0.01 * uExag + rotPos.y * scaleWorld * yScale,
-      aInstanceAnchor.z + rotPos.z * scaleWorld
+      aInstanceAnchor.x + rotPos.x * radiusWorld,
+      aInstanceAnchor.y * 0.01 * uExag + rotPos.y * heightWorld * yScale,
+      aInstanceAnchor.z + rotPos.z * radiusWorld
     );
 
     vec4 worldPos = modelMatrix * vec4(contentPos, 1.0);
     vWorldPos = worldPos.xyz;
-    vWorldNormal = normalize(mat3(modelMatrix) * rotNorm);
-    vTreePart = aTreePart;
-    vLocalY = localPos.y;
+    vWorldNormal = normalize(mat3(modelMatrix) * scaledNorm);
+    vCanopyH = aCanopyH;
     vElevM = aInstanceAnchor.y;
     vTint = aInstanceMeta.y;
     vSnowBias = aInstanceMeta.z;
@@ -282,8 +245,7 @@ const FOREST_FRAGMENT_SHADER = /* glsl */ `
 
   varying vec3 vWorldNormal;
   varying vec3 vWorldPos;
-  varying float vTreePart;
-  varying float vLocalY;
+  varying float vCanopyH;
   varying float vElevM;
   varying float vTint;
   varying float vSnowBias;
@@ -306,8 +268,8 @@ const FOREST_FRAGMENT_SHADER = /* glsl */ `
     return pos * (mapped / peak);
   }
 
-  // Smooth ordered 4x4 Bayer screen-door fade ONLY beyond 540 world units (54 km) so trees
-  // never pop abruptly at extreme zoom-out while staying opaque & early-Z sorted up close.
+  // Smooth ordered 4x4 Bayer screen-door fade ONLY beyond 540 world units (54 km) so flocked
+  // woodland cushions dissolve softly into the terrain woodland base at extreme zoom-out.
   float bayer4(vec2 p) {
     vec2 f = mod(floor(p), 4.0);
     int idx = int(f.x) + int(f.y) * 4;
@@ -332,72 +294,72 @@ const FOREST_FRAGMENT_SHADER = /* glsl */ `
   void main() {
     float camDist = length(cameraPosition - vWorldPos);
     if (camDist > 540.0) {
-      float vis = 1.0 - smoothstep(540.0, 920.0, camDist);
+      float vis = 1.0 - smoothstep(540.0, 900.0, camDist);
       if (vis < 0.02 || vis < bayer4(gl_FragCoord.xy)) {
         discard;
       }
     }
 
     vec3 n = normalize(vWorldNormal);
-    float crownAO = mix(0.64, 1.08, clamp(vLocalY, 0.0, 1.0));
 
-    // Base conifer palette: dark bark trunk vs Norway spruce / alpine larch boughs
-    vec3 barkCol = vec3(0.22, 0.16, 0.12);
-    vec3 spruceDark = vec3(0.065, 0.165, 0.105);
-    vec3 spruceMid = vec3(0.115, 0.245, 0.145);
-    vec3 larchTint = vec3(0.185, 0.305, 0.155);
-    vec3 foliageCol = mix(spruceDark, spruceMid, smoothstep(0.0, 0.72, vTint));
-    foliageCol = mix(foliageCol, larchTint, smoothstep(0.72, 1.0, vTint) * 0.65);
-    // Slightly brighter needles toward upper spire
-    foliageCol *= mix(0.88, 1.10, smoothstep(0.5, 2.0, vTreePart));
+    // Soft airy bottom-to-top canopy AO (never near-black against porcelain snow!)
+    float cushionAO = mix(0.80, 1.04, smoothstep(0.0, 0.92, vCanopyH));
 
-    vec3 albedo = mix(barkCol, foliageCol, step(0.5, vTreePart));
+    // Harmonized matte Swiss architectural sage / alpine pine palette (#618066..#879e80)
+    vec3 pineMatte = vec3(0.380, 0.495, 0.400);
+    vec3 sageMatte = vec3(0.455, 0.565, 0.455);
+    vec3 mossLight = vec3(0.535, 0.625, 0.505);
+    vec3 albedo = mix(pineMatte, sageMatte, smoothstep(0.0, 0.68, vTint));
+    albedo = mix(albedo, mossLight, smoothstep(0.68, 1.0, vTint) * 0.72);
+    albedo *= mix(0.95, 1.04, vCanopyH);
 
-    // Dynamic snow dusting on upward-facing foliage coupled strictly to real snowpack (REQ-REND-05)
-    if (vTreePart > 0.5) {
-      float baseSnow = 0.0;
-      if (uSnowpackActive < 0.5) {
-        baseSnow = smoothstep(850.0, 1750.0, vElevM) * 0.74;
-      } else {
-        float elevSnow = smoothstep(uSnowpackBaseM - 160.0, uSnowpackBaseM + 260.0, vElevM);
-        baseSnow = clamp(uSnowpackCover, 0.0, 1.0) * mix(0.28, 1.0, elevSnow);
-      }
-      float upFace = smoothstep(0.16, 0.76, n.y);
-      float topBias = mix(0.58, 1.05, smoothstep(0.20, 0.96, vLocalY));
-      float snowOnBranch = clamp(baseSnow * upFace * topBias * (0.82 + 0.34 * vSnowBias), 0.0, 0.88);
-      vec3 branchSnow = vec3(0.92, 0.96, 1.00);
-      albedo = mix(albedo, branchSnow, snowOnBranch);
+    // Fuller, gentler frosted porcelain snow cap on winter cushions (normal.y > 0.20) + subtle
+    // winter snow-bounce lift on sides; 100% lush matte green in summer (uSnowpackCover == 0)
+    float baseSnow = 0.0;
+    if (uSnowpackActive < 0.5) {
+      baseSnow = smoothstep(850.0, 1750.0, vElevM) * 0.76;
+    } else {
+      float elevSnow = smoothstep(uSnowpackBaseM - 160.0, uSnowpackBaseM + 260.0, vElevM);
+      baseSnow = clamp(uSnowpackCover, 0.0, 1.0) * mix(0.30, 1.0, elevSnow);
     }
+    // Gentle winter snow-bounce veil softens dark sage sides against white porcelain slopes
+    vec3 winterSageFrost = vec3(0.76, 0.83, 0.87);
+    albedo = mix(albedo, winterSageFrost, baseSnow * 0.30);
 
-    // Mood-synchronized lighting matching terrainShader.ts verbatim
+    float crownTop = smoothstep(0.20, 0.68, n.y) * smoothstep(0.16, 0.82, vCanopyH);
+    float snowFrost = clamp(baseSnow * crownTop * (0.86 + 0.22 * vSnowBias), 0.0, 0.90);
+    vec3 porcelainSnow = vec3(0.945, 0.961, 0.976); // #f1f5f9 matte snow porcelain
+    albedo = mix(albedo, porcelainSnow, snowFrost);
+
+    // 100% Matte Eduard Imhof wrap-diffuse shading (warm ivory sun vs airy glacial blue-grey shadow, ZERO gloss!)
     vec3 col;
     if (uMood == 1) {
       vec3 sunDir = normalize(vec3(0.52, 0.76, 0.39));
-      float diff = max(dot(n, sunDir), 0.0);
-      vec3 skyAmb = vec3(0.42, 0.62, 0.90) * (0.44 * crownAO);
-      vec3 sunLit = vec3(1.16, 1.06, 0.90) * (0.88 * diff * crownAO);
-      col = albedo * (skyAmb + sunLit);
+      float wrapDiff = clamp((dot(n, sunDir) + 0.42) / 1.42, 0.0, 1.0);
+      vec3 coolShadow = vec3(0.64, 0.75, 0.87) * (0.66 * cushionAO);
+      vec3 warmSun = vec3(1.04, 1.01, 0.95) * (0.56 * wrapDiff * cushionAO);
+      col = albedo * (coolShadow + warmSun);
     } else if (uMood == 2) {
       vec3 sunDir = normalize(vec3(-0.82, 0.24, 0.52));
-      float diff = max(dot(n, sunDir), 0.0);
-      vec3 cobaltAmb = vec3(0.22, 0.28, 0.52) * (0.58 * crownAO);
-      vec3 coralSun = vec3(1.02, 0.58, 0.38) * (0.98 * diff * crownAO);
-      col = albedo * (cobaltAmb + coralSun);
+      float wrapDiff = clamp((dot(n, sunDir) + 0.38) / 1.38, 0.0, 1.0);
+      vec3 lavenderShadow = vec3(0.46, 0.50, 0.68) * (0.66 * cushionAO);
+      vec3 roseGoldSun = vec3(1.02, 0.74, 0.60) * (0.64 * wrapDiff * cushionAO);
+      col = albedo * (lavenderShadow + roseGoldSun);
     } else if (uMood == 3) {
       vec3 sunDir = normalize(vec3(0.22, 0.92, 0.28));
-      float diff = max(dot(n, sunDir), 0.0);
-      vec3 overcast = vec3(0.76, 0.83, 0.90) * ((0.58 + 0.34 * diff) * crownAO);
-      col = albedo * overcast;
+      float wrapDiff = clamp((dot(n, sunDir) + 0.48) / 1.48, 0.0, 1.0);
+      vec3 silverOvercast = vec3(0.82, 0.86, 0.91) * ((0.68 + 0.28 * wrapDiff) * cushionAO);
+      col = albedo * silverOvercast;
     } else if (uMood == 4) {
       vec3 moonDir = normalize(vec3(0.45, 0.65, -0.60));
-      float diff = max(dot(n, moonDir), 0.0);
-      vec3 indigoAmb = vec3(0.045, 0.080, 0.190) * (0.72 * crownAO);
-      vec3 moonLit = vec3(0.24, 0.39, 0.66) * (0.68 * diff * crownAO);
-      col = albedo * (indigoAmb + moonLit);
+      float wrapDiff = clamp((dot(n, moonDir) + 0.38) / 1.38, 0.0, 1.0);
+      vec3 indigoAmb = vec3(0.11, 0.17, 0.31) * (0.76 * cushionAO);
+      vec3 moonSoft = vec3(0.28, 0.40, 0.60) * (0.52 * wrapDiff * cushionAO);
+      col = albedo * (indigoAmb + moonSoft);
     } else {
       vec3 sunDir = normalize(vec3(0.50, 0.78, 0.36));
-      float diff = max(dot(n, sunDir), 0.0);
-      col = albedo * ((0.50 + 0.55 * diff) * crownAO);
+      float wrapDiff = clamp((dot(n, sunDir) + 0.40) / 1.40, 0.0, 1.0);
+      col = albedo * ((0.58 + 0.44 * wrapDiff) * cushionAO);
     }
 
     if (uMood > 0) {
@@ -415,10 +377,10 @@ const FOREST_FRAGMENT_SHADER = /* glsl */ `
 `;
 
 /**
- * Generates deterministic 3D conifer instances across the terrain below adaptive timberline,
- * strictly excluding ski pistes (`ReliefMap.B >= 75`) and steep slopes (`>= 32 deg`).
- * Instances are emitted in golden-ratio coprime spatial order so any prefix `0..n`
- * (`setMaxCount(n)`) remains uniformly distributed across the whole ski domain.
+ * Generates deterministic low-profile flocked woodland cushions across forested mountain
+ * slopes below adaptive timberline, strictly excluding ski runs (`ReliefMap.B >= 70`) and
+ * steep slopes (`>= 32 deg`), emitted in golden-ratio coprime order so any `setMaxCount(n)`
+ * prefix remains uniformly distributed across the whole ski domain.
  */
 function generateForestInstances(
   pack: Loaded3DPack,
@@ -461,10 +423,10 @@ function generateForestInstances(
   }
 
   const areaSqM = widthXM * depthZM;
-  const targetCells = Math.min(56_000, Math.max(budget * 6, 4_500));
-  const spacingM = Math.max(14.0, Math.min(90.0, Math.sqrt(areaSqM / targetCells)));
-  const cols = Math.max(4, Math.min(280, Math.floor(widthXM / spacingM)));
-  const rows = Math.max(4, Math.min(280, Math.floor(depthZM / spacingM)));
+  const targetCells = Math.min(54_000, Math.max(budget * 5.5, 4_200));
+  const spacingM = Math.max(14.0, Math.min(82.0, Math.sqrt(areaSqM / targetCells)));
+  const cols = Math.max(4, Math.min(270, Math.floor(widthXM / spacingM)));
+  const rows = Math.max(4, Math.min(270, Math.floor(depthZM / spacingM)));
   const totalCells = cols * rows;
 
   const seed = hashString32(pack.manifest.slug || 'snowline');
@@ -477,6 +439,8 @@ function generateForestInstances(
   const maxGz = gridZ - 1;
   const invCols = 1.0 / cols;
   const invRows = 1.0 / rows;
+  const nStepX = Math.max(1, Math.min(2, Math.round((45.0 * maxGx) / widthXM)));
+  const nStepZ = Math.max(1, Math.min(2, Math.round((45.0 * maxGz) / depthZM)));
 
   const anchors = new Float32Array(budget * 4);
   const metas = new Float32Array(budget * 4);
@@ -487,14 +451,14 @@ function generateForestInstances(
     const cz = (cellIdx / cols) | 0;
     const cx = cellIdx - cz * cols;
 
-    // Jittered normalized coordinate inset slightly from diorama edges (zero skirt overhang)
+    // Jittered normalized coordinate inset cleanly from diorama borders
     const jx = hashInt2(cx, cz, seed ^ 0x9e3779b9);
     const jz = hashInt2(cx, cz, seed ^ 0x85ebca6b);
-    const u = (cx + 0.12 + jx * 0.76) * invCols;
-    const v = (cz + 0.12 + jz * 0.76) * invRows;
-    if (u <= 0.015 || u >= 0.985 || v <= 0.015 || v >= 0.985) continue;
+    const u = (cx + 0.14 + jx * 0.72) * invCols;
+    const v = (cz + 0.14 + jz * 0.72) * invRows;
+    if (u <= 0.018 || u >= 0.982 || v <= 0.018 || v >= 0.982) continue;
 
-    // Bilinear grid index in [0..gridX-1] x [0..gridZ-1] (row 0 = North)
+    // Bilinear grid coordinates (row 0 = North)
     const fx = u * maxGx;
     const fz = v * maxGz;
     const x0 = fx >= maxGx ? maxGx - 1 : fx | 0;
@@ -509,7 +473,7 @@ function generateForestInstances(
     const i01 = row1 + x0;
     const i11 = i01 + 1;
 
-    // 1. Strict ski-piste exclusion across all 4 bilinear surrounding texels (B < 75)
+    // 1. Strict ski-piste corridor carving across all 4 bilinear surrounding texels (B < 70)
     const p00 = reliefData[(i00 << 2) + 2];
     const p10 = reliefData[(i10 << 2) + 2];
     const p01 = reliefData[(i01 << 2) + 2];
@@ -543,52 +507,82 @@ function generateForestInstances(
     const xM = -halfW + u * widthXM;
     const zM = -halfD + v * depthZM;
 
-    // Fast organic macro timberline & glade clustering (matches alpine stands)
     const macroWave =
-      0.5 * Math.sin(xM * 0.0011 + zM * 0.0007) +
-      0.5 * Math.cos(xM * 0.0008 - zM * 0.0013);
+      0.5 * Math.sin(xM * 0.0010 + zM * 0.0007) +
+      0.5 * Math.cos(xM * 0.0008 - zM * 0.0012);
     const localTimberlineM =
-      baseTimberline + macroWave * 140.0 - Math.max(0.0, curvNorm) * 75.0;
+      baseTimberline + macroWave * 110.0 - Math.max(0.0, curvNorm) * 75.0;
 
-    if (elevM >= localTimberlineM) continue;
-
-    // Natural feathered density taper right below timberline + subtle alpine glades
-    const rDens = hashInt2(cx, cz, seed ^ 0xc2b2ae35);
+    // Require a clean buffer below timberline so zero stray blobs dot upper open snowfields
     const belowTimberMargin = localTimberlineM - elevM;
-    if (belowTimberMargin < 160.0 && rDens > belowTimberMargin / 160.0) {
-      continue;
-    }
-    const gladeWave =
+    if (belowTimberMargin < 45.0) continue;
+
+    // Cohesive woodland groves only (hard organic patch floor eliminates isolated lone dots!)
+    const groveWave =
       0.5 +
       0.5 *
-        Math.sin(xM * 0.0042 + Math.cos(zM * 0.0037) * 1.4) *
-        Math.cos(zM * 0.0045 - xM * 0.0021);
-    if (gladeWave < 0.24 && rDens > 0.35) {
+        Math.sin(xM * 0.0030 + Math.cos(zM * 0.0028) * 1.25) *
+        Math.cos(zM * 0.0032 - xM * 0.0018);
+    if (groveWave < 0.34) continue;
+
+    const rDens = hashInt2(cx, cz, seed ^ 0xc2b2ae35);
+    if (belowTimberMargin < 165.0 && rDens > (belowTimberMargin - 45.0) / 120.0) {
       continue;
     }
 
-    // 4. Emit true 1:1 conifer instance (9..21 m height, shorter near treeline)
+    // Neighborhood cohesion check: at least 2 of 4 adjacent grid texels must also be valid
+    // forested ground (below timberline, < 32 deg slope, off-piste) -> eliminates stray isolated tufts!
+    let validNeighbors = 0;
+    const neighborLimitM = localTimberlineM - 25.0;
+    if (ixNear >= nStepX) {
+      const ni = izNear * gridX + (ixNear - nStepX);
+      const no = ni << 2;
+      if (reliefData[no + 2] <= MAX_PISTE_MASK_BYTE && reliefData[no + 3] < SLOPE_BYTE_MAX && elevs[ni] < neighborLimitM) validNeighbors++;
+    }
+    if (ixNear + nStepX <= maxGx) {
+      const ni = izNear * gridX + (ixNear + nStepX);
+      const no = ni << 2;
+      if (reliefData[no + 2] <= MAX_PISTE_MASK_BYTE && reliefData[no + 3] < SLOPE_BYTE_MAX && elevs[ni] < neighborLimitM) validNeighbors++;
+    }
+    if (izNear >= nStepZ) {
+      const ni = (izNear - nStepZ) * gridX + ixNear;
+      const no = ni << 2;
+      if (reliefData[no + 2] <= MAX_PISTE_MASK_BYTE && reliefData[no + 3] < SLOPE_BYTE_MAX && elevs[ni] < neighborLimitM) validNeighbors++;
+    }
+    if (izNear + nStepZ <= maxGz) {
+      const ni = (izNear + nStepZ) * gridX + ixNear;
+      const no = ni << 2;
+      if (reliefData[no + 2] <= MAX_PISTE_MASK_BYTE && reliefData[no + 3] < SLOPE_BYTE_MAX && elevs[ni] < neighborLimitM) validNeighbors++;
+    }
+    if (validNeighbors < 2) continue;
+
+    // 4. Emit wide, low-profile flocked architectural cushion (18..30 m diameter, 5.5..10.5 m tall)
     const rSize = hashInt2(cx, cz, seed ^ 0x27d4eb2f);
     const rMeta = hashInt2(cx, cz, seed ^ 0x165667b1);
     const treelineScale =
-      belowTimberMargin < 180.0 ? 0.68 + 0.32 * (belowTimberMargin / 180.0) : 1.0;
-    const heightM = (9.0 + rSize * 12.0) * treelineScale;
+      belowTimberMargin < 170.0 ? 0.72 + 0.28 * (belowTimberMargin / 170.0) : 1.0;
+
+    const radiusM = (9.0 + rSize * 6.0) * treelineScale; // 18..30 m wide rounded mat
+    const heightM = (5.5 + (0.65 * rSize + 0.35 * rMeta) * 5.0) * treelineScale; // 5.5..10.5 m tall
+
+    // Slightly nestle wide cushions into steeper slopes so downhill rim stays firmly grounded
+    const slopeRad = ((slopeByte / 255.0) * 70.0 * Math.PI) / 180.0;
+    const slopeNestleM = Math.min(2.2, radiusM * Math.tan(slopeRad) * 0.22);
 
     const o = count << 2;
     anchors[o] = xM * WORLD_SCALE;
-    anchors[o + 1] = elevM;
+    anchors[o + 1] = elevM - slopeNestleM;
     anchors[o + 2] = zM * WORLD_SCALE;
-    anchors[o + 3] = heightM;
+    anchors[o + 3] = radiusM;
 
     const yaw = rMeta * Math.PI * 2.0;
-    const tint = (rSize * 0.6 + rDens * 0.4) % 1.0;
+    const tint = (rSize * 0.55 + rDens * 0.45) % 1.0;
     const snowBias = (rMeta * 1.73205) % 1.0;
-    const phase = (jx + jz) * Math.PI * 2.0;
 
     metas[o] = yaw;
     metas[o + 1] = tint;
     metas[o + 2] = snowBias;
-    metas[o + 3] = phase;
+    metas[o + 3] = heightM;
 
     count += 1;
   }
@@ -611,7 +605,7 @@ export function createAlpineForestLayer(
     maxBudget,
   );
 
-  const geometry = buildConiferGeometry();
+  const geometry = buildFlockedCushionGeometry();
   const capacity = Math.max(1, placedCount);
   const anchorBuf =
     placedCount > 0 ? new Float32Array(anchors) : new Float32Array(4);
@@ -630,7 +624,7 @@ export function createAlpineForestLayer(
     depthTest: true,
     uniforms: {
       uExag: { value: 1.0 },
-      uWindStrength: { value: 0.2 },
+      uWindStrength: { value: 0.1 },
       uTime: { value: 0.0 },
       uMood: { value: atmosphereMoodToInt('bluebird_snow') },
       uLightTheme: { value: 0 },
@@ -681,7 +675,7 @@ export function createAlpineForestLayer(
     },
     updateWind(windSpeedKmh, elapsedSec) {
       const clampedKmh = Number.isFinite(windSpeedKmh) ? Math.max(0, windSpeedKmh) : 0;
-      material.uniforms.uWindStrength.value = Math.min(1.8, clampedKmh / 35.0);
+      material.uniforms.uWindStrength.value = Math.min(1.4, clampedKmh / 40.0);
       material.uniforms.uTime.value = elapsedSec;
     },
     setMaxCount(maxCount) {

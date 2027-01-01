@@ -314,26 +314,26 @@ function inferRoofShape(
   return hash < 0.58 ? 'gabled' : 'hipped';
 }
 
-// Material-coded alpine facade base palettes (`REQ-BLD-08`)
+// Architectural scale-model matte facade palettes (`REQ-MAQ-03` — Apple Maps 3D / wood & plaster maquette)
 function facadeColorForMat(mat: ResolvedWallMat, hash: number): [number, number, number] {
-  const tint = 0.93 + 0.14 * ((hash * 13.7) % 1);
+  const tint = 0.96 + 0.08 * ((hash * 13.7) % 1);
   let base: [number, number, number];
   switch (mat) {
     case 'timber':
-      base = hash < 0.5 ? [0.64, 0.50, 0.36] : [0.56, 0.43, 0.31]; // Warm weathered Alpine larch
+      base = hash < 0.5 ? [0.800, 0.710, 0.596] : [0.755, 0.665, 0.558]; // Pale Nordic timber #ccb598
       break;
     case 'stone':
-      base = hash < 0.5 ? [0.62, 0.61, 0.58] : [0.54, 0.53, 0.51]; // Savoyard alpine masonry
+      base = hash < 0.5 ? [0.784, 0.804, 0.824] : [0.745, 0.762, 0.782]; // Light matte stone #c8cdd2
       break;
     case 'modern':
-      base = hash < 0.5 ? [0.76, 0.78, 0.80] : [0.67, 0.70, 0.74]; // Architectural concrete/glass
+      base = hash < 0.5 ? [0.840, 0.855, 0.875] : [0.790, 0.810, 0.835]; // Matte architectural chalk
       break;
     case 'station':
-      base = [0.36, 0.40, 0.46]; // Technical steel / dark anodized lift terminal
+      base = [0.486, 0.529, 0.580]; // Quiet matte slate lift station #7c8794
       break;
     case 'plaster':
     default:
-      base = hash < 0.5 ? [0.87, 0.84, 0.79] : [0.83, 0.81, 0.77]; // Warm Savoyard lime plaster
+      base = hash < 0.5 ? [0.898, 0.882, 0.847] : [0.875, 0.858, 0.824]; // Warm ivory plaster #e5e1d8
       break;
   }
   return [
@@ -344,10 +344,10 @@ function facadeColorForMat(mat: ResolvedWallMat, hash: number): [number, number,
 }
 
 const ROOF_PALETTE: [number, number, number][] = [
-  [0.24, 0.27, 0.33], // Alpine slate #3d4554
-  [0.32, 0.28, 0.25], // Dark larch shingle #524740
-  [0.36, 0.38, 0.42], // Mountain lauze stone tile #5c616b
-  [0.44, 0.28, 0.24], // Warm alpine terracotta / oxidized copper #70473d
+  [0.380, 0.424, 0.478], // Soft muted alpine slate #616c7a
+  [0.490, 0.459, 0.420], // Warm matte shingle #7d756b
+  [0.608, 0.447, 0.380], // Muted architectural terracotta #9b7261
+  [0.431, 0.463, 0.510], // Pale mountain lauze #6e7682
 ];
 
 function isMajorLiftForStation(liftType: string): boolean {
@@ -471,7 +471,7 @@ function buildSyntheticLiftStations(
         roofShape: 'skillion',
         roofHeightM: isMajorCab ? 1.8 : 1.3,
         wallMat: 'station',
-        roofColor: '#2d3748',
+        roofColor: '#54606e',
       });
     }
   }
@@ -1582,15 +1582,15 @@ const BUILDING_FRAGMENT_SHADER = /* glsl */ `
     return mix(lo, hi, step(vec3(0.0031308), clamped));
   }
 
-  // Exolune C1 hue-preserving Naka-Rushton highlight shoulder matching terrainShader.ts
+  // Gentle C1 hue-preserving Naka-Rushton highlight shoulder matching terrainShader.ts
   vec3 filmCurve(vec3 c) {
     vec3 pos = max(c, vec3(0.0));
     float peak = max(pos.r, max(pos.g, pos.b));
-    if (peak <= 0.72) {
+    if (peak <= 0.76) {
       return pos;
     }
-    float x = peak - 0.72;
-    float mapped = 0.72 + (0.28 * x) / (0.22 + x);
+    float x = peak - 0.76;
+    float mapped = 0.76 + (0.24 * x) / (0.26 + x);
     return pos * (mapped / peak);
   }
 
@@ -1603,8 +1603,8 @@ const BUILDING_FRAGMENT_SHADER = /* glsl */ `
   void main() {
     vec3 n = normalize(vWorldNormal);
     vec3 sunDir = normalize(uSunDir);
-    vec3 viewDir = normalize(cameraPosition - vWorldPos);
-    float diff = max(dot(n, sunDir), 0.0);
+    // 100% Matte wrap-diffuse scale-model lighting (ZERO specular glare; REQ-MAQ-03)
+    float wrapDiff = clamp((dot(n, sunDir) + 0.26) / 1.26, 0.0, 1.0);
     float skyFill = 0.5 + 0.5 * n.y;
 
     vec3 sunColSrgb = linearToSrgb(uSunColor);
@@ -1612,17 +1612,10 @@ const BUILDING_FRAGMENT_SHADER = /* glsl */ `
     vec3 baseCol = vColor;
     float emissiveBoost = 0.0;
     vec3 emissiveCol = vec3(0.0);
-    float glassSpec = 0.0;
 
     if (vIsRoof > 0.5) {
-      // Roof tile / shingle subtle course detail filtered by pixel footprint
-      float fwRoof = max(length(fwidth(vWorldPos.xz)) * 100.0, 0.2);
-      float roofDetailFade = 1.0 - smoothstep(1.2, 6.0, fwRoof);
-      float shingle = sin(vWorldPos.x * 165.0 + vWorldPos.z * 165.0 + vHash * 19.0) * 0.5 + 0.5;
-      baseCol *= 1.0 + (shingle - 0.5) * 0.12 * roofDetailFade;
-
-      // Real Ground Snowpack coupling on roofs (REQ-BLD-08):
-      // 0 cm summer date -> 100% dry bare slate/shingle/metal roofs; >= 50 cm winter -> thick snow cushion!
+      // Real Ground Snowpack coupling on roofs (REQ-BLD-08, REQ-MAQ-03):
+      // 0 cm summer -> clean matte slate/shingle/terracotta; winter -> velvety porcelain snow cushion!
       float roofSnow = 0.0;
       if (uSnowpackActive > 0.5) {
         float cover = clamp(uSnowpackCover, 0.0, 1.0);
@@ -1637,7 +1630,7 @@ const BUILDING_FRAGMENT_SHADER = /* glsl */ `
         } else if (uMood == 2 || uMood == 4) {
           roofSnow = 0.48 * smoothstep(0.25, 0.82, n.y);
         } else {
-          roofSnow = (uLightTheme == 1 ? 0.22 : 0.28) * smoothstep(0.25, 0.82, n.y);
+          roofSnow = (uLightTheme == 1 ? 0.20 : 0.26) * smoothstep(0.25, 0.82, n.y);
         }
         if (uSnowlineEnabled == 1 && vElevM < uSnowlineM) {
           roofSnow *= 0.12;
@@ -1646,113 +1639,85 @@ const BUILDING_FRAGMENT_SHADER = /* glsl */ `
 
       vec3 snowRoofCol = uMood == 4
         ? vec3(0.58, 0.70, 0.86)
-        : (uMood == 2 ? vec3(0.95, 0.86, 0.82) : vec3(0.94, 0.96, 0.99));
+        : (uMood == 2 ? vec3(0.95, 0.88, 0.84) : vec3(0.945, 0.961, 0.976));
       baseCol = mix(baseCol, snowRoofCol, roofSnow);
     } else {
-      // Procedural Zero-Texture Architectural Alpine Facade Shader (REQ-BLD-08)
+      // Clean Apple Maps 3D / Wood-and-Plaster Architectural Maquette Facade (REQ-MAQ-03)
       float matCode = vArchMeta.x;
       float eaveTopM = vArchMeta.y;
       float minHeightM = vArchMeta.z;
       float hLocalM = max(0.0, vArchHeightM - minHeightM);
-      float storyH = (matCode > 3.5) ? 3.5 : 3.05;
-      float bayW = (matCode > 3.5) ? 2.4 : (matCode > 2.5 ? 2.3 : 2.65);
+      float storyH = (matCode > 3.5) ? 3.5 : 3.10;
+      float bayW = (matCode > 3.5) ? 2.5 : (matCode > 2.5 ? 2.4 : 2.75);
 
       float fwU = max(fwidth(vWallUM), 0.02);
       float fwH = max(fwidth(vArchHeightM), 0.02);
       float fwGrid = max(fwU / bayW, fwH / storyH);
-      float detailFade = 1.0 - smoothstep(0.26, 0.92, fwGrid);
-      float fineFade = 1.0 - smoothstep(0.08, 0.36, fwGrid);
+      float detailFade = 1.0 - smoothstep(0.24, 0.85, fwGrid);
 
-      // 1. Stone base plinth (0..2.8 m above ground for ground-anchored volumes)
-      if (minHeightM < 0.2 && hLocalM < 2.85) {
-        float plinthMask = 1.0 - smoothstep(2.45, 2.85, hLocalM);
-        float stoneCourse = 0.5 + 0.5 * sin(hLocalM * 8.5 + vHash * 12.0) * cos(vWallUM * 3.8);
-        vec3 stonePlinthCol = mix(vec3(0.42, 0.42, 0.41), vec3(0.56, 0.54, 0.51), stoneCourse * fineFade + 0.4 * (1.0 - fineFade));
-        baseCol = mix(baseCol, stonePlinthCol, plinthMask * (matCode > 3.5 ? 0.55 : 0.85));
+      // 1. Delicate minimal stone base plinth (0..2.4 m on ground-anchored volumes)
+      if (minHeightM < 0.2 && hLocalM < 2.5) {
+        float plinthMask = 1.0 - smoothstep(2.1, 2.5, hLocalM);
+        vec3 plinthTone = mix(baseCol * 0.86, vec3(0.68, 0.70, 0.72), 0.45);
+        baseCol = mix(baseCol, plinthTone, plinthMask * (matCode > 3.5 ? 0.35 : 0.65));
       }
 
-      // 2. Material-coded upper wall micro-texture (timber siding, plaster, stone ashlar, modern, lift station)
-      if (fineFade > 0.01) {
-        if (matCode < 0.5) {
-          // Timber: horizontal alpine larch planks
-          float plank = 0.5 + 0.5 * sin(hLocalM * 19.0 + vHash * 7.0);
-          baseCol *= 1.0 + (plank - 0.5) * 0.14 * fineFade;
-        } else if (matCode > 1.5 && matCode < 2.5) {
-          // Stone masonry courses
-          float ashlar = 0.5 + 0.5 * sin(hLocalM * 9.5) * sin(vWallUM * 5.2 + floor(hLocalM * 1.5) * 1.7);
-          baseCol *= 1.0 + (ashlar - 0.5) * 0.15 * fineFade;
-        } else if (matCode > 2.5 && matCode < 3.5) {
-          // Modern concrete/glass bands
-          float band = smoothstep(0.10, 0.20, fract(hLocalM / storyH));
-          baseCol *= mix(0.86, 1.03, band * fineFade + (1.0 - fineFade));
-        }
-      }
-
-      // 3. Multi-story balcony slabs / floor ledges every ~3.05 m
+      // 2. Hairline minimal story / balcony floor shadow lines
       float fy = fract(hLocalM / storyH);
       float fx = fract(vWallUM / bayW);
-      if (hLocalM > 2.4 && hLocalM < eaveTopM - 0.5 && detailFade > 0.01) {
-        float slabLine = 1.0 - smoothstep(0.0, 0.11, fy);
-        float balconyMask = (matCode < 1.5) ? 0.26 : 0.16;
-        baseCol *= 1.0 - slabLine * balconyMask * detailFade;
+      if (hLocalM > 2.5 && hLocalM < eaveTopM - 0.5 && detailFade > 0.01) {
+        float slabLine = 1.0 - smoothstep(0.0, 0.08, fy);
+        baseCol *= 1.0 - slabLine * 0.085 * detailFade;
       }
 
-      // 4. Realistic Daytime Reflective + Twilight/Night Glowing Windows
-      if (hLocalM > 1.15 && hLocalM < eaveTopM - 0.45) {
+      // 3. Ultra-understated low-contrast daytime window recesses + warm twilight/night miniature glow
+      if (hLocalM > 1.3 && hLocalM < eaveTopM - 0.5) {
         float floorIdx = floor(hLocalM / storyH);
         float bayIdx = floor(vWallUM / bayW);
 
-        // Lift stations & modern buildings feature wider panoramic glazed bays
-        float xPad = (matCode > 2.5) ? 0.13 : 0.23;
-        float yBot = (matCode > 3.5) ? 0.18 : 0.24;
-        float yTop = (matCode > 3.5) ? 0.84 : 0.74;
+        float xPad = (matCode > 2.5) ? 0.16 : 0.26;
+        float yBot = (matCode > 3.5) ? 0.22 : 0.28;
+        float yTop = (matCode > 3.5) ? 0.80 : 0.72;
 
         float winBox =
-          smoothstep(yBot, yBot + 0.06, fy) * (1.0 - smoothstep(yTop - 0.06, yTop, fy)) *
-          smoothstep(xPad, xPad + 0.06, fx) * (1.0 - smoothstep(1.0 - xPad - 0.06, 1.0 - xPad, fx));
+          smoothstep(yBot, yBot + 0.07, fy) * (1.0 - smoothstep(yTop - 0.07, yTop, fy)) *
+          smoothstep(xPad, xPad + 0.07, fx) * (1.0 - smoothstep(1.0 - xPad - 0.07, 1.0 - xPad, fx));
 
-        // Window panes (daytime cool reflective slate glass so walls are never flat/blind!)
+        // Subtle muted architectural recess in daytime (NO busy dark checkerboard!)
         float paneMask = winBox * detailFade;
         if (paneMask > 0.01) {
-          vec3 dayGlass = (uMood == 4)
-            ? vec3(0.06, 0.10, 0.18)
-            : mix(vec3(0.13, 0.19, 0.27), vec3(0.32, 0.45, 0.58), clamp(0.25 + 0.45 * skyFill, 0.0, 1.0));
-          baseCol = mix(baseCol, dayGlass, paneMask * 0.86);
-          glassSpec = paneMask * 0.42;
+          vec3 recessCol = (uMood == 4)
+            ? baseCol * vec3(0.45, 0.52, 0.68)
+            : mix(baseCol * 0.78, vec3(0.56, 0.62, 0.69), 0.35);
+          float recessWeight = (matCode > 3.5) ? 0.58 : 0.42;
+          baseCol = mix(baseCol, recessCol, paneMask * recessWeight);
         }
 
-        // Warm glowing amber interiors in alpenglow & night_ski
+        // Cozy warm miniature amber window glow in alpenglow & night_ski
         if (uEmissiveStrength > 0.01) {
           float winSeed = hash21(vec2(bayIdx + vHash * 43.0, floorIdx + vHash * 29.0));
-          float litThreshold = (matCode > 3.5) ? 0.22 : (uMood == 4 ? 0.34 : 0.50);
+          float litThreshold = (matCode > 3.5) ? 0.25 : (uMood == 4 ? 0.36 : 0.52);
           float isLit = step(litThreshold, winSeed);
 
-          vec3 amberA = vec3(0.96, 0.62, 0.09); // #f59e0b
-          vec3 amberB = vec3(0.99, 0.89, 0.56); // #fde68a
+          vec3 amberA = vec3(0.96, 0.64, 0.16);
+          vec3 amberB = vec3(0.99, 0.89, 0.60);
           vec3 winCol = mix(amberA, amberB, hash21(vec2(bayIdx * 1.7, floorIdx + vHash * 11.0)));
 
-          float closeGlow = winBox * isLit * 1.32;
-          float farGlow = (0.16 + 0.16 * vHash) * smoothstep(0.2, 0.85, hash21(vec2(vHash * 97.0, 1.3)));
+          float closeGlow = winBox * isLit * 1.18;
+          float farGlow = (0.14 + 0.14 * vHash) * smoothstep(0.2, 0.85, hash21(vec2(vHash * 97.0, 1.3)));
           emissiveBoost = mix(farGlow, closeGlow, detailFade) * uEmissiveStrength;
           emissiveCol = winCol;
         }
       }
 
-      // 5. Under-eaves ambient occlusion darkening the top ~1.15 m below overhanging eaves
+      // 4. Crisp subtle under-eaves ambient occlusion shadow (1.0 m)
       float distBelowEave = max(0.0, eaveTopM - vArchHeightM);
-      float eaveAO = mix(0.62, 1.0, smoothstep(0.0, 1.15, distBelowEave));
+      float eaveAO = mix(0.72, 1.0, smoothstep(0.0, 1.0, distBelowEave));
       baseCol *= eaveAO;
     }
 
-    vec3 lighting = ambColSrgb * (0.56 + 0.36 * skyFill) + sunColSrgb * (0.82 * diff);
+    vec3 lighting = ambColSrgb * (0.56 + 0.32 * skyFill) + sunColSrgb * (0.76 * wrapDiff);
     vec3 col = baseCol * lighting;
-
-    // Subtle crisp glass reflection on daytime windows
-    if (glassSpec > 0.01 && uMood != 4) {
-      vec3 halfVec = normalize(sunDir + viewDir);
-      float spec = pow(max(dot(n, halfVec), 0.0001), 42.0);
-      col += sunColSrgb * spec * glassSpec;
-    }
 
     if (emissiveBoost > 0.001) {
       col += emissiveCol * emissiveBoost;
@@ -1762,14 +1727,14 @@ const BUILDING_FRAGMENT_SHADER = /* glsl */ `
       col = filmCurve(col);
     }
 
-    // Cohesive sRGB atmospheric perspective matching terrainShader.ts (no linear blackout!)
+    // Cohesive sRGB atmospheric perspective matching terrainShader.ts (zero linear blackout!)
     if (uFogDensity > 0.00001) {
       float dist = length(cameraPosition - vWorldPos);
       float valleyWeight = 1.0 - smoothstep(1100.0, 2900.0, vElevM);
       float altFogScale = mix(0.76, 1.24, valleyWeight);
       float fd = dist * uFogDensity * 0.52 * altFogScale;
       float fogFactor = 1.0 - exp(-(fd * fd));
-      col = mix(col, linearToSrgb(uFogColor), clamp(fogFactor, 0.0, 0.38));
+      col = mix(col, linearToSrgb(uFogColor), clamp(fogFactor, 0.0, 0.36));
     }
 
     gl_FragColor = vec4(col, 1.0);
