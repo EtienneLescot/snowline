@@ -46,6 +46,12 @@ import {
   type BuiltDiorama,
 } from '../three/dioramaBuilder';
 import {
+  computeFpvViewpoints,
+  FirstPersonController,
+  type FpvViewpoint,
+  type FpvViewpointKind,
+} from '../three/fpvController';
+import {
   detectDefaultHardwareTier,
   FramePerfGovernor,
   type EffectiveQualityTier,
@@ -186,13 +192,44 @@ export class Explore3DScreen {
   private onDocClickBound = (e: MouseEvent) => this.handleDocClick(e);
   private onWindowPointerUpBound = () => {
     this.isPointerDown = false;
+    this.fpvDragging = false;
   };
   private onWindowBlurBound = () => {
     this.ctrlShiftHeld = false;
     this.isPointerDown = false;
+    this.fpvDragging = false;
+    this.fpvController?.clearMoveKeys();
     this.clearHoverAltimeter();
   };
   private shareProvider: ShareableScreen;
+
+  // Phase 4 Live Mountain First-Person View (FPV, `REQ-FPV-01..03`)
+  private fpvController: FirstPersonController | null = null;
+  private fpvActive = false;
+  private fpvViewpoints: FpvViewpoint[] = [];
+  private fpvLiftIndex = 0;
+  private fpvTeleportMode = false;
+  private fpvDragging = false;
+  private fpvDragLastPos = { x: 0, y: 0 };
+  private fpvSavedOrbit: {
+    pos: THREE.Vector3;
+    target: THREE.Vector3;
+    fov: number;
+    near: number;
+    far: number;
+    exag: number;
+  } | null = null;
+  private fpvHudMounted = false;
+  private fpvCardinalEl: HTMLElement | null = null;
+  private fpvDegEl: HTMLElement | null = null;
+  private fpvElevEl: HTMLElement | null = null;
+  private fpvSlopeEl: HTMLElement | null = null;
+  private fpvWxPillEl: HTMLElement | null = null;
+  private fpvEyeValEl: HTMLElement | null = null;
+  private fpvEyeInputEl: HTMLInputElement | null = null;
+  private fpvLastHudTextKey = '';
+  private fpvTmpDir = new THREE.Vector3();
+  private fpvTmpLocal = new THREE.Vector3();
 
   // Phase 1 Performance Governor, Adaptive Quality & Render-on-Demand (`REQ-PERF-01..03`)
   private perfGovernor = new FramePerfGovernor();
@@ -244,6 +281,7 @@ export class Explore3DScreen {
           <div class="exp-canvas-host" id="exp-canvas-host">
             <div class="c3d-loading-banner" id="exp-loading"></div>
             <div class="perf-chip hidden" id="exp-perf-chip" aria-hidden="true"></div>
+            <div class="fpv-hud hidden" id="exp-fpv-hud"></div>
             <div class="c3d-overlay-empty" id="exp-error"></div>
             <div class="exp-pin-banner hidden" id="exp-pin-banner"></div>
             <div class="exp-visual-key hidden" id="exp-visual-key"></div>
@@ -329,12 +367,21 @@ export class Explore3DScreen {
     this.cursorBeacon.visible = false;
     this.scene.add(this.cursorBeacon);
 
-    // Screen-space run picking on click + zero-noise hover altimeter (`REQ-3D-12`)
+    // Screen-space run picking on click + zero-noise hover altimeter (`REQ-3D-12`) + FPV look/teleport (`REQ-FPV-01..02`)
     const canvasEl = this.renderer.domElement;
     canvasEl.addEventListener('pointerdown', (e) => {
       this.isPointerDown = true;
       this.clearHoverAltimeter();
       this.pointerDownPos = { x: e.clientX, y: e.clientY };
+      if (this.fpvActive) {
+        this.fpvDragging = true;
+        this.fpvDragLastPos = { x: e.clientX, y: e.clientY };
+        try {
+          canvasEl.setPointerCapture(e.pointerId);
+        } catch {
+          /* ignore unsupported pointer capture */
+        }
+      }
     });
     canvasEl.addEventListener('pointerup', (e) => {
       this.isPointerDown = false;
@@ -342,17 +389,43 @@ export class Explore3DScreen {
         e.clientX - this.pointerDownPos.x,
         e.clientY - this.pointerDownPos.y,
       );
+      if (this.fpvActive) {
+        this.fpvDragging = false;
+        try {
+          if (canvasEl.hasPointerCapture(e.pointerId)) {
+            canvasEl.releasePointerCapture(e.pointerId);
+          }
+        } catch {
+          /* ignore */
+        }
+        if (dist < 6) {
+          this.handleFpvTerrainTeleport(e.clientX, e.clientY);
+        }
+        return;
+      }
       if (dist < 6) this.pickRunAtClientXY(e.clientX, e.clientY);
     });
     canvasEl.addEventListener('pointerleave', () => {
       this.isPointerDown = false;
+      this.fpvDragging = false;
       this.clearHoverAltimeter();
     });
     canvasEl.addEventListener('pointercancel', () => {
       this.isPointerDown = false;
+      this.fpvDragging = false;
       this.clearHoverAltimeter();
     });
     canvasEl.addEventListener('pointermove', (e) => {
+      if (this.fpvActive) {
+        if (this.fpvDragging && this.fpvController) {
+          const dx = e.clientX - this.fpvDragLastPos.x;
+          const dy = e.clientY - this.fpvDragLastPos.y;
+          this.fpvDragLastPos = { x: e.clientX, y: e.clientY };
+          this.fpvController.addLookDelta(-dx * 0.0042, dy * 0.0042);
+          this.markDirty();
+        }
+        return;
+      }
       this.ctrlShiftHeld = e.ctrlKey && e.shiftKey;
       if (e.pointerType === 'touch' || this.isPointerDown || e.buttons !== 0) {
         if (this.hoverActive) this.clearHoverAltimeter();
@@ -372,38 +445,52 @@ export class Explore3DScreen {
       this.elapsedSec += dt;
 
       let camAnimActive = false;
-      if (this.cameraAnim && this.camera && this.controls) {
-        const p = Math.min(1, (now - this.cameraAnim.t0) / this.cameraAnim.dur);
-        const ease = 1 - Math.pow(1 - p, 3);
-        this.camera.position.lerpVectors(this.cameraAnim.startPos, this.cameraAnim.endPos, ease);
-        this.controls.target.lerpVectors(
-          this.cameraAnim.startTarget,
-          this.cameraAnim.endTarget,
-          ease,
+      let fpvMoved = false;
+
+      if (this.fpvActive && this.fpvController && this.diorama && this.camera) {
+        fpvMoved = this.fpvController.tick(dt, now);
+        this.fpvController.applyToCamera(this.camera, this.diorama.contentGroup);
+        const snap = this.fpvController.getSnapshot(this.diorama.contentGroup);
+        this.diorama.setWeatherVolumeOverride(
+          [snap.xM * WORLD_SCALE, snap.zM * WORLD_SCALE],
+          2.4,
         );
-        camAnimActive = true;
-        if (p >= 1) this.cameraAnim = null;
+        this.updateFpvDynamicReadout(snap);
+      } else {
+        if (this.cameraAnim && this.camera && this.controls) {
+          const p = Math.min(1, (now - this.cameraAnim.t0) / this.cameraAnim.dur);
+          const ease = 1 - Math.pow(1 - p, 3);
+          this.camera.position.lerpVectors(this.cameraAnim.startPos, this.cameraAnim.endPos, ease);
+          this.controls.target.lerpVectors(
+            this.cameraAnim.startTarget,
+            this.cameraAnim.endTarget,
+            ease,
+          );
+          camAnimActive = true;
+          if (p >= 1) this.cameraAnim = null;
+        }
+        this.controls?.update();
+        if (this.hoverPending) {
+          this.hoverPending = false;
+          this.processHoverRaycast();
+        }
       }
 
       const effectsActive = Boolean(this.diorama?.hasActiveEffects());
       if (effectsActive) {
         this.diorama?.tickEffects(dt, this.elapsedSec);
       }
-      this.controls?.update();
-      if (this.hoverPending) {
-        this.hoverPending = false;
-        this.processHoverRaycast();
-      }
 
       const camMoved = Boolean(
         this.camera &&
-          this.controls &&
           (this.camera.position.distanceToSquared(this.prevCamPos) > 1e-10 ||
-            this.controls.target.distanceToSquared(this.prevControlsTarget) > 1e-10),
+            (!this.fpvActive &&
+              this.controls &&
+              this.controls.target.distanceToSquared(this.prevControlsTarget) > 1e-10)),
       );
 
       const needsRender =
-        this.renderDirty || camMoved || camAnimActive || effectsActive;
+        this.renderDirty || camMoved || camAnimActive || fpvMoved || effectsActive;
 
       if (!needsRender) {
         this.wasIdlePrevFrame = true;
@@ -658,6 +745,10 @@ export class Explore3DScreen {
     }
     if (store.state.commandPaletteOpen) return;
     if (e.key === 'Escape') {
+      if (this.fpvActive) {
+        this.exitFpvMode(true);
+        return;
+      }
       if (this.geoDropdownOpen) {
         this.geoDropdownOpen = false;
         this.renderGeoDropdown();
@@ -668,9 +759,41 @@ export class Explore3DScreen {
       }
       return;
     }
-    if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
+    if (
+      e.target instanceof HTMLInputElement ||
+      e.target instanceof HTMLSelectElement ||
+      e.target instanceof HTMLTextAreaElement
+    ) {
+      return;
+    }
+    if (this.fpvActive && this.fpvController && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      if (
+        e.code === 'KeyW' ||
+        e.code === 'KeyZ' ||
+        e.code === 'KeyS' ||
+        e.code === 'KeyA' ||
+        e.code === 'KeyQ' ||
+        e.code === 'KeyD' ||
+        e.code === 'ArrowUp' ||
+        e.code === 'ArrowDown' ||
+        e.code === 'ArrowLeft' ||
+        e.code === 'ArrowRight' ||
+        e.code === 'ShiftLeft' ||
+        e.code === 'ShiftRight'
+      ) {
+        if (e.code.startsWith('Arrow')) e.preventDefault();
+        this.fpvController.setMoveKey(e.code, true);
+        this.markDirty();
+        return;
+      }
+    }
     if (e.ctrlKey || e.metaKey || e.altKey) return;
-    if (e.key.toLowerCase() === 'i') {
+    const lower = e.key.toLowerCase();
+    if (lower === 'v' && this.pack) {
+      this.toggleFpvMode();
+      return;
+    }
+    if (lower === 'i' && !this.fpvActive) {
       store.update({ showHoverContour: !store.state.showHoverContour });
     }
   }
@@ -680,6 +803,446 @@ export class Explore3DScreen {
     if (nextMod !== this.ctrlShiftHeld) {
       this.ctrlShiftHeld = nextMod;
       this.syncHoverContourFromState();
+    }
+    if (this.fpvActive && this.fpvController) {
+      this.fpvController.setMoveKey(e.code, false);
+    }
+  }
+
+  // ---------- Phase 4 Live Mountain First-Person View (`REQ-FPV-01..03`) ----------
+  private toggleFpvMode(): void {
+    if (this.fpvActive) {
+      this.exitFpvMode(true);
+    } else {
+      this.enterFpvMode();
+    }
+  }
+
+  private refreshFpvViewpoints(): void {
+    if (!this.pack || !this.diorama) {
+      this.fpvViewpoints = [];
+      return;
+    }
+    const pinRunPt = this.pinProximity?.nearestRun
+      ? {
+          xM: this.pinProximity.nearestRun.pointXM,
+          zM: this.pinProximity.nearestRun.pointZM,
+        }
+      : null;
+    this.fpvViewpoints = computeFpvViewpoints(
+      this.pack,
+      this.diorama.summitPointLocal,
+      this.activePin,
+      pinRunPt,
+    );
+  }
+
+  private enterFpvMode(preferredKind?: FpvViewpointKind): void {
+    if (!this.pack || !this.diorama || !this.camera || !this.controls) return;
+
+    this.refreshFpvViewpoints();
+    if (this.fpvViewpoints.length === 0) return;
+
+    const pickViewpoint = (kind?: FpvViewpointKind): FpvViewpoint => {
+      if (kind) {
+        const found = this.fpvViewpoints.find((v) => v.kind === kind);
+        if (found) return found;
+      }
+      if (this.activePin) {
+        const pinVp = this.fpvViewpoints.find((v) => v.kind === 'pin');
+        if (pinVp) return pinVp;
+      }
+      return this.fpvViewpoints.find((v) => v.kind === 'summit') ?? this.fpvViewpoints[0];
+    };
+
+    if (this.fpvActive && this.fpvController) {
+      if (preferredKind) {
+        this.jumpToFpvViewpoint(pickViewpoint(preferredKind));
+      }
+      return;
+    }
+
+    this.fpvSavedOrbit = {
+      pos: this.camera.position.clone(),
+      target: this.controls.target.clone(),
+      fov: this.camera.fov,
+      near: this.camera.near,
+      far: this.camera.far,
+      exag: store.state.exag,
+    };
+
+    this.cameraAnim = null;
+    this.clearHoverAltimeter();
+    if (this.geoDropdownOpen) {
+      this.geoDropdownOpen = false;
+      this.renderGeoDropdown();
+    }
+
+    // Lock 1:1 metric scale (`exag = 1.0`, `REQ-FPV-02`) and auto-enable village chalets
+    const needsExagReset = Math.abs(store.state.exag - 1.0) > 0.001;
+    const autoBuildings =
+      !store.state.showBuildings && hasValidGeoOrigin(this.pack.manifest);
+    if (needsExagReset || autoBuildings) {
+      const patch: Partial<typeof store.state> = {};
+      if (needsExagReset) patch.exag = 1.0;
+      if (autoBuildings) patch.showBuildings = true;
+      store.update(patch, { syncUrl: false });
+    }
+
+    this.fpvController = new FirstPersonController(this.pack);
+    const initialVp = pickViewpoint(preferredKind);
+    this.fpvActive = true;
+    this.fpvTeleportMode = false;
+    this.fpvLiftIndex = 0;
+    this.fpvLastHudTextKey = '';
+
+    this.camera.fov = 58;
+    this.camera.near = 0.015;
+    this.camera.far = 4500;
+    this.camera.updateProjectionMatrix();
+    this.controls.enabled = false;
+
+    this.fpvController.enter(initialVp);
+
+    this.root.querySelector('.explore-layout')?.classList.add('is-fpv-active');
+    if (this.summitLabelObj) this.summitLabelObj.visible = false;
+    // Hide the 58 m oversized 3D pin beacon while standing inside/near the pinned hotel balcony (`#195`)
+    this.diorama.setPin(null);
+
+    this.mountFpvHud();
+    this.root.querySelector<HTMLElement>('#exp-fpv-hud')?.classList.remove('hidden');
+    this.renderFpvHudStatic();
+
+    this.handleResize();
+    this.fpvController.applyToCamera(this.camera, this.diorama.contentGroup);
+    const snap = this.fpvController.getSnapshot(this.diorama.contentGroup);
+    this.diorama.setWeatherVolumeOverride(
+      [snap.xM * WORLD_SCALE, snap.zM * WORLD_SCALE],
+      2.4,
+    );
+    this.updateFpvDynamicReadout(snap);
+    this.syncSkyDome(this.elapsedSec);
+    this.renderHud();
+    this.markDirty();
+  }
+
+  private exitFpvMode(animateBack = true): void {
+    if (!this.fpvActive) return;
+
+    const startPos = this.camera ? this.camera.position.clone() : new THREE.Vector3();
+    const startTarget = this.camera
+      ? this.camera
+          .getWorldDirection(this.fpvTmpDir)
+          .multiplyScalar(14)
+          .add(this.camera.position)
+      : new THREE.Vector3();
+
+    this.fpvActive = false;
+    this.fpvTeleportMode = false;
+    this.fpvDragging = false;
+    this.fpvController?.clearMoveKeys();
+    this.fpvController?.exit();
+    this.diorama?.setWeatherVolumeOverride(null);
+
+    this.root.querySelector('.explore-layout')?.classList.remove('is-fpv-active');
+    this.root.querySelector<HTMLElement>('#exp-fpv-hud')?.classList.add('hidden');
+    if (this.summitLabelObj) this.summitLabelObj.visible = true;
+    if (this.activePin && this.diorama) {
+      this.diorama.setPin(this.activePin, this.pinProximity?.nearestRun ?? null);
+    }
+
+    const saved = this.fpvSavedOrbit;
+    this.fpvSavedOrbit = null;
+
+    if (saved) {
+      if (this.camera) {
+        this.camera.fov = saved.fov;
+        this.camera.near = saved.near;
+        this.camera.far = saved.far;
+        this.camera.updateProjectionMatrix();
+      }
+      if (Math.abs(store.state.exag - saved.exag) > 0.001) {
+        store.update({ exag: saved.exag }, { syncUrl: false });
+      }
+      if (this.controls) this.controls.enabled = true;
+      if (animateBack && this.camera && this.controls) {
+        this.cameraAnim = {
+          startPos,
+          endPos: saved.pos.clone(),
+          startTarget,
+          endTarget: saved.target.clone(),
+          t0: performance.now(),
+          dur: 600,
+        };
+      } else if (this.camera && this.controls) {
+        this.camera.position.copy(saved.pos);
+        this.controls.target.copy(saved.target);
+        this.controls.update();
+      }
+    } else if (this.controls) {
+      this.controls.enabled = true;
+    }
+
+    this.handleResize();
+    this.renderHud();
+    this.markDirty();
+  }
+
+  private jumpToFpvViewpoint(vp: FpvViewpoint): void {
+    if (!this.fpvController) return;
+    this.fpvTeleportMode = false;
+    this.fpvController.teleportTo(vp.xM, vp.zM, {
+      yawRad: vp.yawRad,
+      pitchRad: vp.pitchRad,
+      eyeHeightM: vp.eyeHeightM ?? 4.0,
+      viewpointId: vp.id,
+      instant: false,
+    });
+    this.renderFpvHudStatic();
+    this.markDirty();
+  }
+
+  private handleFpvTerrainTeleport(clientX: number, clientY: number): void {
+    if (!this.fpvActive || !this.fpvController || !this.camera || !this.renderer || !this.diorama) {
+      return;
+    }
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+
+    const px = clientX - rect.left;
+    const py = clientY - rect.top;
+    if (px < 0 || py < 0 || px > rect.width || py > rect.height) return;
+
+    this.pointerNdc.set((px / rect.width) * 2 - 1, -(py / rect.height) * 2 + 1);
+    this.raycaster.setFromCamera(this.pointerNdc, this.camera);
+    const hits = this.raycaster.intersectObject(this.diorama.terrainMesh, false);
+    if (hits.length === 0) return;
+
+    this.fpvTmpLocal.copy(hits[0].point);
+    this.diorama.contentGroup.worldToLocal(this.fpvTmpLocal);
+    this.fpvController.teleportTo(
+      this.fpvTmpLocal.x / WORLD_SCALE,
+      this.fpvTmpLocal.z / WORLD_SCALE,
+      { viewpointId: null, instant: false },
+    );
+    this.fpvTeleportMode = false;
+    this.renderFpvHudStatic();
+    this.markDirty();
+  }
+
+  private mountFpvHud(): void {
+    if (this.fpvHudMounted) return;
+    const host = this.root.querySelector<HTMLElement>('#exp-fpv-hud');
+    if (!host) return;
+
+    host.innerHTML = `
+      <div class="fpv-top-bar">
+        <div class="fpv-compass" aria-live="off">
+          <span class="fpv-cardinal" id="fpv-cardinal">N</span>
+          <span class="fpv-deg" id="fpv-deg">000°</span>
+          <span class="fpv-sep" aria-hidden="true">·</span>
+          <span class="fpv-elev" id="fpv-elev">—</span>
+          <span class="fpv-sep" aria-hidden="true">·</span>
+          <span class="fpv-slope" id="fpv-slope">—</span>
+        </div>
+        <div class="fpv-top-right">
+          <div class="fpv-wx-pill hidden" id="fpv-wx-pill"></div>
+          <button type="button" class="fpv-exit-btn" id="fpv-exit-btn">✕ <span id="fpv-exit-lbl"></span></button>
+        </div>
+      </div>
+      <div class="fpv-bottom-bar">
+        <div class="fpv-vp-row" id="fpv-vp-row">
+          <button type="button" class="fpv-vp-btn" id="fpv-vp-summit"></button>
+          <button type="button" class="fpv-vp-btn" id="fpv-vp-snowfront"></button>
+          <button type="button" class="fpv-vp-btn" id="fpv-vp-lift"></button>
+          <button type="button" class="fpv-vp-btn hidden" id="fpv-vp-pin"></button>
+          <button type="button" class="fpv-vp-btn" id="fpv-vp-teleport"></button>
+          <label class="fpv-eye-ctrl" id="fpv-eye-ctrl">
+            <span id="fpv-eye-lbl"></span>
+            <input type="range" min="2" max="60" step="1" value="4" id="fpv-eye-input" />
+            <span class="fpv-eye-val" id="fpv-eye-val">4 m</span>
+          </label>
+        </div>
+        <div class="fpv-hint" id="fpv-hint"></div>
+      </div>
+    `;
+
+    this.fpvCardinalEl = host.querySelector('#fpv-cardinal');
+    this.fpvDegEl = host.querySelector('#fpv-deg');
+    this.fpvElevEl = host.querySelector('#fpv-elev');
+    this.fpvSlopeEl = host.querySelector('#fpv-slope');
+    this.fpvWxPillEl = host.querySelector('#fpv-wx-pill');
+    this.fpvEyeValEl = host.querySelector('#fpv-eye-val');
+    this.fpvEyeInputEl = host.querySelector<HTMLInputElement>('#fpv-eye-input');
+
+    host.querySelector('#fpv-exit-btn')?.addEventListener('click', () => {
+      this.exitFpvMode(true);
+    });
+
+    host.querySelector('#fpv-vp-summit')?.addEventListener('click', () => {
+      const vp = this.fpvViewpoints.find((v) => v.kind === 'summit');
+      if (vp) this.jumpToFpvViewpoint(vp);
+    });
+
+    host.querySelector('#fpv-vp-snowfront')?.addEventListener('click', () => {
+      const vp = this.fpvViewpoints.find((v) => v.kind === 'snowfront');
+      if (vp) this.jumpToFpvViewpoint(vp);
+    });
+
+    host.querySelector('#fpv-vp-lift')?.addEventListener('click', () => {
+      const lifts = this.fpvViewpoints.filter((v) => v.kind === 'lift');
+      if (lifts.length === 0) return;
+      const vp = lifts[this.fpvLiftIndex % lifts.length];
+      this.fpvLiftIndex = (this.fpvLiftIndex + 1) % lifts.length;
+      this.jumpToFpvViewpoint(vp);
+    });
+
+    host.querySelector('#fpv-vp-pin')?.addEventListener('click', () => {
+      const vp = this.fpvViewpoints.find((v) => v.kind === 'pin');
+      if (vp) this.jumpToFpvViewpoint(vp);
+    });
+
+    host.querySelector('#fpv-vp-teleport')?.addEventListener('click', () => {
+      this.fpvTeleportMode = !this.fpvTeleportMode;
+      this.renderFpvHudStatic();
+    });
+
+    this.fpvEyeInputEl?.addEventListener('input', () => {
+      const val = Number(this.fpvEyeInputEl?.value ?? 4);
+      if (this.fpvController && Number.isFinite(val)) {
+        this.fpvController.setEyeHeight(val);
+        this.fpvLastHudTextKey = '';
+        this.markDirty();
+      }
+    });
+
+    this.fpvHudMounted = true;
+  }
+
+  private renderFpvHudStatic(): void {
+    if (!this.fpvHudMounted || !this.fpvActive) return;
+    const host = this.root.querySelector<HTMLElement>('#exp-fpv-hud');
+    if (!host) return;
+    const s = store.state;
+    const snap =
+      this.fpvController && this.diorama
+        ? this.fpvController.getSnapshot(this.diorama.contentGroup)
+        : null;
+    const activeId = snap?.activeViewpointId ?? null;
+
+    const exitLbl = host.querySelector<HTMLElement>('#fpv-exit-lbl');
+    if (exitLbl) exitLbl.textContent = t(s.lang, 'fpv_exit_btn');
+
+    const summitBtn = host.querySelector<HTMLButtonElement>('#fpv-vp-summit');
+    const summitVp = this.fpvViewpoints.find((v) => v.kind === 'summit');
+    if (summitBtn) {
+      summitBtn.textContent = `▲ ${t(s.lang, 'fpv_vp_summit')}`;
+      summitBtn.classList.toggle('active', Boolean(summitVp && activeId === summitVp.id));
+    }
+
+    const frontBtn = host.querySelector<HTMLButtonElement>('#fpv-vp-snowfront');
+    const frontVp = this.fpvViewpoints.find((v) => v.kind === 'snowfront');
+    if (frontBtn) {
+      frontBtn.textContent = `🏘 ${t(s.lang, 'fpv_vp_snowfront')}`;
+      frontBtn.classList.toggle('active', Boolean(frontVp && activeId === frontVp.id));
+    }
+
+    const liftBtn = host.querySelector<HTMLButtonElement>('#fpv-vp-lift');
+    const liftVps = this.fpvViewpoints.filter((v) => v.kind === 'lift');
+    if (liftBtn) {
+      if (liftVps.length === 0) {
+        liftBtn.classList.add('hidden');
+      } else {
+        liftBtn.classList.remove('hidden');
+        const activeLift = liftVps.find((v) => v.id === activeId);
+        const liftText = activeLift ? activeLift.label : t(s.lang, 'fpv_vp_lift');
+        liftBtn.textContent = `🚡 ${liftText}`;
+        liftBtn.title = liftVps.map((v) => v.label).join(' · ');
+        liftBtn.classList.toggle('active', Boolean(activeLift));
+      }
+    }
+
+    const pinBtn = host.querySelector<HTMLButtonElement>('#fpv-vp-pin');
+    const pinVp = this.fpvViewpoints.find((v) => v.kind === 'pin');
+    if (pinBtn) {
+      if (pinVp && this.activePin) {
+        pinBtn.classList.remove('hidden');
+        pinBtn.textContent = `📍 ${this.activePin.name}`;
+        pinBtn.title = t(s.lang, 'fpv_vp_pin');
+        pinBtn.classList.toggle('active', activeId === pinVp.id);
+      } else {
+        pinBtn.classList.add('hidden');
+      }
+    }
+
+    const tpBtn = host.querySelector<HTMLButtonElement>('#fpv-vp-teleport');
+    if (tpBtn) {
+      tpBtn.textContent = this.fpvTeleportMode
+        ? `🎯 ${t(s.lang, 'fpv_vp_teleport_active')}`
+        : `🎯 ${t(s.lang, 'fpv_vp_teleport')}`;
+      tpBtn.classList.toggle('active', this.fpvTeleportMode);
+    }
+
+    const eyeLbl = host.querySelector<HTMLElement>('#fpv-eye-lbl');
+    if (eyeLbl) eyeLbl.textContent = t(s.lang, 'fpv_eye_height');
+
+    const hintEl = host.querySelector<HTMLElement>('#fpv-hint');
+    if (hintEl) hintEl.textContent = t(s.lang, 'fpv_controls_hint');
+
+    if (this.fpvWxPillEl) {
+      const mode = s.climateMode;
+      const man = this.pack?.manifest;
+      if ((mode === 'live' || mode === 'date') && this.liveWeather && man) {
+        const desc = describeWeather(this.liveWeather, man.bounds_m.skiable_max_y_m, s.lang);
+        const depthBit =
+          this.liveWeather.snowDepthCm !== null
+            ? ` · ${fmtSnowCm(this.liveWeather.snowDepthCm, s.units, s.lang)}`
+            : '';
+        this.fpvWxPillEl.textContent = `${desc.icon} ${fmtTempC(this.liveWeather.tempP50C, s.units, s.lang)} · ${t(s.lang, 'live_rainsnow')} ${fmtElevM(this.liveWeather.rainSnowLineM, s.units, s.lang)}${depthBit}`;
+        this.fpvWxPillEl.classList.remove('hidden');
+      } else if (mode === 'winter_avg' && this.winterAvg) {
+        this.fpvWxPillEl.textContent = `❄ ${fmtTempC(this.winterAvg.meanWinterTempP50C, s.units, s.lang)} · ${t(s.lang, 'live_rainsnow')} ${fmtElevM(this.winterAvg.meanRainSnowLineM, s.units, s.lang)} · ${fmtSnowCm(this.winterAvg.meanSnowDepthCm, s.units, s.lang)}`;
+        this.fpvWxPillEl.classList.remove('hidden');
+      } else {
+        this.fpvWxPillEl.classList.add('hidden');
+      }
+    }
+  }
+
+  private updateFpvDynamicReadout(snap: {
+    headingDeg: number;
+    cardinalFr: string;
+    cardinalEn: string;
+    groundElevM: number;
+    eyeHeightM: number;
+    localSlopeDeg: number;
+  }): void {
+    const s = store.state;
+    const degInt = Math.round(((snap.headingDeg % 360) + 360) % 360) % 360;
+    const elevInt = Math.round(snap.groundElevM);
+    const slopeInt = Math.round(snap.localSlopeDeg);
+    const eyeInt = Math.round(snap.eyeHeightM);
+    const key = `${s.lang}|${s.units}|${degInt}|${elevInt}|${slopeInt}|${eyeInt}`;
+    if (key === this.fpvLastHudTextKey) return;
+    this.fpvLastHudTextKey = key;
+
+    if (this.fpvCardinalEl) {
+      this.fpvCardinalEl.textContent = s.lang === 'fr' ? snap.cardinalFr : snap.cardinalEn;
+    }
+    if (this.fpvDegEl) {
+      this.fpvDegEl.textContent = `${String(degInt).padStart(3, '0')}°`;
+    }
+    if (this.fpvElevEl) {
+      this.fpvElevEl.textContent = fmtElevM(elevInt, s.units, s.lang);
+    }
+    if (this.fpvSlopeEl) {
+      this.fpvSlopeEl.textContent = `${t(s.lang, 'fpv_slope_label')} ${slopeInt}°`;
+    }
+    if (this.fpvEyeValEl) {
+      this.fpvEyeValEl.textContent = fmtElevM(eyeInt, s.units, s.lang);
+    }
+    if (this.fpvEyeInputEl && document.activeElement !== this.fpvEyeInputEl) {
+      this.fpvEyeInputEl.value = String(eyeInt);
     }
   }
 
@@ -774,6 +1337,10 @@ export class Explore3DScreen {
       this.renderLiveWeatherCard();
       this.renderInspectorTabs();
       this.renderProfileDrawer();
+      if (this.fpvActive) {
+        this.fpvLastHudTextKey = '';
+        this.renderFpvHudStatic();
+      }
     } else if (this.loadErrorSlug) {
       this.renderVisualKey();
       this.renderLoadError(this.loadErrorSlug);
@@ -783,6 +1350,12 @@ export class Explore3DScreen {
   }
 
   private resetPerDomainState(): void {
+    if (this.fpvActive) {
+      this.exitFpvMode(false);
+    }
+    this.fpvController = null;
+    this.fpvViewpoints = [];
+
     this.buildingsAbort?.abort();
     this.buildingsAbort = null;
     this.buildingsLoadedForSlug = null;
@@ -1230,6 +1803,7 @@ export class Explore3DScreen {
       this.renderLiveWeatherCard();
       this.renderPinViews();
       this.renderInspectorTabs();
+      if (this.fpvActive) this.renderFpvHudStatic();
     } catch {
       if (seq !== this.weatherRequestSeq || ctrl.signal.aborted || this.currentSlug !== slug) return;
       this.weatherLoading = false;
@@ -1308,6 +1882,7 @@ export class Explore3DScreen {
       this.renderLiveWeatherCard();
       this.renderPinViews();
       this.renderInspectorTabs();
+      if (this.fpvActive) this.renderFpvHudStatic();
     } catch {
       if (seq !== this.winterAvgRequestSeq || ctrl.signal.aborted || this.currentSlug !== slug) return;
       this.winterAvgLoading = false;
@@ -1438,7 +2013,9 @@ export class Explore3DScreen {
 
     this.activePin = pin;
     this.recomputeActivePinProximity();
-    this.diorama.setPin(pin, this.pinProximity?.nearestRun ?? null);
+    if (!this.fpvActive) {
+      this.diorama.setPin(pin, this.pinProximity?.nearestRun ?? null);
+    }
     this.markDirty();
 
     // Smooth 650 ms ease-out camera fly-to toward the placed pin (`REQ-GEO-02`)
@@ -1496,7 +2073,9 @@ export class Explore3DScreen {
 
     this.activePin = pin;
     this.recomputeActivePinProximity();
-    this.diorama.setPin(pin, this.pinProximity?.nearestRun ?? null);
+    if (!this.fpvActive) {
+      this.diorama.setPin(pin, this.pinProximity?.nearestRun ?? null);
+    }
     this.markDirty();
 
     if (flyCameraToPin && this.camera && this.controls) {
@@ -1518,6 +2097,20 @@ export class Explore3DScreen {
 
   private getShareCameraState(): ShareCameraState | null {
     if (!this.camera || !this.controls || !this.diorama) return null;
+    if (this.fpvActive) {
+      const lookTarget = this.camera
+        .getWorldDirection(this.fpvTmpDir)
+        .multiplyScalar(10)
+        .add(this.camera.position);
+      return {
+        px: this.camera.position.x,
+        py: this.camera.position.y,
+        pz: this.camera.position.z,
+        tx: lookTarget.x,
+        ty: lookTarget.y,
+        tz: lookTarget.z,
+      };
+    }
     return {
       px: this.camera.position.x,
       py: this.camera.position.y,
@@ -1546,6 +2139,7 @@ export class Explore3DScreen {
     const man = this.pack.manifest;
     const summary = buildShareSummary(s, this.getSharePinState());
 
+    this.syncSkyDome(this.elapsedSec);
     this.scene.updateMatrixWorld(true);
     const weatherText =
       (s.climateMode === 'live' || s.climateMode === 'date') && this.liveWeather
@@ -1596,7 +2190,11 @@ export class Explore3DScreen {
               ? ' · Moy. Hivernale'
               : ' · Winter Avg'
             : '';
-    const subtitle = `${fr ? 'Échelle 1:1' : '1:1 Scale'} · Exag. ${s.exag.toFixed(1)}×${climateBit}`;
+    const fpvBit =
+      this.fpvActive && this.fpvController && this.diorama
+        ? ` · ${t(s.lang, 'fpv_enter_btn')} (${fmtElevM(this.fpvController.getSnapshot(this.diorama.contentGroup).groundElevM, s.units, s.lang)})`
+        : '';
+    const subtitle = `${fr ? 'Échelle 1:1' : '1:1 Scale'} · Exag. ${s.exag.toFixed(1)}×${climateBit}${fpvBit}`;
     const hasClimate = Boolean(this.liveWeather || this.winterAvg);
     const footerRight = hasClimate
       ? 'snowline.etiennelescot.workers.dev · Open-Meteo'
@@ -1612,8 +2210,8 @@ export class Explore3DScreen {
       subtitle,
       footerRight,
       filename: `snowline-${summary.filenameSlug}.png`,
-      domains,
-      pin: pinBadge,
+      domains: this.fpvActive ? [] : domains,
+      pin: this.fpvActive ? null : pinBadge,
     });
   }
 
@@ -2119,7 +2717,8 @@ export class Explore3DScreen {
         </select>
         <button type="button" class="pill-toggle pill-overlay" id="hud-overlay-aspect"></button>
         <button type="button" class="pill-toggle pill-overlay" id="hud-overlay-hypso"></button>
-        <button class="pill-toggle pill-buildings" id="exp-buildings"></button>
+        <button type="button" class="pill-toggle pill-buildings" id="exp-buildings"></button>
+        <button type="button" class="pill-toggle pill-fpv" id="exp-fpv-toggle"></button>
         <button class="pill-toggle" id="exp-dag"></button>
         <button class="pill-toggle pill-contour" id="exp-contour"></button>
       </div>
@@ -2180,6 +2779,10 @@ export class Explore3DScreen {
       store.update({ showBuildings: !store.state.showBuildings });
     });
 
+    hud.querySelector('#exp-fpv-toggle')?.addEventListener('click', () => {
+      this.toggleFpvMode();
+    });
+
     hud.querySelector('#exp-dag')?.addEventListener('click', () => {
       store.update({ showDagChain: !store.state.showDagChain });
     });
@@ -2217,6 +2820,7 @@ export class Explore3DScreen {
     exagLbl.title = fr ? 'Exagération verticale' : 'Vertical exaggeration';
     hud.querySelector<HTMLElement>('#exp-exag-readout')!.textContent = `${s.exag.toFixed(1)}×`;
     const exagInput = hud.querySelector<HTMLInputElement>('#exp-exag')!;
+    exagInput.disabled = this.fpvActive;
     if (document.activeElement !== exagInput) exagInput.value = String(s.exag);
 
     const climateSeg = hud.querySelector<HTMLElement>('#exp-climate-seg')!;
@@ -2293,6 +2897,13 @@ export class Explore3DScreen {
       : s.showBuildings && this.buildingsCount > 0
         ? `${fmtNumber(this.buildingsCount, s.lang)} ${t(s.lang, 'buildings_count_tooltip')} · ${OVERPASS_ATTRIBUTION}`
         : t(s.lang, 'bld_attribution');
+
+    const fpvBtn = hud.querySelector<HTMLButtonElement>('#exp-fpv-toggle')!;
+    fpvBtn.disabled = !this.pack;
+    fpvBtn.classList.toggle('active', this.fpvActive);
+    fpvBtn.setAttribute('aria-pressed', String(this.fpvActive));
+    fpvBtn.innerHTML = `👁 <span>${t(s.lang, 'fpv_enter_btn')}</span>`;
+    fpvBtn.title = t(s.lang, 'fpv_enter_tip');
 
     const dagBtn = hud.querySelector<HTMLButtonElement>('#exp-dag')!;
     dagBtn.classList.toggle('active-rose', s.showDagChain);
@@ -2640,6 +3251,10 @@ export class Explore3DScreen {
             : ''
         }
 
+        <button type="button" class="btn-secondary btn-xs" id="exp-pin-balcony-fpv" style="width:100%;margin-top:6px">
+          👁 ${fr ? 'Vue 1ère personne depuis ce lieu' : 'First-person balcony view'}
+        </button>
+
         <div class="geo-orient-foot" title="${t(s.lang, 'geo_disclaimer')}">
           ${t(s.lang, 'geo_disclaimer')}
         </div>
@@ -2647,6 +3262,9 @@ export class Explore3DScreen {
     `;
 
     slot.querySelector('#exp-pin-clear')?.addEventListener('click', () => this.clearPin());
+    slot.querySelector('#exp-pin-balcony-fpv')?.addEventListener('click', () => {
+      this.enterFpvMode('pin');
+    });
     slot.querySelector('#exp-pin-jump-run')?.addEventListener('click', () => {
       if (!nr || !this.pack) return;
       const run = this.pack.vectors.runs.find((r) => r.id === nr.runId);
@@ -3215,6 +3833,7 @@ export class Explore3DScreen {
   }
 
   dispose(): void {
+    this.exitFpvMode(false);
     this.unregisterPerfTelemetryHook();
     if (store.getShareProvider() === this.shareProvider) {
       store.registerShareProvider(null);

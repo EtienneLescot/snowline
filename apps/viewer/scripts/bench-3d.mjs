@@ -41,6 +41,16 @@ const SCENES = [
     targetP95Ms: 16.67,
     expectedMinTriangles: 120_000,
     closeupZoomSteps: 10,
+    enterFpvSelector: null,
+  },
+  {
+    id: 'S4_fpv_weather',
+    label: 'Explore Zermatt First-Person POV (Live Weather + Buildings)',
+    path: '/explore/zermatt-breuil-cervinia-ch?climate=live&buildings=1&perf=1',
+    targetP95Ms: 16.67,
+    expectedMinTriangles: 120_000,
+    closeupZoomSteps: 0,
+    enterFpvSelector: '#exp-fpv-toggle',
   },
 ];
 
@@ -367,9 +377,27 @@ async function benchmarkScene(browser, opts, scene) {
     }
 
     const canvas = page.locator('canvas').first();
-    const box = await canvas.boundingBox();
+    let box = await canvas.boundingBox();
     if (!box) {
       throw new Error(`Canvas bounding box unavailable for ${scene.id}`);
+    }
+
+    // Optional First-Person View entry (`S4_fpv_weather`, `REQ-FPV-01..03`)
+    if (scene.enterFpvSelector) {
+      const fpvBtn = page.locator(scene.enterFpvSelector);
+      await fpvBtn.waitFor({ state: 'visible', timeout: opts.timeoutMs });
+      await page.waitForFunction(
+        (sel) => {
+          const el = document.querySelector(sel);
+          return Boolean(el && !el.hasAttribute('disabled'));
+        },
+        scene.enterFpvSelector,
+        { timeout: opts.timeoutMs },
+      );
+      await fpvBtn.click();
+      await page.waitForSelector('.fpv-hud', { timeout: opts.timeoutMs });
+      await page.waitForTimeout(700);
+      box = (await canvas.boundingBox()) ?? box;
     }
 
     // Optional close-up zoom for S3_explore_closeup
