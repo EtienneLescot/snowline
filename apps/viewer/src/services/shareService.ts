@@ -195,6 +195,7 @@ export function buildShareUrl(
       qs.set('liveDate', state.liveWeatherDate);
     }
     if (!state.showLifts) qs.set('lifts', '0');
+    if (!state.showLandmarks) qs.set('landmarks', '0');
     if (state.showDagChain) qs.set('dag', '1');
     if (state.showHoverContour) qs.set('contour', '1');
 

@@ -77,6 +77,7 @@ export interface AppState {
   liveWeatherEnabled: boolean;
   liveWeatherDate: string | null;
   showLifts: boolean;
+  showLandmarks: boolean;
   showDagChain: boolean;
   showHoverContour: boolean;
   // Bible & Scoring Controls
@@ -154,6 +155,7 @@ class Store {
       liveWeatherEnabled: true,
       liveWeatherDate: null,
       showLifts: true,
+      showLandmarks: true,
       showDagChain: false,
       showHoverContour: false,
       preset: 'balanced_explorer',
@@ -369,6 +371,14 @@ class Store {
     } else {
       this.state.showLifts = true;
     }
+    const landmarksRaw = qs.get('landmarks');
+    if (landmarksRaw !== null) {
+      const low = landmarksRaw.trim().toLowerCase();
+      if (low === '0' || low === 'false' || low === 'off') this.state.showLandmarks = false;
+      else if (low === '1' || low === 'true' || low === 'on') this.state.showLandmarks = true;
+    } else {
+      this.state.showLandmarks = true;
+    }
     const dagRaw = qs.get('dag');
     if (dagRaw !== null) {
       const low = dagRaw.trim().toLowerCase();
@@ -444,6 +454,7 @@ class Store {
       }
       if (s.climateMode === 'date' && s.liveWeatherDate) qs.set('liveDate', s.liveWeatherDate);
       if (!s.showLifts) qs.set('lifts', '0');
+      if (!s.showLandmarks) qs.set('landmarks', '0');
       if (s.showDagChain) qs.set('dag', '1');
       if (s.showHoverContour) qs.set('contour', '1');
     }

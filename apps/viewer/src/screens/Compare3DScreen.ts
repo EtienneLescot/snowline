@@ -7,9 +7,15 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { CSS2DObject, CSS2DRenderer } from 'three/examples/jsm/renderers/CSS2DRenderer.js';
 import { load3DPack } from '../api';
 import { hasValidGeoOrigin, resolveDomainGeoCoords } from '../geo/enu';
-import { t, type Lang } from '../i18n';
+import {
+  extractLocalLandmarks,
+  filterAndMergeOsmLandmarks,
+  type DomainLandmark3D,
+} from '../geo/landmarks';
+import { countryFlag, t, type Lang } from '../i18n';
 import { computeAboveSnowline } from '../scoring';
 import { fetchDomainBuildings, OVERPASS_ATTRIBUTION } from '../services/buildingsApi';
+import { fetchOsmLandmarksForDomain } from '../services/landmarksApi';
 import {
   buildShareSummary,
   type ShareableScreen,
@@ -40,7 +46,11 @@ import {
   WORLD_SCALE,
   type BuiltDiorama,
 } from '../three/dioramaBuilder';
-import { compose3DSnapshot, type SnapshotDomainBadge } from '../three/snapshotComposer';
+import {
+  compose3DSnapshot,
+  type SnapshotDomainBadge,
+  type SnapshotLandmarkBadge,
+} from '../three/snapshotComposer';
 import type {
   AtmosphereMood,
   ClimateDisplayMode,
@@ -68,6 +78,14 @@ import {
   type UnitSystem,
 } from '../units';
 
+interface LandmarkAnchor {
+  landmark: DomainLandmark3D;
+  obj: CSS2DObject;
+  tagEl: HTMLDivElement;
+  elevSpan: HTMLSpanElement | null;
+  lastVisible: boolean | null;
+}
+
 interface DioramaSlot {
   slug: string;
   slotIndex: number;
@@ -85,6 +103,12 @@ interface DioramaSlot {
   currentY: number;
   centerX: number;
   centerZ: number;
+  localLandmarks: DomainLandmark3D[];
+  osmCandidates: DomainLandmark3D[] | null;
+  landmarksCatalogReady: boolean;
+  osmFetched: boolean;
+  osmFetching: boolean;
+  landmarkAnchors: LandmarkAnchor[];
 }
 
 interface TowerTickItem {
@@ -134,6 +158,8 @@ export class Compare3DScreen {
   private buildingsFailedSlugs = new Set<string>();
   private buildingsUnavailableSlugs = new Set<string>();
   private buildingsAbort: AbortController | null = null;
+  private landmarksAbort: AbortController | null = null;
+  private landmarksRequestSeq = 0;
 
   // v1.2/v1.3.1/v1.6 Live / Date Weather per-slot tracking (`REQ-VIS-03`)
   private liveWeatherMap = new Map<string, LiveWeatherSnapshot>();
@@ -553,9 +579,12 @@ export class Compare3DScreen {
         ph: number;
         dx: number;
         cx: number;
+        initialDy: number;
       };
 
       const marginX = 6;
+      const topSafeY = 46;
+      const maxLiftPx = Math.min(130, ch * 0.24);
       const items: Projected[] = [];
       for (const sl of this.slots) {
         sl.labelObj.getWorldPosition(this.tmpVec);
@@ -569,7 +598,33 @@ export class Compare3DScreen {
         const maxCx = cw - marginX - pw * 0.5;
         const cx = minCx <= maxCx ? Math.max(minCx, Math.min(maxCx, sx)) : cw * 0.5;
         const dx = cx - sx;
-        items.push({ sl, sx, sy, pw, ph, dx, cx });
+
+        // Project the 4 upper corners of the rotated terrain box so the header pill lifts cleanly
+        // into open sky above the back ridge instead of covering upper-slope sector landmarks (`REQ-LMK-03`).
+        const hw = sl.built.widthWorld * 0.5;
+        const hd = sl.built.depthWorld * 0.5;
+        const topLocalY =
+          sl.built.pack.manifest.bounds_m.terrain_max_y_m * WORLD_SCALE * store.state.exag;
+        let mountainTopY = sy;
+        for (const ox of [-hw, hw]) {
+          for (const oz of [-hd, hd]) {
+            this.tmpVec
+              .set(ox, topLocalY, oz)
+              .applyMatrix4(sl.built.contentGroup.matrixWorld)
+              .project(this.camera);
+            if (this.tmpVec.z >= -1 && this.tmpVec.z <= 1) {
+              const cyCorner = (-this.tmpVec.y * 0.5 + 0.5) * ch;
+              if (cyCorner < mountainTopY) mountainTopY = cyCorner;
+            }
+          }
+        }
+        const desiredY = Math.max(
+          topSafeY + ph * 0.5,
+          Math.min(sy, mountainTopY - ph * 0.5 - 10),
+        );
+        const initialDy = Math.max(-maxLiftPx, Math.min(0, desiredY - sy));
+
+        items.push({ sl, sx, sy, pw, ph, dx, cx, initialDy });
       }
 
       items.sort((a, b) => a.cx - b.cx || a.sl.slotIndex - b.sl.slotIndex);
@@ -577,10 +632,9 @@ export class Compare3DScreen {
       const placed: { left: number; right: number; top: number; bottom: number }[] = [];
       const padX = 6;
       const padY = 5;
-      const topSafeY = 46;
 
       for (const item of items) {
-        let dy = 0;
+        let dy = item.initialDy;
         const left = item.cx - item.pw * 0.5;
         const right = item.cx + item.pw * 0.5;
 
@@ -620,18 +674,24 @@ export class Compare3DScreen {
           sl.lastLabelDy = dy;
           sl.labelPill.style.transform = `translate(${item.dx.toFixed(1)}px, ${dy.toFixed(1)}px)`;
 
+          const stemOffsetX = Math.max(
+            item.dx - item.pw * 0.38,
+            Math.min(item.dx + item.pw * 0.38, 0),
+          );
+          sl.labelStem.style.left = `calc(50% + ${stemOffsetX.toFixed(1)}px)`;
+
           const halfH = item.ph * 0.5;
           if (dy < -(halfH + 2)) {
             const stemTop = dy + item.ph;
             const stemH = Math.max(0, halfH - stemTop);
             sl.labelStem.style.top = `${stemTop.toFixed(1)}px`;
             sl.labelStem.style.height = `${stemH.toFixed(1)}px`;
-            sl.labelStem.style.opacity = '0.78';
+            sl.labelStem.style.opacity = '0.45';
           } else if (dy > halfH + 2) {
             const stemH = Math.max(0, dy - halfH);
             sl.labelStem.style.top = `${halfH.toFixed(1)}px`;
             sl.labelStem.style.height = `${stemH.toFixed(1)}px`;
-            sl.labelStem.style.opacity = '0.78';
+            sl.labelStem.style.opacity = '0.45';
           } else {
             sl.labelStem.style.opacity = '0';
           }
@@ -676,6 +736,71 @@ export class Compare3DScreen {
         if (sl.lastSummitVisible !== show) {
           sl.lastSummitVisible = show;
           sl.summitTagEl.style.opacity = show ? '1' : '0';
+        }
+      }
+
+      // Discreet 3D place, sector & peak landmarks (`REQ-LMK-03`): strict 2D anti-overlap below Priority-1 pills & summit tags
+      const showLandmarks = store.state.showLandmarks;
+      if (!showLandmarks) {
+        for (const sl of this.slots) {
+          for (const anc of sl.landmarkAnchors) {
+            if (anc.lastVisible !== false) {
+              anc.lastVisible = false;
+              anc.tagEl.style.opacity = '0';
+            }
+          }
+        }
+      } else {
+        const perSlotBudget = this.slots.length <= 2 ? 6 : this.slots.length <= 4 ? 4 : 2;
+        const lmPadX = 4;
+        const lmPadY = 3;
+        const lmTopSafeY = 46;
+        const lmBottomSafeY = ch - 36;
+        const lmOccupied = [...summitPlaced];
+        const perSlotShown = new Map<DioramaSlot, number>();
+        const allLm: { sl: DioramaSlot; anc: LandmarkAnchor }[] = [];
+        for (const sl of this.slots) {
+          for (const anc of sl.landmarkAnchors) {
+            allLm.push({ sl, anc });
+          }
+        }
+        allLm.sort((a, b) => b.anc.landmark.priority - a.anc.landmark.priority);
+
+        for (const { sl, anc } of allLm) {
+          const shownForSlot = perSlotShown.get(sl) ?? 0;
+          let show = false;
+          if (shownForSlot < perSlotBudget) {
+            anc.obj.getWorldPosition(this.tmpVec);
+            this.tmpVec.project(this.camera);
+            if (this.tmpVec.z >= -1 && this.tmpVec.z <= 1) {
+              const sx = (this.tmpVec.x * 0.5 + 0.5) * cw;
+              const sy = (-this.tmpVec.y * 0.5 + 0.5) * ch;
+              const lw = anc.tagEl.offsetWidth || 72;
+              const lh = anc.tagEl.offsetHeight || 18;
+              const lLeft = sx - lw * 0.5;
+              const lRight = sx + lw * 0.5;
+              const lTop = sy - lh * 0.5;
+              const lBottom = sy + lh * 0.5;
+              if (lLeft >= 6 && lRight <= cw - 6 && lTop >= lmTopSafeY && lBottom <= lmBottomSafeY) {
+                const collides = lmOccupied.some(
+                  (p) =>
+                    lLeft < p.right + lmPadX &&
+                    lRight > p.left - lmPadX &&
+                    lTop < p.bottom + lmPadY &&
+                    lBottom > p.top - lmPadY,
+                );
+                if (!collides) {
+                  show = true;
+                  lmOccupied.push({ left: lLeft, right: lRight, top: lTop, bottom: lBottom });
+                  perSlotShown.set(sl, shownForSlot + 1);
+                }
+              }
+            }
+          }
+          if (anc.lastVisible !== show) {
+            anc.lastVisible = show;
+            anc.tagEl.style.opacity = show ? '1' : '0';
+          }
         }
       }
     }
@@ -776,6 +901,7 @@ export class Compare3DScreen {
       sl.lastLabelDx = Number.NaN;
       sl.lastLabelDy = Number.NaN;
       sl.lastSummitVisible = null;
+      for (const anc of sl.landmarkAnchors) anc.lastVisible = null;
     }
     for (const tk of this.towerTicks) {
       tk.lastVisible = null;
@@ -907,6 +1033,7 @@ export class Compare3DScreen {
       void this.loadDioramas(s.compareSlugs);
     } else {
       this.syncBuildingsState();
+      this.syncLandmarksState();
       this.syncClimateDataState();
       this.applyVisualUpdates();
       this.syncHoverContourFromState();
@@ -1534,6 +1661,12 @@ export class Compare3DScreen {
           currentY: 0,
           centerX,
           centerZ,
+          localLandmarks: [],
+          osmCandidates: null,
+          landmarksCatalogReady: false,
+          osmFetched: false,
+          osmFetching: false,
+          landmarkAnchors: [],
         };
         this.slots.push(slot);
       }
@@ -1542,6 +1675,7 @@ export class Compare3DScreen {
     for (const sl of this.slots) {
       this.renderSlotLabelHtml(sl);
       this.renderSummitTagHtml(sl);
+      this.refreshSlotLocalLandmarks(sl);
     }
 
     this.applyScenePalette();
@@ -1563,9 +1697,145 @@ export class Compare3DScreen {
     }
 
     this.syncBuildingsState();
+    this.syncLandmarksState();
     this.syncClimateDataState();
     this.renderRightPanel();
     this.renderLegend();
+  }
+
+  // ---------- v1.6.3 2-Tier 3D Place, Sector & Peak Landmarks (`REQ-LMK-01..04`) ----------
+  private clearSlotLandmarkAnchors(sl: DioramaSlot): void {
+    for (const anc of sl.landmarkAnchors) {
+      sl.built.contentGroup.remove(anc.obj);
+      anc.obj.element.remove();
+    }
+    sl.landmarkAnchors = [];
+  }
+
+  private mountSlotLandmarks(sl: DioramaSlot, landmarks: DomainLandmark3D[]): void {
+    this.clearSlotLandmarkAnchors(sl);
+    const s = store.state;
+    const sorted = [...landmarks].sort((a, b) => b.priority - a.priority);
+    for (const lm of sorted) {
+      const wrap = document.createElement('div');
+      wrap.style.pointerEvents = 'none';
+
+      const tagEl = document.createElement('div');
+      tagEl.className = `landmark-tag ${lm.kind === 'peak' ? 'is-peak' : 'is-place'}`;
+      tagEl.style.opacity = '0';
+      tagEl.style.pointerEvents = 'none';
+
+      let elevSpan: HTMLSpanElement | null = null;
+      if (lm.kind === 'peak') {
+        const nameSpan = document.createElement('span');
+        nameSpan.className = 'landmark-name';
+        nameSpan.textContent = `△ ${lm.name}`;
+        tagEl.appendChild(nameSpan);
+        if (lm.displayElevM !== undefined && Number.isFinite(lm.displayElevM)) {
+          elevSpan = document.createElement('span');
+          elevSpan.className = 'landmark-elev tabular';
+          elevSpan.textContent = `· ${fmtElevM(lm.displayElevM, s.units, s.lang)}`;
+          tagEl.appendChild(elevSpan);
+        }
+      } else {
+        const dot = document.createElement('span');
+        dot.className = 'landmark-dot';
+        tagEl.appendChild(dot);
+        const nameSpan = document.createElement('span');
+        nameSpan.className = 'landmark-name';
+        nameSpan.textContent = lm.name;
+        tagEl.appendChild(nameSpan);
+      }
+
+      wrap.appendChild(tagEl);
+      const obj = new CSS2DObject(wrap);
+      obj.position.set(
+        lm.xM * WORLD_SCALE,
+        (lm.elevM + 45) * WORLD_SCALE * s.exag,
+        lm.zM * WORLD_SCALE,
+      );
+      sl.built.contentGroup.add(obj);
+      sl.landmarkAnchors.push({
+        landmark: lm,
+        obj,
+        tagEl,
+        elevSpan,
+        lastVisible: null,
+      });
+    }
+  }
+
+  private refreshSlotLocalLandmarks(sl: DioramaSlot): void {
+    const s = store.state;
+    const entry = s.catalogBySlug.get(sl.slug);
+    sl.localLandmarks = extractLocalLandmarks(
+      sl.built.pack,
+      entry,
+      s.catalog,
+      s.catalogById,
+    );
+    sl.landmarksCatalogReady = s.catalogLoaded;
+    const merged = sl.osmCandidates
+      ? filterAndMergeOsmLandmarks(sl.localLandmarks, sl.osmCandidates, sl.built.pack)
+      : sl.localLandmarks;
+    this.mountSlotLandmarks(sl, merged);
+  }
+
+  private syncLandmarksState(): void {
+    const s = store.state;
+    if (this.slots.length === 0) return;
+
+    // Re-extract Tier 1 local sectors as soon as `catalog.json` finishes loading on direct URL entry.
+    // Wait for `catalogLoaded` before firing Tier 2 Overpass so mega-domains with >= 3 catalog sectors
+    // (e.g. Les Trois Vallées, Les Portes du Soleil) never trigger redundant cold-load Overpass queries.
+    if (!s.catalogLoaded) return;
+    for (const sl of this.slots) {
+      if (!sl.landmarksCatalogReady) {
+        this.refreshSlotLocalLandmarks(sl);
+      }
+    }
+
+    if (!s.showLandmarks || this.slots.length > 4) return;
+
+    // Trigger quiet Tier 2 OSM enrichment only when <= 4 dioramas and slot lacks >= 3 local sectors or needs peaks
+    const toEnrich = this.slots.filter((sl) => {
+      if (sl.osmFetched || sl.osmFetching) return false;
+      const sectorCount = sl.localLandmarks.filter((l) => l.kind === 'sector').length;
+      const peakCount = sl.localLandmarks.filter((l) => l.kind === 'peak').length;
+      return sectorCount < 3 || peakCount < 2;
+    });
+    if (toEnrich.length === 0) return;
+
+    if (!this.landmarksAbort || this.landmarksAbort.signal.aborted) {
+      this.landmarksAbort = new AbortController();
+    }
+    const ctrl = this.landmarksAbort;
+    const seq = this.landmarksRequestSeq;
+
+    for (const sl of toEnrich) {
+      sl.osmFetching = true;
+      void fetchOsmLandmarksForDomain(sl.built.pack, ctrl.signal)
+        .then((osmCandidates) => {
+          if (ctrl.signal.aborted || seq !== this.landmarksRequestSeq) return;
+          if (!this.slots.includes(sl)) return;
+          sl.osmFetching = false;
+          sl.osmFetched = true;
+          sl.osmCandidates = osmCandidates;
+          if (osmCandidates.length > 0) {
+            const merged = filterAndMergeOsmLandmarks(
+              sl.localLandmarks,
+              osmCandidates,
+              sl.built.pack,
+            );
+            this.mountSlotLandmarks(sl, merged);
+          }
+        })
+        .catch(() => {
+          if (!this.slots.includes(sl)) return;
+          sl.osmFetching = false;
+          sl.osmFetched = true;
+        });
+    }
   }
 
   private getShareCameraState(): ShareCameraState | null {
@@ -1641,6 +1911,29 @@ export class Compare3DScreen {
       ? 'snowline.etiennelescot.workers.dev · Open-Meteo'
       : 'snowline.etiennelescot.workers.dev';
 
+    const landmarks: SnapshotLandmarkBadge[] = [];
+    if (s.showLandmarks) {
+      const visibleAnchors: LandmarkAnchor[] = [];
+      for (const sl of this.slots) {
+        for (const anc of sl.landmarkAnchors) {
+          if (anc.lastVisible === true) visibleAnchors.push(anc);
+        }
+      }
+      visibleAnchors.sort((a, b) => b.landmark.priority - a.landmark.priority);
+      for (const anc of visibleAnchors) {
+        const lm = anc.landmark;
+        landmarks.push({
+          worldPos: anc.obj.getWorldPosition(new THREE.Vector3()),
+          name: lm.name,
+          kind: lm.kind,
+          elevText:
+            lm.kind === 'peak' && lm.displayElevM !== undefined
+              ? fmtElevM(lm.displayElevM, s.units, s.lang)
+              : undefined,
+        });
+      }
+    }
+
     return compose3DSnapshot({
       renderer: this.renderer,
       scene: this.scene,
@@ -1652,6 +1945,7 @@ export class Compare3DScreen {
       footerRight,
       filename: `snowline-${summary.filenameSlug}.png`,
       domains,
+      landmarks,
     });
   }
 
@@ -1714,6 +2008,13 @@ export class Compare3DScreen {
       sl.lastLabelDx = Number.NaN;
       sl.lastLabelDy = Number.NaN;
       sl.lastSummitVisible = null;
+      for (const anc of sl.landmarkAnchors) {
+        anc.obj.position.y = (anc.landmark.elevM + 45) * WORLD_SCALE * s.exag;
+        if (anc.elevSpan && anc.landmark.displayElevM !== undefined) {
+          anc.elevSpan.textContent = `· ${fmtElevM(anc.landmark.displayElevM, s.units, s.lang)}`;
+        }
+        anc.lastVisible = null;
+      }
 
       const bearingRad =
         s.orient === 'optimal' ? ((m.recommended_bearing_deg || 0) * Math.PI) / 180 : 0;
@@ -2004,6 +2305,7 @@ export class Compare3DScreen {
         <button type="button" class="pill-toggle pill-overlay" id="hud-overlay-aspect"></button>
         <button type="button" class="pill-toggle pill-overlay" id="hud-overlay-hypso"></button>
         <button class="pill-toggle pill-buildings" id="hud-buildings"></button>
+        <button type="button" class="pill-toggle pill-landmarks" id="hud-landmarks"></button>
         <button class="pill-toggle" id="hud-lifts"></button>
         <button class="pill-toggle" id="hud-dag"></button>
         <button class="pill-toggle pill-contour" id="hud-contour"></button>
@@ -2062,6 +2364,9 @@ export class Compare3DScreen {
       store.update({ showBuildings: !store.state.showBuildings });
     });
 
+    hud.querySelector('#hud-landmarks')?.addEventListener('click', () => {
+      store.update({ showLandmarks: !store.state.showLandmarks });
+    });
     hud.querySelector('#hud-lifts')?.addEventListener('click', () => {
       store.update({ showLifts: !store.state.showLifts });
     });
@@ -2174,6 +2479,12 @@ export class Compare3DScreen {
     } else {
       bldBtn.title = t(s.lang, 'bld_attribution');
     }
+
+    const landmarksBtn = hud.querySelector<HTMLButtonElement>('#hud-landmarks')!;
+    landmarksBtn.textContent = `📍 ${t(s.lang, 'landmarks_toggle')}`;
+    landmarksBtn.title = t(s.lang, 'landmarks_tooltip');
+    landmarksBtn.setAttribute('aria-pressed', String(s.showLandmarks));
+    landmarksBtn.classList.toggle('active', s.showLandmarks);
 
     const liftsBtn = hud.querySelector<HTMLButtonElement>('#hud-lifts')!;
     liftsBtn.textContent = t(s.lang, 'lifts_toggle');
@@ -2739,6 +3050,11 @@ export class Compare3DScreen {
                     ? this.renderResortWinterAvgChipHtml(sl)
                     : '';
               const bldChipHtml = this.renderResortBuildingsChipHtml(sl);
+              const entry = s.catalogBySlug.get(sl.slug);
+              const regionMeta = formatRegionMeta(entry?.countries ?? m.countries, entry?.region_names);
+              const regionMetaHtml = regionMeta
+                ? `<div class="diorama-region-meta" title="${escapeHtml(regionMeta)}">${escapeHtml(regionMeta)}</div>`
+                : '';
               return `
                 <div class="mini-diorama-card" style="border-left: 3px solid ${col}">
                   <div class="mdc-head">
@@ -2751,6 +3067,7 @@ export class Compare3DScreen {
                       <button class="btn-ghost btn-xs" data-explore-slug="${sl.slug}" title="${fr ? 'Explorer en solo 3D' : 'Explore Solo 3D'}">Solo ↗</button>
                     </div>
                   </div>
+                  ${regionMetaHtml}
                   ${wxChipHtml}
                   <div class="mdc-grid tabular">
                     <div><span>${fr ? 'Surf. damée' : 'Groomed surf.'}</span><strong>${fmtAreaHa(m.metrics.surface.groomed_surface_3d_ha, s.units, s.lang)}</strong></div>
@@ -3151,6 +3468,10 @@ export class Compare3DScreen {
     this.buildingsFailedSlugs.clear();
     this.buildingsUnavailableSlugs.clear();
 
+    this.landmarksRequestSeq++;
+    this.landmarksAbort?.abort();
+    this.landmarksAbort = null;
+
     this.weatherRequestSeq++;
     this.weatherAbort?.abort();
     this.weatherAbort = null;
@@ -3184,6 +3505,7 @@ export class Compare3DScreen {
 
     this.clearGridAndTower();
     for (const sl of this.slots) {
+      this.clearSlotLandmarkAnchors(sl);
       sl.built.root.remove(sl.labelObj);
       sl.labelObj.element.remove();
       sl.built.summitAnchorObj.remove(sl.summitLabelObj);
@@ -3237,6 +3559,27 @@ function classifySnowpack(snowDepthCm: number | null): {
     return { tier: 'good', pct, labelKey: 'snowpack_level_good' };
   }
   return { tier: 'deep', pct, labelKey: 'snowpack_level_deep' };
+}
+
+function formatRegionMeta(
+  countries: string[] | undefined,
+  regionNames: string[] | undefined,
+): string {
+  const flags = (countries ?? []).map(countryFlag).filter(Boolean).join('');
+  const regions = Array.from(
+    new Set((regionNames ?? []).map((r) => r.trim()).filter(Boolean)),
+  ).slice(0, 2);
+  if (flags && regions.length > 0) return `${flags} ${regions.join(' · ')}`;
+  if (regions.length > 0) return regions.join(' · ');
+  return flags;
+}
+
+function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
 }
 
 function formatLocalTodayIso(): string {

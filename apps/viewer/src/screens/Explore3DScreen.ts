@@ -13,11 +13,17 @@ import {
   resolveDomainGeoCoords,
   sampleHeightmapBilinear,
 } from '../geo/enu';
+import {
+  extractLocalLandmarks,
+  filterAndMergeOsmLandmarks,
+  type DomainLandmark3D,
+} from '../geo/landmarks';
 import { computePinProximity } from '../geo/proximity';
 import { countryFlag, fmtDifficultyRaw, fmtLiftType, t, type Lang } from '../i18n';
 import { computeAboveSnowline } from '../scoring';
 import { fetchDomainBuildings, OVERPASS_ATTRIBUTION } from '../services/buildingsApi';
 import { GEOCODER_ATTRIBUTION, searchResortPlaces } from '../services/geocoderApi';
+import { fetchOsmLandmarksForDomain } from '../services/landmarksApi';
 import {
   buildShareSummary,
   type ShareableScreen,
@@ -47,6 +53,7 @@ import {
 import {
   compose3DSnapshot,
   type SnapshotDomainBadge,
+  type SnapshotLandmarkBadge,
   type SnapshotPinBadge,
 } from '../three/snapshotComposer';
 import type {
@@ -82,6 +89,14 @@ import {
   fmtVtmh,
   type UnitSystem,
 } from '../units';
+
+interface ExploreLandmarkAnchor {
+  landmark: DomainLandmark3D;
+  obj: CSS2DObject;
+  tagEl: HTMLDivElement;
+  elevSpan: HTMLSpanElement | null;
+  lastVisible: boolean | null;
+}
 
 export class Explore3DScreen {
   private root: HTMLElement;
@@ -127,6 +142,17 @@ export class Explore3DScreen {
   private buildingsLoading = false;
   private buildingsCount = 0;
   private buildingsAbort: AbortController | null = null;
+
+  // v1.6.3 2-Tier 3D Place, Sector & Peak Landmarks (`REQ-LMK-01..04`)
+  private localLandmarks: DomainLandmark3D[] = [];
+  private osmLandmarkCandidates: DomainLandmark3D[] | null = null;
+  private landmarksCatalogReady = false;
+  private landmarksOsmFetchedForSlug: string | null = null;
+  private landmarksOsmFetching = false;
+  private landmarksAbort: AbortController | null = null;
+  private landmarksRequestSeq = 0;
+  private landmarkAnchors: ExploreLandmarkAnchor[] = [];
+  private tmpVec = new THREE.Vector3();
 
   // v1.2/v1.3.1/v1.6 Live / Date Weather & Winter Average state (`REQ-LIVE-07..08`, `REQ-VIS-03`)
   private liveWeather: LiveWeatherSnapshot | null = null;
@@ -354,6 +380,7 @@ export class Explore3DScreen {
       }
       if (this.renderer && this.camera) {
         this.renderer.render(this.scene, this.camera);
+        this.resolveExploreLabelCollisions();
         this.labelRenderer?.render(this.scene, this.camera);
       }
     };
@@ -468,6 +495,133 @@ export class Explore3DScreen {
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
     this.labelRenderer?.setSize(w, h);
+    for (const anc of this.landmarkAnchors) anc.lastVisible = null;
+  }
+
+  private resolveExploreLabelCollisions(): void {
+    if (!this.camera || !this.renderer || !this.diorama || this.landmarkAnchors.length === 0) {
+      return;
+    }
+
+    const s = store.state;
+    if (!s.showLandmarks) {
+      for (const anc of this.landmarkAnchors) {
+        if (anc.lastVisible !== false) {
+          anc.lastVisible = false;
+          anc.tagEl.style.opacity = '0';
+          anc.tagEl.style.pointerEvents = 'none';
+        }
+      }
+      return;
+    }
+
+    const cw = this.renderer.domElement.clientWidth || 800;
+    const ch = this.renderer.domElement.clientHeight || 500;
+    const occupied: { left: number; right: number; top: number; bottom: number }[] = [];
+
+    // Priority 1: Reserve main summit tag AABB (`▲ 3 201 m`)
+    if (this.summitLabelObj && this.summitTagEl) {
+      this.summitLabelObj.getWorldPosition(this.tmpVec);
+      this.tmpVec.project(this.camera);
+      if (this.tmpVec.z >= -1 && this.tmpVec.z <= 1) {
+        const sx = (this.tmpVec.x * 0.5 + 0.5) * cw;
+        const sy = (-this.tmpVec.y * 0.5 + 0.5) * ch - 10;
+        const sw = this.summitTagEl.offsetWidth || 68;
+        const sh = this.summitTagEl.offsetHeight || 16;
+        occupied.push({
+          left: sx - sw * 0.5,
+          right: sx + sw * 0.5,
+          top: sy - sh * 0.5,
+          bottom: sy + sh * 0.5,
+        });
+      }
+    }
+
+    // Adaptive budget: 10 at overview, up to 14 when zoomed close
+    let budget = 10;
+    if (this.controls) {
+      const camDist = this.camera.position.distanceTo(this.controls.target);
+      const radius = Math.max(this.diorama.widthWorld, this.diorama.depthWorld) * 0.5;
+      if (radius > 0 && camDist < radius * 1.15) budget = 14;
+    }
+
+    const padX = 6;
+    const padY = 6;
+    const topSafeY = 38;
+    const bottomSafeY = ch - 36;
+    let shown = 0;
+
+    for (const anc of this.landmarkAnchors) {
+      let show = false;
+      if (shown < budget) {
+        anc.obj.getWorldPosition(this.tmpVec);
+        this.tmpVec.project(this.camera);
+        if (this.tmpVec.z >= -1 && this.tmpVec.z <= 1) {
+          const sx = (this.tmpVec.x * 0.5 + 0.5) * cw;
+          const sy = (-this.tmpVec.y * 0.5 + 0.5) * ch;
+          const lw = anc.tagEl.offsetWidth || 72;
+          const lh = anc.tagEl.offsetHeight || 18;
+          const left = sx - lw * 0.5;
+          const right = sx + lw * 0.5;
+          const top = sy - lh * 0.5;
+          const bottom = sy + lh * 0.5;
+          if (left >= 6 && right <= cw - 6 && top >= topSafeY && bottom <= bottomSafeY) {
+            const collides = occupied.some(
+              (p) =>
+                left < p.right + padX &&
+                right > p.left - padX &&
+                top < p.bottom + padY &&
+                bottom > p.top - padY,
+            );
+            if (!collides) {
+              show = true;
+              occupied.push({ left, right, top, bottom });
+              shown++;
+            }
+          }
+        }
+      }
+      if (anc.lastVisible !== show) {
+        anc.lastVisible = show;
+        anc.tagEl.style.opacity = show ? '1' : '0';
+        anc.tagEl.style.pointerEvents = show ? 'auto' : 'none';
+      }
+    }
+  }
+
+  private focusLandmark(lm: DomainLandmark3D): void {
+    if (!this.diorama || !this.camera || !this.controls) return;
+    this.clearHoverAltimeter();
+    const s = store.state;
+    const localPt = new THREE.Vector3(
+      lm.xM * WORLD_SCALE,
+      lm.elevM * WORLD_SCALE * s.exag,
+      lm.zM * WORLD_SCALE,
+    );
+    this.diorama.contentGroup.updateMatrixWorld(true);
+    const endTarget = localPt.applyMatrix4(this.diorama.contentGroup.matrixWorld);
+
+    // Keep current camera horizontal direction while zooming smoothly (`550 ms`) toward the sector/village
+    const curOff = this.camera.position.clone().sub(this.controls.target);
+    const horizLen = Math.hypot(curOff.x, curOff.z);
+    const dirX = horizLen > 1e-3 ? curOff.x / horizLen : 0.35;
+    const dirZ = horizLen > 1e-3 ? curOff.z / horizLen : 0.94;
+    const span = Math.max(this.diorama.widthWorld, this.diorama.depthWorld);
+    const focusDist = Math.max(18, Math.min(46, span * 0.36));
+    const endPos = new THREE.Vector3(
+      endTarget.x + dirX * focusDist,
+      endTarget.y + focusDist * 0.68,
+      endTarget.z + dirZ * focusDist,
+    );
+
+    this.cameraAnim = {
+      startPos: this.camera.position.clone(),
+      endPos,
+      startTarget: this.controls.target.clone(),
+      endTarget,
+      t0: performance.now(),
+      dur: 550,
+    };
   }
 
   private handleKey(e: KeyboardEvent): void {
@@ -582,6 +736,7 @@ export class Explore3DScreen {
       void this.loadSoloPack(s.exploreSlug);
     } else if (this.diorama && this.pack) {
       this.syncBuildingsState();
+      this.syncLandmarksState();
       this.syncClimateDataState();
       this.recomputeActivePinProximity();
       this.applyVisuals();
@@ -608,6 +763,16 @@ export class Explore3DScreen {
     this.buildingsUnavailableSlug = null;
     this.buildingsLoading = false;
     this.buildingsCount = 0;
+
+    this.landmarksRequestSeq++;
+    this.landmarksAbort?.abort();
+    this.landmarksAbort = null;
+    this.localLandmarks = [];
+    this.osmLandmarkCandidates = null;
+    this.landmarksCatalogReady = false;
+    this.landmarksOsmFetchedForSlug = null;
+    this.landmarksOsmFetching = false;
+    this.clearLandmarkAnchors();
 
     this.weatherRequestSeq++;
     this.weatherAbort?.abort();
@@ -662,6 +827,138 @@ export class Explore3DScreen {
         : 'Click any 3D run to inspect its synced elevation profile';
   }
 
+  private clearLandmarkAnchors(): void {
+    for (const anc of this.landmarkAnchors) {
+      this.diorama?.contentGroup.remove(anc.obj);
+      anc.obj.element.remove();
+    }
+    this.landmarkAnchors = [];
+  }
+
+  private mountLandmarks(landmarks: DomainLandmark3D[]): void {
+    this.clearLandmarkAnchors();
+    if (!this.diorama) return;
+    const s = store.state;
+    const sorted = [...landmarks].sort((a, b) => b.priority - a.priority);
+    for (const lm of sorted) {
+      const wrap = document.createElement('div');
+      wrap.style.pointerEvents = 'none';
+
+      const tagEl = document.createElement('div');
+      tagEl.className = `landmark-tag ${lm.kind === 'peak' ? 'is-peak' : 'is-place'} is-interactive`;
+      tagEl.style.opacity = '0';
+      tagEl.style.pointerEvents = 'none';
+      tagEl.title = t(s.lang, 'landmark_zoom_tip');
+
+      let elevSpan: HTMLSpanElement | null = null;
+      if (lm.kind === 'peak') {
+        const nameSpan = document.createElement('span');
+        nameSpan.className = 'landmark-name';
+        nameSpan.textContent = `△ ${lm.name}`;
+        tagEl.appendChild(nameSpan);
+        if (lm.displayElevM !== undefined && Number.isFinite(lm.displayElevM)) {
+          elevSpan = document.createElement('span');
+          elevSpan.className = 'landmark-elev tabular';
+          elevSpan.textContent = `· ${fmtElevM(lm.displayElevM, s.units, s.lang)}`;
+          tagEl.appendChild(elevSpan);
+        }
+      } else {
+        const dot = document.createElement('span');
+        dot.className = 'landmark-dot';
+        tagEl.appendChild(dot);
+        const nameSpan = document.createElement('span');
+        nameSpan.className = 'landmark-name';
+        nameSpan.textContent = lm.name;
+        tagEl.appendChild(nameSpan);
+      }
+
+      tagEl.addEventListener('pointerdown', (ev) => {
+        ev.stopPropagation();
+      });
+      tagEl.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        this.focusLandmark(lm);
+      });
+
+      wrap.appendChild(tagEl);
+      const obj = new CSS2DObject(wrap);
+      obj.position.set(
+        lm.xM * WORLD_SCALE,
+        (lm.elevM + 45) * WORLD_SCALE * s.exag,
+        lm.zM * WORLD_SCALE,
+      );
+      this.diorama.contentGroup.add(obj);
+      this.landmarkAnchors.push({
+        landmark: lm,
+        obj,
+        tagEl,
+        elevSpan,
+        lastVisible: null,
+      });
+    }
+  }
+
+  private refreshLocalLandmarks(): void {
+    if (!this.pack || !this.diorama) return;
+    const s = store.state;
+    const entry = s.catalogBySlug.get(this.currentSlug);
+    this.localLandmarks = extractLocalLandmarks(
+      this.pack,
+      entry,
+      s.catalog,
+      s.catalogById,
+    );
+    this.landmarksCatalogReady = s.catalogLoaded;
+    const merged = this.osmLandmarkCandidates
+      ? filterAndMergeOsmLandmarks(this.localLandmarks, this.osmLandmarkCandidates, this.pack)
+      : this.localLandmarks;
+    this.mountLandmarks(merged);
+  }
+
+  private syncLandmarksState(): void {
+    if (!this.pack || !this.diorama) return;
+    const s = store.state;
+
+    // Wait for `catalog.json` before firing Tier 2 Overpass so local catalog sectors are merged cleanly
+    if (!s.catalogLoaded) return;
+    if (!this.landmarksCatalogReady) {
+      this.refreshLocalLandmarks();
+    }
+
+    if (!s.showLandmarks) return;
+    if (this.landmarksOsmFetchedForSlug === this.currentSlug || this.landmarksOsmFetching) return;
+
+    const slug = this.currentSlug;
+    const seq = ++this.landmarksRequestSeq;
+    this.landmarksAbort?.abort();
+    const ctrl = new AbortController();
+    this.landmarksAbort = ctrl;
+    this.landmarksOsmFetching = true;
+
+    void fetchOsmLandmarksForDomain(this.pack, ctrl.signal)
+      .then((osmCandidates) => {
+        if (seq !== this.landmarksRequestSeq || ctrl.signal.aborted || this.currentSlug !== slug || !this.pack) {
+          return;
+        }
+        this.landmarksOsmFetching = false;
+        this.landmarksOsmFetchedForSlug = slug;
+        this.osmLandmarkCandidates = osmCandidates;
+        if (osmCandidates.length > 0) {
+          const merged = filterAndMergeOsmLandmarks(
+            this.localLandmarks,
+            osmCandidates,
+            this.pack,
+          );
+          this.mountLandmarks(merged);
+        }
+      })
+      .catch(() => {
+        if (seq !== this.landmarksRequestSeq || this.currentSlug !== slug) return;
+        this.landmarksOsmFetching = false;
+        this.landmarksOsmFetchedForSlug = slug;
+      });
+  }
+
   private clearSummitTag(): void {
     if (this.summitLabelObj) {
       this.diorama?.summitAnchorObj.remove(this.summitLabelObj);
@@ -680,6 +977,7 @@ export class Explore3DScreen {
   private async loadSoloPack(slug: string): Promise<void> {
     this.clearHoverAltimeter();
     this.clearSummitTag();
+    this.clearLandmarkAnchors();
     if (this.diorama) {
       this.scene.remove(this.diorama.root);
       this.diorama.dispose();
@@ -760,6 +1058,8 @@ export class Explore3DScreen {
       }
 
       this.syncBuildingsState();
+      this.refreshLocalLandmarks();
+      this.syncLandmarksState();
       this.syncClimateDataState();
       this.updatePickHint();
       this.renderVisualKey();
@@ -1406,6 +1706,23 @@ export class Explore3DScreen {
       ? 'snowline.etiennelescot.workers.dev · Open-Meteo'
       : 'snowline.etiennelescot.workers.dev';
 
+    const landmarks: SnapshotLandmarkBadge[] = [];
+    if (s.showLandmarks) {
+      for (const anc of this.landmarkAnchors) {
+        if (anc.lastVisible !== true) continue;
+        const lm = anc.landmark;
+        landmarks.push({
+          worldPos: anc.obj.getWorldPosition(new THREE.Vector3()),
+          name: lm.name,
+          kind: lm.kind,
+          elevText:
+            lm.kind === 'peak' && lm.displayElevM !== undefined
+              ? fmtElevM(lm.displayElevM, s.units, s.lang)
+              : undefined,
+        });
+      }
+    }
+
     return compose3DSnapshot({
       renderer: this.renderer,
       scene: this.scene,
@@ -1418,6 +1735,7 @@ export class Explore3DScreen {
       filename: `snowline-${summary.filenameSlug}.png`,
       domains,
       pin: pinBadge,
+      landmarks,
     });
   }
 
@@ -1585,6 +1903,14 @@ export class Explore3DScreen {
     this.diorama.updateVerticalExaggeration(s.exag, floorM * WORLD_SCALE * s.exag);
     this.diorama.setStrataBase(0);
     this.renderSummitTagHtml();
+    for (const anc of this.landmarkAnchors) {
+      anc.obj.position.y = (anc.landmark.elevM + 45) * WORLD_SCALE * s.exag;
+      anc.tagEl.title = t(s.lang, 'landmark_zoom_tip');
+      if (anc.elevSpan && anc.landmark.displayElevM !== undefined) {
+        anc.elevSpan.textContent = `· ${fmtElevM(anc.landmark.displayElevM, s.units, s.lang)}`;
+      }
+      anc.lastVisible = null;
+    }
     this.diorama.updateTerrainStyle(
       s.terrainMode,
       light,
@@ -1893,7 +2219,10 @@ export class Explore3DScreen {
     hud.innerHTML = `
       <div class="hud-group">
         <button class="btn-ghost btn-sm" id="exp-back"></button>
-        <strong class="exp-title" id="exp-title"></strong>
+        <div style="display:flex;flex-direction:column;min-width:0;gap:1px">
+          <strong class="exp-title" id="exp-title"></strong>
+          <span class="diorama-region-meta hidden" id="exp-region-meta"></span>
+        </div>
         <button class="pill-toggle" id="exp-pin"></button>
       </div>
       <div class="hud-group">
@@ -1915,6 +2244,7 @@ export class Explore3DScreen {
         <button type="button" class="pill-toggle pill-overlay" id="hud-overlay-aspect"></button>
         <button type="button" class="pill-toggle pill-overlay" id="hud-overlay-hypso"></button>
         <button class="pill-toggle pill-buildings" id="exp-buildings"></button>
+        <button type="button" class="pill-toggle pill-landmarks" id="exp-landmarks"></button>
         <button class="pill-toggle" id="exp-dag"></button>
         <button class="pill-toggle pill-contour" id="exp-contour"></button>
       </div>
@@ -1968,6 +2298,9 @@ export class Explore3DScreen {
       store.update({ showBuildings: !store.state.showBuildings });
     });
 
+    hud.querySelector('#exp-landmarks')?.addEventListener('click', () => {
+      store.update({ showLandmarks: !store.state.showLandmarks });
+    });
     hud.querySelector('#exp-dag')?.addEventListener('click', () => {
       store.update({ showDagChain: !store.state.showDagChain });
     });
@@ -1985,11 +2318,26 @@ export class Explore3DScreen {
     const hud = this.root.querySelector<HTMLElement>('#exp-hud')!;
     const entry = s.catalogBySlug.get(s.exploreSlug);
     const title = this.pack?.manifest.name ?? entry?.name ?? s.exploreSlug;
-    const flags = (this.pack?.manifest.countries ?? entry?.countries ?? []).map(countryFlag).join(' ');
+    const flags = (this.pack?.manifest.countries ?? entry?.countries ?? []).map(countryFlag).join('');
+    const regions = Array.from(
+      new Set((entry?.region_names ?? []).map((r) => r.trim()).filter(Boolean)),
+    ).slice(0, 2);
     const pinned = s.compareSlugs.includes(s.exploreSlug);
 
     hud.querySelector<HTMLButtonElement>('#exp-back')!.textContent = `← ${t(s.lang, 'nav_bible')}`;
-    hud.querySelector<HTMLElement>('#exp-title')!.textContent = `${flags} ${title}`.trim();
+    const titleEl = hud.querySelector<HTMLElement>('#exp-title')!;
+    const regionEl = hud.querySelector<HTMLElement>('#exp-region-meta')!;
+    if (regions.length > 0) {
+      titleEl.textContent = title;
+      const metaText = flags ? `${flags} ${regions.join(' · ')}` : regions.join(' · ');
+      regionEl.textContent = metaText;
+      regionEl.title = metaText;
+      regionEl.classList.remove('hidden');
+    } else {
+      titleEl.textContent = `${flags} ${title}`.trim();
+      regionEl.textContent = '';
+      regionEl.classList.add('hidden');
+    }
 
     const pinBtn = hud.querySelector<HTMLButtonElement>('#exp-pin')!;
     pinBtn.classList.toggle('active', pinned);
@@ -2068,6 +2416,12 @@ export class Explore3DScreen {
       : s.showBuildings && this.buildingsCount > 0
         ? `${fmtNumber(this.buildingsCount, s.lang)} ${t(s.lang, 'buildings_count_tooltip')} · ${OVERPASS_ATTRIBUTION}`
         : t(s.lang, 'bld_attribution');
+
+    const landmarksBtn = hud.querySelector<HTMLButtonElement>('#exp-landmarks')!;
+    landmarksBtn.textContent = `📍 ${t(s.lang, 'landmarks_toggle')}`;
+    landmarksBtn.title = t(s.lang, 'landmarks_tooltip');
+    landmarksBtn.setAttribute('aria-pressed', String(s.showLandmarks));
+    landmarksBtn.classList.toggle('active', s.showLandmarks);
 
     const dagBtn = hud.querySelector<HTMLButtonElement>('#exp-dag')!;
     dagBtn.classList.toggle('active-rose', s.showDagChain);
@@ -2995,7 +3349,9 @@ export class Explore3DScreen {
     this.unsub?.();
     this.clearHoverAltimeter();
     this.clearSummitTag();
+    this.clearLandmarkAnchors();
     this.buildingsAbort?.abort();
+    this.landmarksAbort?.abort();
     this.weatherAbort?.abort();
     this.winterAvgAbort?.abort();
     this.geoAbort?.abort();

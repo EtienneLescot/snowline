@@ -54,7 +54,8 @@
     gap: 6px;
   }
 
-  .pill-overlay {
+  .pill-overlay,
+  .pill-landmarks {
     padding: 4px 7px;
     font-size: 11px;
   }
@@ -538,6 +539,7 @@
   .hud-top .pill-btn,
   .hud-top .pill-toggle,
   .hud-top .pill-overlay,
+  .hud-top .pill-landmarks,
   .hud-top .hud-select,
   .hud-top .hud-slider,
   .hud-top .seg-mini,
@@ -547,7 +549,8 @@
     min-height: 34px;
   }
 
-  .hud-top .pill-overlay {
+  .hud-top .pill-overlay,
+  .hud-top .pill-landmarks {
     padding: 4px 9px;
     font-size: 11.5px;
   }
@@ -1568,10 +1571,34 @@
     min-height: 28px;
   }
 
-  .hud-top .pill-overlay {
+  .hud-top .pill-overlay,
+  .hud-top .pill-landmarks {
     padding: 4px 8px;
     font-size: 11px;
     min-height: 32px;
+  }
+
+  .landmark-tag {
+    font-size: 9.5px;
+    padding: 1px 5px;
+    gap: 3px;
+    max-width: 124px;
+  }
+
+  .landmark-tag.is-peak {
+    font-size: 9px;
+  }
+
+  .landmark-name {
+    max-width: 96px;
+  }
+
+  .landmark-elev {
+    font-size: 8.5px;
+  }
+
+  .diorama-region-meta {
+    font-size: 10.5px;
   }
 
   .mdc-wx-meta-right {

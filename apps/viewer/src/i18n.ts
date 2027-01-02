@@ -268,6 +268,11 @@ const FR = {
   insp_quick_label: 'Idées 3D',
   insp_resorts_count: 'maquettes',
   insp_surprise_tip: 'Lancer un comparatif aléatoire',
+  // v1.6.3 3D Place & Sector Landmarks (`REQ-LMK-03`)
+  landmarks_toggle: 'Repères',
+  landmarks_tooltip:
+    'Afficher ou masquer les noms de villages, secteurs et sommets sur la maquette 3D',
+  landmark_zoom_tip: 'Cliquer pour zoomer sur ce secteur',
 } as const;
 
 export type I18nKey = keyof typeof FR;
@@ -538,6 +543,11 @@ const EN: Record<I18nKey, string> = {
   insp_quick_label: '3D Ideas',
   insp_resorts_count: 'resorts',
   insp_surprise_tip: 'Launch a random comparison',
+  // v1.6.3 3D Place & Sector Landmarks (`REQ-LMK-03`)
+  landmarks_toggle: 'Landmarks',
+  landmarks_tooltip:
+    'Show or hide village, sector and summit names on the 3D diorama',
+  landmark_zoom_tip: 'Click to zoom to this sector',
 };
 
 export function t(lang: Lang, key: I18nKey): string {

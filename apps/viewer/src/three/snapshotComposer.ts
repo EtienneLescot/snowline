@@ -24,6 +24,13 @@ export interface SnapshotPinBadge {
   elevText?: string;
 }
 
+export interface SnapshotLandmarkBadge {
+  worldPos: THREE.Vector3;
+  name: string;
+  kind: 'sector' | 'village' | 'peak';
+  elevText?: string;
+}
+
 export interface Compose3DSnapshotOptions {
   renderer: THREE.WebGLRenderer;
   scene: THREE.Scene;
@@ -36,6 +43,7 @@ export interface Compose3DSnapshotOptions {
   filename: string;
   domains: SnapshotDomainBadge[];
   pin?: SnapshotPinBadge | null;
+  landmarks?: SnapshotLandmarkBadge[];
   maxWidthPx?: number;
 }
 
@@ -370,6 +378,7 @@ export async function compose3DSnapshot(
       );
       const left = cx - w * 0.5;
       const top = cy - h * 0.5;
+      placed.push({ left, right: left + w, top, bottom: top + h });
 
       drawRoundedRect(ctx, left, top, w, h, Math.round(6 * ui));
       ctx.fillStyle = lightTheme ? 'rgba(255, 255, 255, 0.94)' : 'rgba(15, 23, 42, 0.90)';
@@ -382,6 +391,69 @@ export async function compose3DSnapshot(
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(pinText, cx, cy + 0.5);
+    }
+  }
+
+  // 5B. Layer 2D: Discreet non-colliding place, sector & peak landmarks (`REQ-LMK-04`)
+  if (opts.landmarks && opts.landmarks.length > 0) {
+    const placeFontPx = Math.round(10 * ui);
+    const peakFontPx = Math.round(9.5 * ui);
+    const lmH = Math.round(17 * ui);
+    const lmPadX = Math.round(6 * ui);
+    const lmDotR = Math.max(1.8, 2 * ui);
+    const lmDotGap = Math.round(4 * ui);
+    const lmBg = lightTheme ? 'rgba(255, 255, 255, 0.80)' : 'rgba(11, 16, 23, 0.64)';
+    const lmBorder = lightTheme ? 'rgba(15, 23, 42, 0.16)' : 'rgba(148, 163, 184, 0.24)';
+    const lmDotColor = lightTheme ? '#0284c7' : '#38bdf8';
+    const lmPlaceText = lightTheme ? '#0f172a' : '#e2e8f0';
+    const lmPeakText = lightTheme ? '#475569' : '#cbd5e1';
+
+    for (const lm of opts.landmarks) {
+      const proj = projectToCanvas(lm.worldPos, camera, outW, outH, tmp);
+      if (!proj.visible) continue;
+      if (proj.y < topSafeY + lmH || proj.y > bottomSafeY - lmH) continue;
+
+      const isPeak = lm.kind === 'peak';
+      const font = isPeak ? `500 ${peakFontPx}px ${fontStack}` : `500 ${placeFontPx}px ${fontStack}`;
+      ctx.font = font;
+      const rawLabel = isPeak
+        ? lm.elevText
+          ? `△ ${lm.name} · ${lm.elevText}`
+          : `△ ${lm.name}`
+        : lm.name;
+      const label = truncateText(ctx, rawLabel, Math.round(150 * ui));
+      const textW = ctx.measureText(label).width;
+      const extraDotW = isPeak ? 0 : lmDotR * 2 + lmDotGap;
+      const w = lmPadX * 2 + extraDotW + textW;
+      const left = proj.x - w * 0.5;
+      const top = proj.y - lmH * 0.5;
+      const rect: PlacedRect = { left, right: left + w, top, bottom: top + lmH };
+      if (left < marginX || rect.right > outW - marginX) continue;
+      if (overlapsAny(rect, placed, Math.round(5 * ui), Math.round(5 * ui))) continue;
+
+      placed.push(rect);
+      drawRoundedRect(ctx, left, top, w, lmH, Math.round(9 * ui));
+      ctx.fillStyle = lmBg;
+      ctx.fill();
+      ctx.strokeStyle = lmBorder;
+      ctx.lineWidth = Math.max(0.75, 0.9 * ui);
+      ctx.stroke();
+
+      let curX = left + lmPadX;
+      const midY = top + lmH * 0.5;
+      if (!isPeak) {
+        ctx.beginPath();
+        ctx.arc(curX + lmDotR, midY, lmDotR, 0, Math.PI * 2);
+        ctx.fillStyle = lmDotColor;
+        ctx.fill();
+        curX += lmDotR * 2 + lmDotGap;
+      }
+
+      ctx.fillStyle = isPeak ? lmPeakText : lmPlaceText;
+      ctx.font = font;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, curX, midY + 0.5);
     }
   }
 

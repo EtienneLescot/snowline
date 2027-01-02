@@ -4584,3 +4584,130 @@ input[type='range'] {
 .c3d-insp-row .btn-insp-main {
   flex: 1;
 }
+
+/* ==========================================================================
+   v1.6.3 (`REQ-LMK-03`): Discreet 3D Place, Sector & Peak Landmarks
+   ========================================================================== */
+
+.pill-landmarks {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 8px;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.25;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.pill-landmarks.active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+[data-theme='topo_light'] .pill-landmarks.active {
+  background: var(--ice-bg);
+  border-color: var(--accent);
+  color: var(--ice-text);
+}
+
+.landmark-tag {
+  pointer-events: none;
+  user-select: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: 99px;
+  background: rgba(11, 16, 23, 0.58);
+  backdrop-filter: blur(4px);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  color: rgba(238, 243, 249, 0.92);
+  font-size: 10.5px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  line-height: 1.3;
+  white-space: nowrap;
+  box-shadow: 0 1px 5px rgba(0, 0, 0, 0.20);
+  transition: opacity 0.16s ease, border-color 0.14s ease, background 0.14s ease, color 0.14s ease;
+}
+
+[data-theme='topo_light'] .landmark-tag {
+  background: rgba(255, 255, 255, 0.78);
+  border-color: rgba(15, 23, 42, 0.16);
+  color: rgba(15, 23, 42, 0.90);
+  box-shadow: 0 1px 5px rgba(15, 23, 42, 0.08);
+}
+
+.landmark-tag.is-place {
+  font-weight: 500;
+}
+
+.landmark-dot {
+  width: 4px;
+  height: 4px;
+  border-radius: 99px;
+  background: var(--accent);
+  flex-shrink: 0;
+  opacity: 0.92;
+}
+
+.landmark-tag.is-peak {
+  font-size: 10px;
+  padding: 1px 5px;
+  background: rgba(11, 16, 23, 0.44);
+  border-color: rgba(148, 163, 184, 0.15);
+  color: rgba(203, 213, 225, 0.84);
+}
+
+[data-theme='topo_light'] .landmark-tag.is-peak {
+  background: rgba(255, 255, 255, 0.66);
+  border-color: rgba(15, 23, 42, 0.12);
+  color: rgba(51, 65, 85, 0.86);
+}
+
+.landmark-name {
+  max-width: 148px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.landmark-elev {
+  font-size: 9.5px;
+  opacity: 0.78;
+  font-variant-numeric: tabular-nums;
+}
+
+.landmark-tag.is-interactive {
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+.landmark-tag.is-interactive:hover {
+  border-color: var(--accent);
+  background: rgba(15, 23, 42, 0.82);
+  color: var(--text-main);
+}
+
+[data-theme='topo_light'] .landmark-tag.is-interactive:hover {
+  border-color: var(--accent);
+  background: rgba(255, 255, 255, 0.96);
+  color: var(--accent);
+}
+
+.diorama-region-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--text-muted);
+  line-height: 1.25;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

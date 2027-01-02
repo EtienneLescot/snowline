@@ -87,6 +87,7 @@ function makeState(overrides: Partial<AppState> = {}): AppState {
     liveWeatherEnabled: true,
     liveWeatherDate: null,
     showLifts: true,
+    showLandmarks: true,
     showDagChain: false,
     showHoverContour: false,
     preset: 'balanced_explorer',
@@ -203,6 +204,7 @@ describe('T-SHR-02 buildShareUrl, buildShareSummary & buildSocialIntentUrls', ()
     expect(minimal).toBe(`${ORIGIN}/compare-3d?domains=les-trois-vallees-fr%2Cvail-us`);
     expect(minimal).not.toContain('climate=');
     expect(minimal).not.toContain('lifts=');
+    expect(minimal).not.toContain('landmarks=');
     expect(minimal).not.toContain('dag=');
     expect(minimal).not.toContain('contour=');
     expect(minimal).not.toContain('cam=');
@@ -222,6 +224,7 @@ describe('T-SHR-02 buildShareUrl, buildShareSummary & buildSocialIntentUrls', ()
         climateMode: 'date',
         liveWeatherDate: '2026-02-15',
         showLifts: false,
+        showLandmarks: false,
         showDagChain: true,
         showHoverContour: true,
       }),
@@ -242,6 +245,7 @@ describe('T-SHR-02 buildShareUrl, buildShareSummary & buildSocialIntentUrls', ()
     expect(u.searchParams.get('climate')).toBe('date');
     expect(u.searchParams.get('liveDate')).toBe('2026-02-15');
     expect(u.searchParams.get('lifts')).toBe('0');
+    expect(u.searchParams.get('landmarks')).toBe('0');
     expect(u.searchParams.get('dag')).toBe('1');
     expect(u.searchParams.get('contour')).toBe('1');
     expect(u.searchParams.get('cam')).toBe('10.2,88.6,195.4,0,22.1,-4.5');
@@ -465,5 +469,41 @@ describe('T-INSP-02 store Live default, URL hydration & inspirations modal state
     expect(store.state.inspirationsOpen).toBe(true);
     store.navigate('bible');
     expect(store.state.inspirationsOpen).toBe(false);
+  });
+
+  it('T-LMK-02: defaults showLandmarks=true (omitted in URL), emits landmarks=0 when hidden, and round-trips hydration', async () => {
+    const env = stubBrowserAt('/compare-3d', '?domains=les-trois-vallees-fr,vail-us');
+    const { store } = await import('../state');
+
+    // 1. Default is enabled and omitted from URL
+    expect(store.state.showLandmarks).toBe(true);
+    store.syncUrl(true);
+    expect(env.lastUrl).not.toContain('landmarks=');
+
+    // 2. Toggling OFF emits landmarks=0
+    store.update({ showLandmarks: false });
+    expect(store.state.showLandmarks).toBe(false);
+    expect(env.lastUrl).toContain('landmarks=0');
+
+    // 3. Toggling back ON removes landmarks=
+    store.update({ showLandmarks: true });
+    expect(env.lastUrl).not.toContain('landmarks=');
+
+    // 4. Hydrating ?landmarks=0 / false / off -> false; ?landmarks=1 or absent -> true
+    for (const raw of ['0', 'false', 'off']) {
+      env.setLocation('/explore/les-trois-vallees-fr', `?landmarks=${raw}`);
+      store.hydrateFromLocation();
+      expect(store.state.showLandmarks).toBe(false);
+    }
+    env.setLocation('/explore/les-trois-vallees-fr', '?landmarks=1');
+    store.hydrateFromLocation();
+    expect(store.state.showLandmarks).toBe(true);
+
+    env.setLocation('/explore/les-trois-vallees-fr', '?landmarks=0');
+    store.hydrateFromLocation();
+    expect(store.state.showLandmarks).toBe(false);
+    env.setLocation('/explore/les-trois-vallees-fr', '');
+    store.hydrateFromLocation();
+    expect(store.state.showLandmarks).toBe(true);
   });
 });
