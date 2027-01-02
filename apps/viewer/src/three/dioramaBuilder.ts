@@ -38,6 +38,43 @@ export interface SummitPointLocal {
   elevM: number;
 }
 
+export interface SnowpackVisualParams {
+  active: number;
+  cover: number;
+  baseM: number;
+}
+
+/**
+ * Physically calibrated SSOT mapping from live/climatology snow depth (`snowDepthCm`) at model grid
+ * elevation (`gridElevM`) to 3D terrain shader snowpack uniforms (`REQ-LIVE-06`, v1.6.4):
+ * - Optical cover saturates realistically at `25 cm` via sub-linear `(depth / 25)^0.72`
+ *   (`0 cm -> 0.0`, `5 cm -> 0.31`, `12 cm -> 0.59`, `24 cm -> 0.97`, `>= 25 cm -> 1.0`).
+ * - Winter orographic snow-depth lapse rate `~4 cm / 100 m` (`25 m / cm`) extends natural ground
+ *   snow cover realistically below `refElevM` (`baseM = max(0, refElevM - min(depth, 200) * 25)`).
+ */
+export function computeSnowpackVisualParams(
+  snowDepthCm: number | null,
+  gridElevM: number | undefined,
+  fallbackElevM: number,
+  terrainMaxYM: number,
+): SnowpackVisualParams {
+  if (snowDepthCm === null || !Number.isFinite(snowDepthCm)) {
+    return { active: 0, cover: 1, baseM: 0 };
+  }
+
+  const depthCm = Math.max(0, snowDepthCm);
+  if (depthCm <= 0) {
+    return { active: 1, cover: 0, baseM: terrainMaxYM + 500 };
+  }
+
+  const refElevM =
+    typeof gridElevM === 'number' && Number.isFinite(gridElevM) ? gridElevM : fallbackElevM;
+  const cover = Math.min(1, Math.pow(depthCm / 25, 0.72));
+  const baseM = Math.max(0, refElevM - Math.min(depthCm, 200) * 25.0);
+
+  return { active: 1, cover, baseM };
+}
+
 export interface BuiltDiorama {
   slug: string;
   pack: Loaded3DPack;
@@ -765,35 +802,23 @@ export function buildDiorama(
   };
 
   const setSnowpack = (snowDepthCm: number | null, gridElevM?: number) => {
-    if (snowDepthCm === null || !Number.isFinite(snowDepthCm)) {
-      terrainMat.uniforms.uSnowpackActive.value = 0.0;
-      terrainMat.uniforms.uSnowpackCover.value = 1.0;
-      terrainMat.uniforms.uSnowpackBaseM.value = 0.0;
-      return;
-    }
-
-    const depthCm = Math.max(0, snowDepthCm);
-    const cover = Math.max(0, Math.min(1, depthCm / 60));
-
     const fallbackElevM =
       typeof manifest.metrics?.elevation_p50_m === 'number' &&
       Number.isFinite(manifest.metrics.elevation_p50_m) &&
       manifest.metrics.elevation_p50_m > 0
         ? manifest.metrics.elevation_p50_m
         : (manifest.bounds_m.skiable_min_y_m + manifest.bounds_m.skiable_max_y_m) * 0.5;
-    const refElevM =
-      typeof gridElevM === 'number' && Number.isFinite(gridElevM) ? gridElevM : fallbackElevM;
 
-    // Alpine snowpack depth gradient (~12.5 cm per 100 m -> ~8 m per cm below model grid elevation).
-    // At 0 cm, place base well above summit and set cover = 0.0 so entire terrain shows bare ground.
-    const baseM =
-      depthCm <= 0
-        ? manifest.bounds_m.terrain_max_y_m + 500
-        : Math.max(0, refElevM - Math.min(depthCm, 200) * 8.0);
+    const params = computeSnowpackVisualParams(
+      snowDepthCm,
+      gridElevM,
+      fallbackElevM,
+      manifest.bounds_m.terrain_max_y_m,
+    );
 
-    terrainMat.uniforms.uSnowpackActive.value = 1.0;
-    terrainMat.uniforms.uSnowpackCover.value = cover;
-    terrainMat.uniforms.uSnowpackBaseM.value = baseM;
+    terrainMat.uniforms.uSnowpackActive.value = params.active;
+    terrainMat.uniforms.uSnowpackCover.value = params.cover;
+    terrainMat.uniforms.uSnowpackBaseM.value = params.baseM;
   };
 
   const updateTerrainStyle = (

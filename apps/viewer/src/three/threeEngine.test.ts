@@ -8,7 +8,12 @@ import type {
   PinMarker3D,
 } from '../types';
 import { buildMergedBuildingsGeometry, createBuildingsLayer } from './buildingsMesh';
-import { buildDiorama, computeSkiableSummitPoint, WORLD_SCALE } from './dioramaBuilder';
+import {
+  buildDiorama,
+  computeSkiableSummitPoint,
+  computeSnowpackVisualParams,
+  WORLD_SCALE,
+} from './dioramaBuilder';
 import { createPinBeaconSystem } from './pinBeacon';
 import {
   atmosphereMoodToInt,
@@ -446,24 +451,24 @@ describe('pinBeacon (REQ-GEO-02) & BuiltDiorama integration (REQ-LIVE-06)', () =
     // Cyan LPN stays untouched!
     expect(diorama.terrainMat.uniforms.uSnowlineM.value).toBe(1900);
 
-    // 15 cm -> light patchy snow (cover = 15/60 = 0.25), realistic base below gridElevM
+    // 15 cm -> patchy-to-substantial snow (cover = (15/25)^0.72 ≈ 0.692), realistic 25 m/cm base below gridElevM
     diorama.setSnowpack(15, 1800);
     expect(diorama.terrainMat.uniforms.uSnowpackActive.value).toBe(1.0);
-    expect(diorama.terrainMat.uniforms.uSnowpackCover.value).toBeCloseTo(0.25, 5);
-    expect(diorama.terrainMat.uniforms.uSnowpackBaseM.value).toBeCloseTo(1680, 5);
+    expect(diorama.terrainMat.uniforms.uSnowpackCover.value).toBeCloseTo(Math.pow(15 / 25, 0.72), 5);
+    expect(diorama.terrainMat.uniforms.uSnowpackBaseM.value).toBeCloseTo(1425, 5);
 
-    // 90 cm -> deep snowpack blanket (cover clamped to 1.0), base pushed lower
+    // 90 cm -> deep top-to-bottom winter snowpack blanket (cover = 1.0, base clamped to 0 m)
     diorama.setSnowpack(90, 1800);
     expect(diorama.terrainMat.uniforms.uSnowpackActive.value).toBe(1.0);
     expect(diorama.terrainMat.uniforms.uSnowpackCover.value).toBe(1.0);
-    expect(diorama.terrainMat.uniforms.uSnowpackBaseM.value).toBeCloseTo(1080, 5);
+    expect(diorama.terrainMat.uniforms.uSnowpackBaseM.value).toBeCloseTo(0, 5);
 
     // Switching mood or snowline must preserve active real ground snowpack uniforms
     diorama.setMood('alpenglow', false);
     diorama.setSnowline(true, 2100, true);
     expect(diorama.terrainMat.uniforms.uSnowpackActive.value).toBe(1.0);
     expect(diorama.terrainMat.uniforms.uSnowpackCover.value).toBe(1.0);
-    expect(diorama.terrainMat.uniforms.uSnowpackBaseM.value).toBeCloseTo(1080, 5);
+    expect(diorama.terrainMat.uniforms.uSnowpackBaseM.value).toBeCloseTo(0, 5);
 
     // Passing `null` restores normal stylized winter rendering
     diorama.setSnowpack(null);
@@ -714,6 +719,64 @@ describe('pinBeacon (REQ-GEO-02) & BuiltDiorama integration (REQ-LIVE-06)', () =
     expect(diorama.skirtMat.uniforms.uHoverElevM.value).toBe(-1.0);
 
     diorama.dispose();
+  });
+
+  it('calibrates computeSnowpackVisualParams across all 5 physical snowpack regimes (REQ-LIVE-06, v1.6.4)', () => {
+    // 1. null / NaN -> inactive stylized winter default
+    expect(computeSnowpackVisualParams(null, 2300, 2200, 3230)).toEqual({
+      active: 0,
+      cover: 1,
+      baseM: 0,
+    });
+    expect(computeSnowpackVisualParams(Number.NaN, 2300, 2200, 3230)).toEqual({
+      active: 0,
+      cover: 1,
+      baseM: 0,
+    });
+
+    // 2. 0 cm (Perisher summer, maxY = 2054 m) -> 100% bare summer slopes
+    expect(computeSnowpackVisualParams(0, 1750, 1800, 2054)).toEqual({
+      active: 1,
+      cover: 0,
+      baseM: 2554,
+    });
+    expect(computeSnowpackVisualParams(-3, 1750, 1800, 2054)).toEqual({
+      active: 1,
+      cover: 0,
+      baseM: 2554,
+    });
+
+    // 3. 5 cm light dusting -> subtle cover (~0.31) & 125 m below refElevM
+    const dusting = computeSnowpackVisualParams(5, 2000, 1900, 2600);
+    expect(dusting.active).toBe(1);
+    expect(dusting.cover).toBeCloseTo(0.3138, 3);
+    expect(dusting.baseM).toBeCloseTo(1875, 5);
+
+    // 4. 24 cm Vail winter (gridElevM = 3324 m, domain 2452..3526 m) -> white upper & mid mountain (`baseM = 2724 m`, `cover ≈ 0.97`)
+    const vail = computeSnowpackVisualParams(24, 3324, 3000, 3526);
+    expect(vail.active).toBe(1);
+    expect(vail.cover).toBeCloseTo(0.971, 3);
+    expect(vail.baseM).toBeCloseTo(2724, 5);
+
+    // Bonus check: 18 cm Zermatt lean winter (gridElevM = 3034 m) -> snowy upper slopes (`baseM = 2584 m`, `cover ≈ 0.79`)
+    const zermatt = computeSnowpackVisualParams(18, 3034, 2600, 3883);
+    expect(zermatt.active).toBe(1);
+    expect(zermatt.cover).toBeCloseTo(0.789, 3);
+    expect(zermatt.baseM).toBeCloseTo(2584, 5);
+
+    // 5. 195 cm Les Trois Vallées deep winter (gridElevM = 2308 m) -> full top-to-bottom snow (`baseM = 0`, `cover = 1.0`)
+    const troisVallees = computeSnowpackVisualParams(195, 2308, 2200, 3230);
+    expect(troisVallees).toEqual({
+      active: 1,
+      cover: 1,
+      baseM: 0,
+    });
+
+    // Fallback to `fallbackElevM` when `gridElevM` is undefined
+    const fallback = computeSnowpackVisualParams(12, undefined, 2100, 2900);
+    expect(fallback.active).toBe(1);
+    expect(fallback.cover).toBeCloseTo(0.5895, 3);
+    expect(fallback.baseM).toBeCloseTo(1800, 5);
   });
 
   it('pinBeacon clears cleanly when setPin(null) is called', () => {
